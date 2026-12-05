@@ -63,6 +63,9 @@ export function attachSshBridge(ws, ticket, options) {
   const startedAt = new Date(startedMs).toISOString();
   const idleTimeoutMs = Math.max(60, Number(options.idleTimeoutSeconds || 3600)) * 1000;
   const connectTimeoutMs = Math.max(3, Number(options.connectTimeoutSeconds || 15)) * 1000;
+  // Many network switches (e.g. MikroTik RouterOS, OmniSwitch) ignore OpenSSH keepalive@openssh.com
+  // global requests, which causes ssh2 to abort with "Keepalive timeout". Default to 0 (disabled).
+  const sshKeepaliveMs = Math.max(0, Number(options.sshKeepaliveMs ?? process.env.WEBSSH_SSH_KEEPALIVE_MS ?? 0));
 
   let ssh = null;
   let jumpSsh = null;
@@ -274,7 +277,7 @@ export function attachSshBridge(ws, ticket, options) {
         port: ticket.port,
         username,
         readyTimeout: connectTimeoutMs,
-        keepaliveInterval: 30000,
+        keepaliveInterval: sshKeepaliveMs,
         keepaliveCountMax: 20,
         tryKeyboard: !privateKey,
         hostVerifier: (keyMaterial) => {
@@ -396,7 +399,7 @@ export function attachSshBridge(ws, ticket, options) {
           port: ticket.jump.port,
           username: jUser,
           readyTimeout: connectTimeoutMs,
-          keepaliveInterval: 30000,
+          keepaliveInterval: sshKeepaliveMs,
           keepaliveCountMax: 20,
           tryKeyboard: !jKey,
         };
