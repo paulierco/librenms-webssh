@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.8.5
+
+- Add **Split-Screen Terminal (Side-by-Side)** toggle (**Split** button next to **+ New tab**): view two terminal tabs side-by-side (50/50 grid, auto-creating a second tab if only one is open, clicking either pane focuses it, works in fullscreen and across different devices via **+ Open device…**).
+
 ## v0.8.4
 
 - Notify the connected SSH user in real time whenever someone attaches to or leaves their session in read-only Watch mode (shows a live amber `👁 Watched by: <user>` badge in the terminal header bar + toast notification, automatically cleared when the watcher disconnects).

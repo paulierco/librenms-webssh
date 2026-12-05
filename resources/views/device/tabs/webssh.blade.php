@@ -61,6 +61,10 @@
             .wssh-term-viewport { height:520px; padding:8px; }
             .wssh-term-shell.is-connected .wssh-term-viewport { height:575px; }
             .wssh-term-shell.is-fullscreen .wssh-term-viewport { flex:1; height:auto; }
+            .wssh-term-viewport.is-split { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+            .wssh-term-pane { width:100%; height:100%; min-width:0; min-height:0; overflow:hidden; }
+            .wssh-term-viewport.is-split .wssh-term-pane { border:1px solid #2b3240; border-radius:4px; padding:4px; box-sizing:border-box; }
+            .wssh-term-viewport.is-split .wssh-term-pane.is-focused { border-color:#58a6ff; }
             .wssh-session-strip { display:flex; align-items:center; gap:4px; padding:4px 10px; background:#141821; border-bottom:1px solid #2b3240; font-size:11px; }
             .wssh-session-tab { display:inline-flex; align-items:center; gap:6px; padding:3px 10px; border-radius:4px; border:1px solid transparent; background:transparent; color:#9aa7bd; cursor:pointer; }
             .wssh-session-tab.is-active { background:#232b3a; border-color:#3a4457; color:#eaf1fc; font-weight:600; }
@@ -267,6 +271,7 @@
                             <div class="wssh-session-strip" id="wssh-session-strip">
                                 <span id="wssh-session-tabs" style="display:inline-flex;gap:4px;flex-wrap:wrap"></span>
                                 <button type="button" id="wssh-new-session" class="btn btn-default btn-xs" style="padding:1px 7px;font-size:11px" title="Open another terminal tab on this device"><i class="fa fa-plus"></i> New tab</button>
+                                <button type="button" id="wssh-split-toggle" class="btn btn-default btn-xs" style="padding:1px 7px;font-size:11px" title="Toggle side-by-side split-screen view"><i class="fa fa-columns"></i> Split</button>
                                 <select id="wssh-add-device" class="form-control input-sm" style="height:22px;padding:0 6px;font-size:11px;width:auto;max-width:170px;background:#1e2430;color:#c8d3e3;border-color:#3a4457" title="Open a different LibreNMS device in a new tab">
                                     <option value="">+ Open device…</option>
                                 </select>
@@ -850,6 +855,7 @@
     const watchersBadge = document.getElementById('wssh-watchers-badge');
     const sessionTabsEl = document.getElementById('wssh-session-tabs');
     const newSessionBtn = document.getElementById('wssh-new-session');
+    const splitToggleBtn = document.getElementById('wssh-split-toggle');
     const authMode = document.getElementById('wssh-auth-mode');
     const pwWrap = root.querySelector('[data-wssh-pw-wrap]');
     const keyWrap = root.querySelector('[data-wssh-key-wrap]');
@@ -1247,6 +1253,8 @@
     const SearchCtor = window.SearchAddon && window.SearchAddon.SearchAddon ? window.SearchAddon.SearchAddon : window.SearchAddon;
     const sessions = [];
     let activeSession = null;
+    let secondarySession = null;
+    let splitMode = false;
     let sessionSeq = 0;
     let pendingTrustNewHostKey = false;
 
@@ -1262,8 +1270,7 @@
         const tTicketUrl = devOverride ? devOverride.ticket_url : ticketUrl;
 
         const pane = document.createElement('div');
-        pane.style.width = '100%';
-        pane.style.height = '100%';
+        pane.className = 'wssh-term-pane';
         pane.hidden = true;
         termEl.appendChild(pane);
 
@@ -1349,6 +1356,10 @@
             }
         });
 
+        pane.addEventListener('mousedown', () => {
+            if (activeSession !== s) selectSession(s);
+        });
+
         sessions.push(s);
         selectSession(s);
         return s;
@@ -1376,14 +1387,40 @@
         });
     }
 
+    function updateSplitLayout() {
+        if (splitMode && sessions.length < 2) {
+            splitMode = false;
+        }
+        if (splitMode) {
+            if (!secondarySession || secondarySession === activeSession || !sessions.includes(secondarySession)) {
+                secondarySession = sessions.find((item) => item !== activeSession) || null;
+            }
+        } else {
+            secondarySession = null;
+        }
+        termEl.classList.toggle('is-split', splitMode && secondarySession !== null);
+        if (splitToggleBtn) {
+            splitToggleBtn.classList.toggle('btn-primary', splitMode);
+            splitToggleBtn.classList.toggle('btn-default', !splitMode);
+        }
+        sessions.forEach((item) => {
+            const visible = item === activeSession || (splitMode && item === secondarySession);
+            item.pane.hidden = !visible;
+            item.pane.classList.toggle('is-focused', item === activeSession);
+        });
+    }
+
     function selectSession(s) {
+        if (splitMode && activeSession && activeSession !== s) {
+            secondarySession = activeSession;
+        }
         activeSession = s;
         term = s.term;
         fitAddon = s.fitAddon;
         searchAddon = s.searchAddon;
         ws = s.ws;
         sessionLog = s.log;
-        sessions.forEach((item) => { item.pane.hidden = (item !== s); });
+        updateSplitLayout();
         applyTheme(currentTheme);
         syncActiveUi();
         renderSessionTabs();
@@ -1397,10 +1434,13 @@
         s.pane.remove();
         const idx = sessions.indexOf(s);
         if (idx >= 0) sessions.splice(idx, 1);
+        if (secondarySession === s) secondarySession = null;
         if (activeSession === s) {
             selectSession(sessions[Math.max(0, idx - 1)]);
         } else {
+            updateSplitLayout();
             renderSessionTabs();
+            setTimeout(syncResize, 25);
         }
     }
 
@@ -1438,6 +1478,16 @@
     }
 
     newSessionBtn?.addEventListener('click', () => createSessionTab());
+    splitToggleBtn?.addEventListener('click', () => {
+        if (!splitMode && sessions.length < 2) {
+            splitMode = true;
+            createSessionTab();
+            return;
+        }
+        splitMode = !splitMode;
+        updateSplitLayout();
+        setTimeout(syncResize, 30);
+    });
     const addDeviceSel = document.getElementById('wssh-add-device');
     let devicesLoaded = false;
     addDeviceSel?.addEventListener('focus', async () => {
@@ -1468,11 +1518,13 @@
     createSessionTab();
 
     function syncResize() {
-        if (!activeSession) return;
-        if (activeSession.fitAddon) activeSession.fitAddon.fit();
-        if (activeSession.ws && activeSession.ws.readyState === WebSocket.OPEN) {
-            activeSession.ws.send(JSON.stringify({ type: 'resize', cols: activeSession.term.cols, rows: activeSession.term.rows }));
-        }
+        sessions.forEach((s) => {
+            if (s.pane.hidden) return;
+            if (s.fitAddon) s.fitAddon.fit();
+            if (s.ws && s.ws.readyState === WebSocket.OPEN) {
+                s.ws.send(JSON.stringify({ type: 'resize', cols: s.term.cols, rows: s.term.rows }));
+            }
+        });
     }
     window.addEventListener('resize', syncResize);
 

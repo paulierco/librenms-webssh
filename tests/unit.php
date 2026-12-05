@@ -353,5 +353,7 @@ ok(str_contains($blade, 'wssh-add-device') && str_contains($blade, 'wssh-broadca
 
 ok(str_contains($blade, 'wssh-device-active-banner') && str_contains($blade, 'wssh-watch-modal') && str_contains($blade, 'Watch live (Read-only)'),
     'v0.8.1 device SSH tab active-session banner and read-only Watch monitor present');
+ok(str_contains($blade, 'wssh-split-toggle') && str_contains($blade, 'updateSplitLayout'),
+    'v0.8.5 side-by-side split-screen terminal toggle present');
 
 echo "All librenms-webssh PHP unit tests passed.\n";
