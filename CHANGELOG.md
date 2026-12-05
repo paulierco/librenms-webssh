@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.4.0
+
+- Add optional per-user encrypted SSH private key storage (`KeyVault`, stored in LibreNMS `users_prefs` using AES-256-GCM bound to the owning user ID via AAD; configurable via `WEBSSH_ALLOW_SAVED_KEYS=true|false`).
+- Add **Saved SSH Key** auth mode in the terminal connect bar, a **Save encrypted key to my account** option when pasting a key, and a **My saved SSH keys** manager under **My settings**.
+- Never return stored private keys to the browser in plaintext—when connecting with a saved key, Laravel seals the key into a single-use AES-256-GCM envelope bound to the ticket's `jti` (`KeyVault::sealForProxy`), which `librenms-webssh-proxy` unseals over WSS (`unsealKey`). Passphrases are never stored.
+
 ## v0.3.0
 
 - Add **My settings** sub-tab stored server-side in LibreNMS's `users_prefs` table (default SSH username, terminal color theme, font size, copy-on-select) so preferences follow each user across browsers.

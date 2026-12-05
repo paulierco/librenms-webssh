@@ -34,6 +34,10 @@ return [
     'audit_dir' => rtrim((string) env('WEBSSH_AUDIT_DIR', '/var/log/librenms-webssh'), '/'),
     'audit_enabled' => (bool) env('WEBSSH_AUDIT_ENABLED', true),
 
+    // Allow users to store encrypted SSH private keys in LibreNMS users_prefs (AES-256-GCM).
+    // Keys are never returned to the browser in plaintext; passphrases are never stored.
+    'allow_saved_keys' => (bool) env('WEBSSH_ALLOW_SAVED_KEYS', true),
+
     // Default idle disconnect timeout shown in the UI (enforced by proxy).
     'idle_timeout_seconds' => (int) env('WEBSSH_IDLE_TIMEOUT', 900),
 ];

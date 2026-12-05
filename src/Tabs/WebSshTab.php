@@ -11,6 +11,7 @@ use LibreNMS\Interfaces\UI\DeviceTab;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\AuditLogReader;
 use LibreNMS\Plugins\WebSsh\Services\CommandSnippets;
+use LibreNMS\Plugins\WebSsh\Services\KeyVault;
 use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
 use LibreNMS\Plugins\WebSsh\Services\UserPreferences;
 use LibreNMS\Plugins\WebSsh\WebSshServiceProvider;
@@ -49,11 +50,16 @@ final class WebSshTab implements DeviceTab
             ? $userSettings['default_username']
             : (string) ($user?->username ?? '');
 
+        $allowSavedKeys = (bool) config('webssh.allow_saved_keys', true);
+        $savedKeys = $allowSavedKeys ? app(KeyVault::class)->listForUser($user) : [];
+
         return [
             'target' => $target,
             'snippets' => CommandSnippets::forOs($device->os ?? null),
             'customSnippets' => $customSnippets,
             'allUserSnippets' => $allUserSnippets,
+            'savedKeys' => $savedKeys,
+            'allowSavedKeys' => $allowSavedKeys,
             'userSettings' => $userSettings,
             'themes' => UserPreferences::THEMES,
             'osGroups' => UserPreferences::OS_GROUPS,

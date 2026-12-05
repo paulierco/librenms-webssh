@@ -51,6 +51,7 @@ final class TicketSigner
         return [
             'ticket' => $encoded.'.'.$sig,
             'expires_at' => $exp,
+            'jti' => $payload['jti'],
         ];
     }
 

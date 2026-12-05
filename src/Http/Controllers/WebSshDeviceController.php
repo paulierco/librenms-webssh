@@ -10,6 +10,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\AuditLogReader;
+use LibreNMS\Plugins\WebSsh\Services\KeyVault;
 use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
 use LibreNMS\Plugins\WebSsh\Services\TicketSigner;
 use LibreNMS\Plugins\WebSsh\Tabs\WebSshTab;
@@ -60,6 +61,7 @@ final class WebSshDeviceController
         }
 
         $user = $request->user();
+        $secret = (string) config('webssh.secret', '');
         $issued = TicketSigner::issue(
             [
                 'uid' => (int) ($user->user_id ?? $user->id ?? 0),
@@ -70,9 +72,22 @@ final class WebSshDeviceController
                 'port' => $port,
                 'legacy' => $legacy,
             ],
-            (string) config('webssh.secret', ''),
+            $secret,
             (int) config('webssh.ticket_ttl_seconds', 30)
         );
+
+        $sealedKey = null;
+        $savedKeyId = trim((string) $request->input('saved_key_id', ''));
+        if ($savedKeyId !== '') {
+            if (! config('webssh.allow_saved_keys', true)) {
+                return response()->json(['error' => 'Saved SSH keys are disabled.'], 403);
+            }
+            $plainKey = app(KeyVault::class)->retrievePlaintext($user, $savedKeyId);
+            if ($plainKey === null) {
+                return response()->json(['error' => 'Saved SSH key not found.'], 404);
+            }
+            $sealedKey = KeyVault::sealForProxy($plainKey, $secret, $issued['jti']);
+        }
 
         return response()->json([
             'ticket' => $issued['ticket'],
@@ -80,6 +95,7 @@ final class WebSshDeviceController
             'ws_path' => (string) config('webssh.ws_path', '/plugin/webssh/ws'),
             'host' => $target['host'],
             'port' => $port,
+            'sealed_key' => $sealedKey,
         ]);
     }
 

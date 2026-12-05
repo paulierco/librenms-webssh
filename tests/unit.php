@@ -8,10 +8,12 @@ require_once __DIR__.'/../src/Services/TicketSigner.php';
 require_once __DIR__.'/../src/Services/CommandSnippets.php';
 require_once __DIR__.'/../src/Services/AuditLogReader.php';
 require_once __DIR__.'/../src/Services/UserPreferences.php';
+require_once __DIR__.'/../src/Services/KeyVault.php';
 
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\AuditLogReader;
 use LibreNMS\Plugins\WebSsh\Services\CommandSnippets;
+use LibreNMS\Plugins\WebSsh\Services\KeyVault;
 use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
 use LibreNMS\Plugins\WebSsh\Services\TicketSigner;
 use LibreNMS\Plugins\WebSsh\Services\UserPreferences;
@@ -183,5 +185,22 @@ ok(str_contains($blade, 'wssh-bar-disconnect') && str_contains($blade, 'wssh-sea
     && str_contains($blade, 'wssh-snippet-form') && str_contains($blade, 'wssh-timer')
     && str_contains($modalBlade, 'wssh-transcript-modal'),
     'v0.3.0 UI controls present (My settings, custom quick commands, themes, timer, live history, transcript modal)');
+
+// 9. v0.4.0: KeyVault AES-256-GCM encryption, AAD binding, and key validation.
+$fakePem = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmU=\n-----END OPENSSH PRIVATE KEY-----";
+$meta = KeyVault::validateKeyMaterial('Core switch key', $fakePem);
+ok($meta['name'] === 'Core switch key' && str_starts_with($meta['fingerprint'], 'sha256:') && $meta['encrypted'] === false,
+    'KeyVault validates OpenSSH private key material');
+$enc = KeyVault::encryptBlob($fakePem, str_repeat('s', 40), 'webssh-key-vault-v1', 'uid:1:key:abc');
+ok(KeyVault::decryptBlob($enc, str_repeat('s', 40), 'webssh-key-vault-v1', 'uid:1:key:abc') === $fakePem,
+    'KeyVault AES-256-GCM round-trips cleanly');
+try {
+    KeyVault::decryptBlob($enc, str_repeat('s', 40), 'webssh-key-vault-v1', 'uid:2:key:abc');
+    ok(false, 'KeyVault rejects mismatched user AAD');
+} catch (RuntimeException) {
+    ok(true, 'KeyVault rejects mismatched user AAD');
+}
+ok(str_contains($blade, 'wssh-vault-form') && str_contains($blade, 'wssh-saved-key') && str_contains($blade, 'wssh-save-key-check'),
+    'v0.4.0 Saved SSH Key UI and encrypted key manager present');
 
 echo "All librenms-webssh PHP unit tests passed.\n";

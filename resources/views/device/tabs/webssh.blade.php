@@ -14,6 +14,8 @@
     $defaultUser = $data['defaultUser'] ?? '';
     $wsPath = $data['wsPath'] ?? '/plugin/webssh/ws';
     $allowLegacy = !empty($data['allowLegacyCrypto']);
+    $allowSavedKeys = !empty($data['allowSavedKeys']);
+    $savedKeys = $data['savedKeys'] ?? [];
     $auditEnabled = !empty($data['auditEnabled']);
     $isAdmin = !empty($data['isAdmin']);
 @endphp
@@ -93,7 +95,10 @@
                                     <label for="wssh-auth-mode">Auth</label>
                                     <select id="wssh-auth-mode" class="form-control input-sm">
                                         <option value="password" selected>Password</option>
-                                        <option value="key">SSH Private Key</option>
+                                        @if($allowSavedKeys)
+                                            <option value="saved_key">Saved SSH Key</option>
+                                        @endif
+                                        <option value="key">SSH Private Key (paste)</option>
                                     </select>
                                 </div>
                                 <div>
@@ -104,6 +109,21 @@
                                     <label for="wssh-pass">Password</label>
                                     <input id="wssh-pass" type="password" class="form-control input-sm" placeholder="Session password" autocomplete="current-password" style="width:180px">
                                 </div>
+                                @if($allowSavedKeys)
+                                    <div data-wssh-saved-key-wrap hidden>
+                                        <label for="wssh-saved-key">Saved key</label>
+                                        <select id="wssh-saved-key" class="form-control input-sm" style="min-width:170px">
+                                            <option value="">Select saved key…</option>
+                                            @foreach($savedKeys as $sk)
+                                                <option value="{{ $sk['id'] }}">{{ $sk['name'] }} ({{ $sk['fingerprint'] }})</option>
+                                            @endforeach
+                                        </select>
+                                    </div>
+                                    <div data-wssh-saved-pass-wrap hidden>
+                                        <label for="wssh-saved-passphrase">Key passphrase (if any)</label>
+                                        <input id="wssh-saved-passphrase" type="password" class="form-control input-sm" placeholder="Optional" style="width:140px">
+                                    </div>
+                                @endif
                                 <div>
                                     <label for="wssh-port">Port</label>
                                     <input id="wssh-port" type="number" class="form-control input-sm" min="1" max="65535" value="{{ $target['port'] }}" style="width:80px">
@@ -122,13 +142,21 @@
                             </div>
                             <div class="wssh-key-box" data-wssh-key-wrap hidden>
                                 <div class="row">
-                                    <div class="col-md-9">
-                                        <label for="wssh-key" style="font-size:11px">Private key (PEM / OpenSSH — sent only for this session, never stored)</label>
+                                    <div class="col-md-8">
+                                        <label for="wssh-key" style="font-size:11px">Private key (PEM / OpenSSH)</label>
                                         <textarea id="wssh-key" class="form-control input-sm" rows="4" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
                                     </div>
-                                    <div class="col-md-3">
-                                        <label for="wssh-passphrase" style="font-size:11px">Key passphrase (optional)</label>
-                                        <input id="wssh-passphrase" type="password" class="form-control input-sm" placeholder="Passphrase">
+                                    <div class="col-md-4">
+                                        <label for="wssh-passphrase" style="font-size:11px">Key passphrase (optional, never stored)</label>
+                                        <input id="wssh-passphrase" type="password" class="form-control input-sm" placeholder="Passphrase" style="margin-bottom:8px">
+                                        @if($allowSavedKeys)
+                                            <div class="checkbox" style="margin:4px 0">
+                                                <label style="font-size:12px">
+                                                    <input id="wssh-save-key-check" type="checkbox"> Save encrypted key to my account
+                                                </label>
+                                            </div>
+                                            <input id="wssh-save-key-name" type="text" class="form-control input-sm" maxlength="64" placeholder="Key name (e.g. Core switches)" hidden>
+                                        @endif
                                     </div>
                                 </div>
                             </div>
@@ -326,6 +354,49 @@
                             </table>
                         </div>
                     </div>
+
+                    @if($allowSavedKeys)
+                    <div class="wssh-settings-card">
+                        <h4>My saved SSH keys</h4>
+                        <p class="text-muted" style="font-size:12px;margin-bottom:10px">Private keys are encrypted at rest with AES-256-GCM bound to your LibreNMS account and are never returned to the browser. Passphrases are never stored.</p>
+                        <form id="wssh-vault-form" style="margin-bottom:12px">
+                            <div class="row">
+                                <div class="col-md-4" style="margin-bottom:8px">
+                                    <label for="wssh-vault-name" style="font-size:11px">Key name</label>
+                                    <input id="wssh-vault-name" type="text" class="form-control input-sm" maxlength="64" placeholder="e.g. Network switches ed25519" required>
+                                </div>
+                                <div class="col-md-8" style="margin-bottom:8px">
+                                    <label for="wssh-vault-pem" style="font-size:11px">Private key (PEM / OpenSSH)</label>
+                                    <textarea id="wssh-vault-pem" class="form-control input-sm" rows="3" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" required></textarea>
+                                </div>
+                            </div>
+                            <button type="submit" class="btn btn-primary btn-sm"><i class="fa fa-lock"></i> Save encrypted key</button>
+                            <span id="wssh-vault-msg" style="font-size:12px;margin-left:8px"></span>
+                        </form>
+                        <div class="table-responsive">
+                            <table class="wssh-table" id="wssh-saved-keys-table">
+                                <thead>
+                                    <tr><th>Name</th><th>Fingerprint</th><th>Passphrase</th><th>Added</th><th class="text-right">Action</th></tr>
+                                </thead>
+                                <tbody>
+                                    @forelse($savedKeys as $sk)
+                                        <tr data-key-row="{{ $sk['id'] }}">
+                                            <td><strong>{{ $sk['name'] }}</strong></td>
+                                            <td><code>{{ $sk['fingerprint'] }}</code></td>
+                                            <td>{{ !empty($sk['encrypted']) ? 'Prompt on connect' : 'None' }}</td>
+                                            <td class="text-nowrap">{{ $sk['created_at'] ?: '—' }}</td>
+                                            <td class="text-right">
+                                                <button type="button" class="btn btn-danger btn-xs" data-wssh-del-key="{{ $sk['id'] }}">Delete</button>
+                                            </td>
+                                        </tr>
+                                    @empty
+                                        <tr data-key-empty><td colspan="5" class="text-muted">No saved SSH keys yet.</td></tr>
+                                    @endforelse
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                    @endif
                 </div>
             </div>
         </div>
@@ -349,6 +420,8 @@
     const saveSettingsUrl = @json(route('webssh.settings.save'));
     const storeSnippetUrl = @json(route('webssh.snippets.store'));
     const deleteSnippetBaseUrl = @json(url('/plugin/webssh/snippets'));
+    const storeKeyUrl = @json(route('webssh.keys.store'));
+    const deleteKeyBaseUrl = @json(url('/plugin/webssh/keys'));
     const deviceName = @json((string) $device->hostname);
     const deviceId = @json((int) $device->device_id);
     const osGroupLabels = @json($osGroups);
@@ -436,6 +509,11 @@
     const authMode = document.getElementById('wssh-auth-mode');
     const pwWrap = root.querySelector('[data-wssh-pw-wrap]');
     const keyWrap = root.querySelector('[data-wssh-key-wrap]');
+    const savedKeyWrap = root.querySelector('[data-wssh-saved-key-wrap]');
+    const savedPassWrap = root.querySelector('[data-wssh-saved-pass-wrap]');
+    const savedKeySelect = document.getElementById('wssh-saved-key');
+    const saveKeyCheck = document.getElementById('wssh-save-key-check');
+    const saveKeyName = document.getElementById('wssh-save-key-name');
     const snippetSelect = document.getElementById('wssh-snippet');
     const customOptGroup = document.getElementById('wssh-custom-optgroup');
     const shellEl = document.getElementById('wssh-shell');
@@ -587,6 +665,69 @@
         } catch (err) {}
     });
 
+    function appendSavedKeyUi(meta) {
+        const tbody = document.querySelector('#wssh-saved-keys-table tbody');
+        tbody?.querySelector('[data-key-empty]')?.remove();
+        if (tbody) {
+            const tr = document.createElement('tr');
+            tr.dataset.keyRow = meta.id;
+            tr.innerHTML = `<td><strong>${escHtml(meta.name)}</strong></td><td><code>${escHtml(meta.fingerprint)}</code></td><td>${meta.encrypted ? 'Prompt on connect' : 'None'}</td><td class="text-nowrap">${escHtml(meta.created_at || '—')}</td><td class="text-right"><button type="button" class="btn btn-danger btn-xs" data-wssh-del-key="${escHtml(meta.id)}">Delete</button></td>`;
+            tbody.appendChild(tr);
+        }
+        if (savedKeySelect) {
+            const opt = document.createElement('option');
+            opt.value = meta.id;
+            opt.textContent = meta.name + ' (' + meta.fingerprint + ')';
+            savedKeySelect.appendChild(opt);
+        }
+    }
+
+    document.getElementById('wssh-vault-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const msgEl = document.getElementById('wssh-vault-msg');
+        msgEl.className = 'text-muted';
+        msgEl.textContent = 'Encrypting & saving…';
+        const name = document.getElementById('wssh-vault-name').value.trim();
+        const privateKey = document.getElementById('wssh-vault-pem').value.trim();
+        try {
+            const resp = await fetch(storeKeyUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                body: JSON.stringify({ name, private_key: privateKey }),
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.key) throw new Error(data.error || 'Could not save key');
+            document.getElementById('wssh-vault-name').value = '';
+            document.getElementById('wssh-vault-pem').value = '';
+            appendSavedKeyUi(data.key);
+            msgEl.className = 'text-success';
+            msgEl.textContent = 'Key saved (encrypted).';
+            setTimeout(() => { msgEl.textContent = ''; }, 2500);
+        } catch (err) {
+            msgEl.className = 'text-danger';
+            msgEl.textContent = err.message || 'Failed to save key';
+        }
+    });
+
+    document.getElementById('wssh-saved-keys-table')?.addEventListener('click', async (e) => {
+        const btn = e.target.closest ? e.target.closest('[data-wssh-del-key]') : null;
+        if (!btn) return;
+        const id = btn.dataset.wsshDelKey;
+        try {
+            const resp = await fetch(deleteKeyBaseUrl + '/' + encodeURIComponent(id), {
+                method: 'DELETE',
+                headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+            });
+            if (!resp.ok) return;
+            document.querySelector('[data-key-row="' + id + '"]')?.remove();
+            savedKeySelect?.querySelector('option[value="' + id + '"]')?.remove();
+        } catch (err) {}
+    });
+
+    saveKeyCheck?.addEventListener('change', () => {
+        if (saveKeyName) saveKeyName.hidden = !saveKeyCheck.checked;
+    });
+
     if (!termEl || !form || typeof window.Terminal !== 'function') return;
 
     term = new window.Terminal({
@@ -657,9 +798,11 @@
     });
 
     authMode.addEventListener('change', () => {
-        const isKey = authMode.value === 'key';
-        pwWrap.hidden = isKey;
-        keyWrap.hidden = !isKey;
+        const mode = authMode.value;
+        pwWrap.hidden = mode !== 'password';
+        keyWrap.hidden = mode !== 'key';
+        if (savedKeyWrap) savedKeyWrap.hidden = mode !== 'saved_key';
+        if (savedPassWrap) savedPassWrap.hidden = mode !== 'saved_key';
     });
 
     term.onData((data) => {
@@ -785,16 +928,31 @@
         e.preventDefault();
         showError('');
         const username = document.getElementById('wssh-user').value.trim();
-        const isKey = authMode.value === 'key';
+        const mode = authMode.value;
         const password = document.getElementById('wssh-pass').value;
         const privateKey = document.getElementById('wssh-key').value.trim();
-        const passphrase = document.getElementById('wssh-passphrase').value;
+        const passphrase = mode === 'saved_key'
+            ? (document.getElementById('wssh-saved-passphrase')?.value || '')
+            : (document.getElementById('wssh-passphrase')?.value || '');
+        const savedKeyId = mode === 'saved_key' ? (savedKeySelect?.value || '') : '';
         const port = Number(document.getElementById('wssh-port').value) || 22;
         const legacyEl = document.getElementById('wssh-legacy');
         const legacy = legacyEl ? legacyEl.checked : false;
 
-        if (!username || (!isKey && !password) || (isKey && !privateKey)) {
-            showError('Enter an SSH username and password (or private key).');
+        if (!username) {
+            showError('Enter an SSH username.');
+            return;
+        }
+        if (mode === 'password' && !password) {
+            showError('Enter a session password.');
+            return;
+        }
+        if (mode === 'key' && !privateKey) {
+            showError('Paste an SSH private key.');
+            return;
+        }
+        if (mode === 'saved_key' && !savedKeyId) {
+            showError('Select a saved SSH key (or add one under My settings).');
             return;
         }
 
@@ -803,6 +961,22 @@
         sessionLog = [];
 
         try {
+            // Optional: save pasted key to user's encrypted vault before connecting.
+            if (mode === 'key' && saveKeyCheck && saveKeyCheck.checked) {
+                const kName = (saveKeyName?.value || '').trim() || (deviceName + ' key');
+                const saveResp = await fetch(storeKeyUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                    body: JSON.stringify({ name: kName, private_key: privateKey }),
+                });
+                const saveData = await saveResp.json().catch(() => ({}));
+                if (saveResp.ok && saveData.key) {
+                    appendSavedKeyUi(saveData.key);
+                    saveKeyCheck.checked = false;
+                    if (saveKeyName) { saveKeyName.value = ''; saveKeyName.hidden = true; }
+                }
+            }
+
             const resp = await fetch(ticketUrl, {
                 method: 'POST',
                 headers: {
@@ -810,7 +984,7 @@
                     'Accept': 'application/json',
                     'X-CSRF-TOKEN': csrfToken,
                 },
-                body: JSON.stringify({ port, legacy }),
+                body: JSON.stringify({ port, legacy, saved_key_id: savedKeyId || null }),
             });
             const data = await resp.json().catch(() => ({}));
             if (!resp.ok || !data.ticket) {
@@ -827,14 +1001,16 @@
                     ws.send(JSON.stringify({
                         type: 'auth',
                         username,
-                        password: isKey ? '' : password,
-                        privateKey: isKey ? privateKey : '',
-                        passphrase: isKey ? passphrase : '',
+                        password: mode === 'password' ? password : '',
+                        privateKey: mode === 'key' ? privateKey : '',
+                        sealedKey: mode === 'saved_key' ? (data.sealed_key || '') : '',
+                        passphrase: mode === 'password' ? '' : passphrase,
                         cols: term.cols,
                         rows: term.rows,
                     }));
                     document.getElementById('wssh-pass').value = '';
-                    document.getElementById('wssh-passphrase').value = '';
+                    if (document.getElementById('wssh-passphrase')) document.getElementById('wssh-passphrase').value = '';
+                    if (document.getElementById('wssh-saved-passphrase')) document.getElementById('wssh-saved-passphrase').value = '';
                 } else if (msg.type === 'connected') {
                     setStatus('connected', 'Connected (' + data.host + ':' + data.port + ')');
                     term.reset();

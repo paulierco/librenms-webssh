@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { Client as SshClient } from 'ssh2';
+import { unsealKey } from './ticket.js';
 
 const MODERN_AND_LEGACY_ALGORITHMS = {
   kex: [
@@ -145,8 +146,17 @@ export function attachSshBridge(ws, ticket, options) {
         return;
       }
       const password = typeof msg.password === 'string' ? msg.password : '';
-      const privateKey = typeof msg.privateKey === 'string' ? msg.privateKey.trim() : '';
+      let privateKey = typeof msg.privateKey === 'string' ? msg.privateKey.trim() : '';
+      const sealedKey = typeof msg.sealedKey === 'string' ? msg.sealedKey.trim() : '';
       const passphrase = typeof msg.passphrase === 'string' ? msg.passphrase : undefined;
+      if (!privateKey && sealedKey) {
+        try {
+          privateKey = unsealKey(sealedKey, options.secret, ticket.jti);
+        } catch {
+          sendJson(ws, { type: 'error', message: 'Saved SSH key could not be decrypted for this session.' });
+          return;
+        }
+      }
       if (!password && !privateKey) {
         sendJson(ws, { type: 'error', message: 'Enter a password or SSH private key.' });
         return;
@@ -154,7 +164,7 @@ export function attachSshBridge(ws, ticket, options) {
       authenticated = true;
       clearTimeout(authTimer);
       sshUser = username;
-      authMethod = privateKey ? 'key' : 'password';
+      authMethod = sealedKey ? 'saved_key' : (privateKey ? 'key' : 'password');
 
       const cols = clampDim(msg.cols, 120, 20, 400);
       const rows = clampDim(msg.rows, 32, 5, 160);

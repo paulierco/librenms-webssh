@@ -11,6 +11,31 @@ export function signTicket(payload, secret) {
   return `${encoded}.${sig}`;
 }
 
+/**
+ * Unseal an AES-256-GCM key envelope created by PHP KeyVault::sealForProxy().
+ * Bound strictly to the ticket's single-use jti via AAD.
+ */
+export function unsealKey(sealedBlob, secret, jti) {
+  if (typeof sealedBlob !== 'string' || typeof secret !== 'string' || secret.length < 32 || !jti) {
+    throw new Error('Invalid sealed key envelope');
+  }
+  const parts = sealedBlob.split('.');
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
+    throw new Error('Malformed sealed key envelope');
+  }
+  const iv = Buffer.from(parts[0], 'base64url');
+  const tag = Buffer.from(parts[1], 'base64url');
+  const ciphertext = Buffer.from(parts[2], 'base64url');
+  if (iv.length !== 12 || tag.length !== 16 || ciphertext.length === 0) {
+    throw new Error('Invalid sealed key parameters');
+  }
+  const key = crypto.createHmac('sha256', secret).update('webssh-sealed-key-v1').digest();
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAAD(Buffer.from(String(jti), 'utf8'));
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+}
+
 export class ReplayGuard {
   constructor() {
     /** @type {Map<string, number>} */

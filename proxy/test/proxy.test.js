@@ -8,7 +8,7 @@ import ssh2 from 'ssh2';
 import WebSocket from 'ws';
 import { AuditLogger, stripAnsi } from '../src/audit.js';
 import { createProxyServer } from '../src/server.js';
-import { ReplayGuard, signTicket, verifyTicket } from '../src/ticket.js';
+import { ReplayGuard, signTicket, unsealKey, verifyTicket } from '../src/ticket.js';
 
 const { Server: SshServer } = ssh2;
 const SECRET = 'a'.repeat(40);
@@ -173,4 +173,19 @@ test('end-to-end WebSocket-to-SSH session, origin check, and audit/transcript lo
   const transcriptText = fs.readFileSync(path.join(tmpDir, 'transcripts', `${sessionId}.log`), 'utf8');
   assert.match(transcriptText, /OmniSwitch OS 8\.9/);
   assert.ok(!transcriptText.includes('\x1b['), 'ANSI escape sequences stripped from transcript');
+});
+
+test('unsealKey decrypts AES-256-GCM sealed key bound to jti and rejects wrong jti', () => {
+  const jti = 'jti-seal-12345678';
+  const sampleKey = '-----BEGIN OPENSSH PRIVATE KEY-----\ntest-key\n-----END OPENSSH PRIVATE KEY-----';
+  const derived = crypto.createHmac('sha256', SECRET).update('webssh-sealed-key-v1').digest();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', derived, iv);
+  cipher.setAAD(Buffer.from(jti, 'utf8'));
+  const ct = Buffer.concat([cipher.update(sampleKey, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  const blob = `${iv.toString('base64url')}.${tag.toString('base64url')}.${ct.toString('base64url')}`;
+
+  assert.equal(unsealKey(blob, SECRET, jti), sampleKey);
+  assert.throws(() => unsealKey(blob, SECRET, 'wrong-jti'));
 });

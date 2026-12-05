@@ -63,6 +63,7 @@ export function createProxyServer(options = {}) {
 
     wss.handleUpgrade(req, socket, head, (ws) => {
       attachSshBridge(ws, ticket, {
+        secret,
         idleTimeoutSeconds,
         allowLegacyCrypto,
         audit,
