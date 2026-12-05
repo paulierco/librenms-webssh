@@ -10,12 +10,14 @@ require_once __DIR__.'/../src/Services/AuditLogReader.php';
 require_once __DIR__.'/../src/Services/UserPreferences.php';
 require_once __DIR__.'/../src/Services/KeyVault.php';
 require_once __DIR__.'/../src/Services/JumpHostStore.php';
+require_once __DIR__.'/../src/Services/SettingsTemplates.php';
 
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\AuditLogReader;
 use LibreNMS\Plugins\WebSsh\Services\CommandSnippets;
 use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
 use LibreNMS\Plugins\WebSsh\Services\KeyVault;
+use LibreNMS\Plugins\WebSsh\Services\SettingsTemplates;
 use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
 use LibreNMS\Plugins\WebSsh\Services\TicketSigner;
 use LibreNMS\Plugins\WebSsh\Services\UserPreferences;
@@ -273,5 +275,28 @@ ok(str_contains($settingsBlade, 'data-webssh-settings-page')
     && str_contains($settingsBlade, 'wssh-jump-form')
     && str_contains($menuSettingsBlade, 'WebSSH — My Settings'),
     'v0.5.3 standalone WebSSH — My Settings page and Plugins menu entry present');
+
+// 14. v0.6.0: Settings backup/import validation and shared team templates CRUD.
+$tplFile = sys_get_temp_dir().'/webssh-tpl-test-'.bin2hex(random_bytes(4)).'.json';
+$tplSvc = new SettingsTemplates();
+$sampleBundle = [
+    'schema' => SettingsTemplates::SCHEMA,
+    'settings' => ['theme' => 'solarized-dark', 'font_size' => 14, 'copy_on_select' => true, 'default_username' => ''],
+    'os_usernames' => [['os' => 'aos', 'mode' => 'librenms'], ['os' => 'linux', 'mode' => 'custom', 'username' => 'root']],
+    'snippets' => [['label' => 'BGP', 'command' => 'show ip bgp summary', 'os' => 'aos']],
+    'jump_hosts' => [['name' => 'DC1', 'host' => '10.0.0.1', 'port' => 22, 'username' => 'netops']],
+];
+$validatedBundle = SettingsTemplates::validateBundle($sampleBundle);
+ok(count($validatedBundle['os_usernames']) === 2 && count($validatedBundle['snippets']) === 1 && count($validatedBundle['jump_hosts']) === 1,
+    'SettingsTemplates::validateBundle validates settings, OS rules, snippets, and jump hosts');
+$savedTpl = $tplSvc->saveTemplate('NetOps Standard', 'RADIUS + switch commands', 'admin', $sampleBundle, $tplFile);
+$listedTpls = $tplSvc->listTemplates($tplFile);
+ok(count($listedTpls) === 1 && $listedTpls[0]['name'] === 'NetOps Standard' && $tplSvc->findTemplate($savedTpl['id'], $tplFile) !== null,
+    'SettingsTemplates saves, lists, and finds shared team templates');
+ok($tplSvc->deleteTemplate($savedTpl['id'], $tplFile) === true && count($tplSvc->listTemplates($tplFile)) === 0,
+    'SettingsTemplates deletes shared team templates cleanly');
+@unlink($tplFile);
+ok(str_contains($settingsBlade, 'wssh-import-form') && str_contains($settingsBlade, 'wssh-tpl-form') && str_contains($settingsBlade, 'wssh-templates-table'),
+    'v0.6.0 Backup, Import & Shared Team Templates UI present');
 
 echo "All librenms-webssh PHP unit tests passed.\n";

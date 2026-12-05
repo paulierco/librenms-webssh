@@ -28,6 +28,23 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::post('/plugin/webssh/settings', [WebSshPreferencesController::class, 'saveSettings'])
         ->name('webssh.settings.save');
 
+    Route::get('/plugin/webssh/settings/export', [WebSshPreferencesController::class, 'export'])
+        ->name('webssh.settings.export');
+
+    Route::post('/plugin/webssh/settings/import', [WebSshPreferencesController::class, 'import'])
+        ->name('webssh.settings.import');
+
+    Route::post('/plugin/webssh/templates', [WebSshPreferencesController::class, 'storeTemplate'])
+        ->name('webssh.templates.store');
+
+    Route::post('/plugin/webssh/templates/{id}/apply', [WebSshPreferencesController::class, 'applyTemplate'])
+        ->where('id', '[a-f0-9]{12,24}')
+        ->name('webssh.templates.apply');
+
+    Route::delete('/plugin/webssh/templates/{id}', [WebSshPreferencesController::class, 'destroyTemplate'])
+        ->where('id', '[a-f0-9]{12,24}')
+        ->name('webssh.templates.destroy');
+
     Route::post('/plugin/webssh/snippets', [WebSshPreferencesController::class, 'storeSnippet'])
         ->name('webssh.snippets.store');
 

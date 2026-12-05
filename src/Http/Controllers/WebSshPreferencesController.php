@@ -6,17 +6,25 @@ namespace LibreNMS\Plugins\WebSsh\Http\Controllers;
 
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 use InvalidArgumentException;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
 use LibreNMS\Plugins\WebSsh\Services\KeyVault;
+use LibreNMS\Plugins\WebSsh\Services\SettingsTemplates;
 use LibreNMS\Plugins\WebSsh\Services\UserPreferences;
 use LibreNMS\Plugins\WebSsh\WebSshServiceProvider;
+use RuntimeException;
 
 final class WebSshPreferencesController
 {
-    public function index(Request $request, UserPreferences $prefs, KeyVault $vault, JumpHostStore $jumps): mixed
-    {
+    public function index(
+        Request $request,
+        UserPreferences $prefs,
+        KeyVault $vault,
+        JumpHostStore $jumps,
+        SettingsTemplates $templates
+    ): mixed {
         abort_unless(
             WebSshServiceProvider::isEnabled() && AccessGuard::canUse($request->user()),
             403
@@ -38,6 +46,8 @@ final class WebSshPreferencesController
             'allowSavedKeys' => $allowSavedKeys,
             'userJumpHosts' => $allowUserJumps ? $jumps->userHosts($user) : [],
             'allowUserJumps' => $allowUserJumps,
+            'templates' => $templates->listTemplates(),
+            'isAdmin' => AccessGuard::isAdmin($user),
             'auditEnabled' => (bool) config('webssh.audit_enabled', true),
         ]);
     }
@@ -175,6 +185,120 @@ final class WebSshPreferencesController
         );
 
         $deleted = $prefs->deleteOsUsername($request->user(), $os);
+
+        return response()->json(['ok' => $deleted], $deleted ? 200 : 404);
+    }
+
+    public function export(
+        Request $request,
+        UserPreferences $prefs,
+        JumpHostStore $jumps,
+        SettingsTemplates $templates
+    ): Response {
+        abort_unless(
+            WebSshServiceProvider::isEnabled() && AccessGuard::canUse($request->user()),
+            403
+        );
+
+        $bundle = $templates->exportBundle($request->user(), $prefs, $jumps);
+        $json = (string) json_encode($bundle, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n";
+        $filename = 'librenms-webssh-settings-'.gmdate('Y-m-d').'.json';
+
+        return response($json, 200, [
+            'Content-Type' => 'application/json; charset=utf-8',
+            'Content-Disposition' => 'attachment; filename="'.$filename.'"',
+        ]);
+    }
+
+    public function import(
+        Request $request,
+        UserPreferences $prefs,
+        JumpHostStore $jumps,
+        SettingsTemplates $templates
+    ): JsonResponse {
+        abort_unless(
+            WebSshServiceProvider::isEnabled() && AccessGuard::canUse($request->user()),
+            403
+        );
+
+        $bundle = $request->input('bundle');
+        if (! is_array($bundle)) {
+            return response()->json(['error' => 'Invalid JSON backup payload.'], 422);
+        }
+
+        $mode = (string) $request->input('mode', 'merge');
+        try {
+            $counts = $templates->applyBundle($request->user(), $bundle, $mode, $prefs, $jumps);
+        } catch (InvalidArgumentException $e) {
+            return response()->json(['error' => $e->getMessage()], 422);
+        }
+
+        return response()->json(['ok' => true, 'counts' => $counts]);
+    }
+
+    public function storeTemplate(
+        Request $request,
+        UserPreferences $prefs,
+        JumpHostStore $jumps,
+        SettingsTemplates $templates
+    ): JsonResponse {
+        abort_unless(
+            WebSshServiceProvider::isEnabled() && AccessGuard::isAdmin($request->user()),
+            403
+        );
+
+        $bundle = $templates->exportBundle($request->user(), $prefs, $jumps);
+        try {
+            $tpl = $templates->saveTemplate(
+                (string) $request->input('name', ''),
+                (string) $request->input('description', ''),
+                (string) ($request->user()?->username ?? 'admin'),
+                $bundle
+            );
+        } catch (InvalidArgumentException $e) {
+            return response()->json(['error' => $e->getMessage()], 422);
+        } catch (RuntimeException $e) {
+            return response()->json(['error' => $e->getMessage()], 500);
+        }
+
+        return response()->json(['ok' => true, 'template' => $tpl]);
+    }
+
+    public function applyTemplate(
+        string $id,
+        Request $request,
+        UserPreferences $prefs,
+        JumpHostStore $jumps,
+        SettingsTemplates $templates
+    ): JsonResponse {
+        abort_unless(
+            WebSshServiceProvider::isEnabled() && AccessGuard::canUse($request->user()),
+            403
+        );
+
+        $tpl = $templates->findTemplate($id);
+        if ($tpl === null) {
+            return response()->json(['error' => 'Template not found.'], 404);
+        }
+
+        $mode = (string) $request->input('mode', 'merge');
+        try {
+            $counts = $templates->applyBundle($request->user(), $tpl['bundle'], $mode, $prefs, $jumps);
+        } catch (InvalidArgumentException $e) {
+            return response()->json(['error' => $e->getMessage()], 422);
+        }
+
+        return response()->json(['ok' => true, 'template' => $tpl['name'], 'counts' => $counts]);
+    }
+
+    public function destroyTemplate(string $id, Request $request, SettingsTemplates $templates): JsonResponse
+    {
+        abort_unless(
+            WebSshServiceProvider::isEnabled() && AccessGuard::isAdmin($request->user()),
+            403
+        );
+
+        $deleted = $templates->deleteTemplate($id);
 
         return response()->json(['ok' => $deleted], $deleted ? 200 : 404);
     }

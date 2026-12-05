@@ -46,4 +46,7 @@ return [
 
     // Default idle disconnect timeout shown in the UI (enforced by proxy).
     'idle_timeout_seconds' => (int) env('WEBSSH_IDLE_TIMEOUT', 900),
+
+    // Optional path for shared team settings templates JSON (defaults to storage/app/webssh-templates.json).
+    'templates_file' => (string) env('WEBSSH_TEMPLATES_FILE', ''),
 ];

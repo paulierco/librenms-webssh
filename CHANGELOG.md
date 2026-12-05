@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.6.0
+
+- Add **Settings Backup & Import (JSON)** under **Overview → Plugins → WebSSH — My Settings**: export your terminal preferences, per-OS SSH username rules, custom quick commands, and jump host definitions as a `.json` file, and import with **Merge** or **Replace** (private SSH keys and passwords are never exported).
+- Add **Shared Team Templates** (`SettingsTemplates`, stored in `storage/app/webssh-templates.json` or `WEBSSH_TEMPLATES_FILE`): admins can save their current WebSSH settings as named shared templates, and any WebSSH user can apply a template in one click (**Apply (Merge)** or **Replace**).
+
 ## v0.5.3
 
 - Add **Overview → Plugins → WebSSH — My Settings** (`GET /plugin/webssh/settings`) as a standalone page to manage terminal preferences, per-OS SSH usernames, custom quick commands, saved encrypted SSH keys, and personal jump hosts without opening a device first.

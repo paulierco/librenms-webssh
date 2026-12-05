@@ -273,6 +273,88 @@
                 </div>
             </div>
             @endif
+
+            {{-- 6. Backup, Import & Shared Team Templates --}}
+            <div class="wssh-settings-card">
+                <h4>Backup, import &amp; shared team templates</h4>
+                <p class="text-muted" style="font-size:12px;margin-bottom:10px">Export or import your terminal preferences, per-OS username rules, custom quick commands, and jump host definitions as JSON, or apply a shared team template. <strong>Private SSH keys and passwords are never included.</strong></p>
+
+                <div style="display:flex;flex-wrap:wrap;gap:10px 14px;align-items:flex-end;margin-bottom:14px">
+                    <div>
+                        <a href="{{ route('webssh.settings.export') }}" class="btn btn-default btn-sm"><i class="fa fa-download"></i> Export my settings (.json)</a>
+                    </div>
+                    <form id="wssh-import-form" class="form-inline" style="display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end">
+                        <div class="form-group">
+                            <label for="wssh-import-file" style="display:block;font-size:11px">Import backup (.json)</label>
+                            <input id="wssh-import-file" type="file" accept=".json,application/json" class="form-control input-sm" required style="max-width:230px">
+                        </div>
+                        <div class="form-group">
+                            <label for="wssh-import-mode" style="display:block;font-size:11px">Mode</label>
+                            <select id="wssh-import-mode" class="form-control input-sm">
+                                <option value="merge" selected>Merge (keep mine + add)</option>
+                                <option value="replace">Replace all settings</option>
+                            </select>
+                        </div>
+                        <button type="submit" class="btn btn-primary btn-sm"><i class="fa fa-upload"></i> Import</button>
+                        <span id="wssh-import-msg" style="font-size:12px"></span>
+                    </form>
+                </div>
+
+                @if(!empty($isAdmin))
+                    <form id="wssh-tpl-form" class="form-inline" style="display:flex;flex-wrap:wrap;gap:8px 10px;align-items:flex-end;margin-bottom:14px;padding-top:10px;border-top:1px solid var(--wssh-border)">
+                        <div class="form-group">
+                            <label for="wssh-tpl-name" style="display:block;font-size:11px">Save my current settings as shared template (Admin)</label>
+                            <input id="wssh-tpl-name" type="text" class="form-control input-sm" maxlength="64" placeholder="e.g. NetOps Standard" required style="width:210px">
+                        </div>
+                        <div class="form-group">
+                            <label for="wssh-tpl-desc" style="display:block;font-size:11px">Description (optional)</label>
+                            <input id="wssh-tpl-desc" type="text" class="form-control input-sm" maxlength="200" placeholder="RADIUS usernames + switch quick commands" style="width:280px">
+                        </div>
+                        <button type="submit" class="btn btn-success btn-sm"><i class="fa fa-share-alt"></i> Save shared template</button>
+                        <span id="wssh-tpl-msg" style="font-size:12px"></span>
+                    </form>
+                @endif
+
+                <div class="table-responsive">
+                    <table class="wssh-table" id="wssh-templates-table">
+                        <thead>
+                            <tr><th>Shared template</th><th>Contents</th><th>Updated</th><th class="text-right">Action</th></tr>
+                        </thead>
+                        <tbody>
+                            @forelse($templates as $tpl)
+                                @php
+                                    $b = $tpl['bundle'] ?? [];
+                                    $summary = sprintf(
+                                        '%d OS rules · %d commands · %d jump hosts',
+                                        count($b['os_usernames'] ?? []),
+                                        count($b['snippets'] ?? []),
+                                        count($b['jump_hosts'] ?? [])
+                                    );
+                                @endphp
+                                <tr data-tpl-row="{{ $tpl['id'] }}">
+                                    <td>
+                                        <strong>{{ $tpl['name'] }}</strong>
+                                        @if($tpl['description'] !== '')
+                                            <br><small class="text-muted">{{ $tpl['description'] }}</small>
+                                        @endif
+                                    </td>
+                                    <td class="text-muted">{{ $summary }}</td>
+                                    <td class="text-nowrap">{{ $tpl['updated_at'] }} @if($tpl['created_by'] !== '')<br><small class="text-muted">by {{ $tpl['created_by'] }}</small>@endif</td>
+                                    <td class="text-right text-nowrap">
+                                        <button type="button" class="btn btn-primary btn-xs" data-wssh-apply-tpl="{{ $tpl['id'] }}" data-mode="merge" title="Merge template into your current settings">Apply (Merge)</button>
+                                        <button type="button" class="btn btn-default btn-xs" data-wssh-apply-tpl="{{ $tpl['id'] }}" data-mode="replace" title="Replace your settings with this template">Replace</button>
+                                        @if(!empty($isAdmin))
+                                            <button type="button" class="btn btn-danger btn-xs" data-wssh-del-tpl="{{ $tpl['id'] }}">Delete</button>
+                                        @endif
+                                    </td>
+                                </tr>
+                            @empty
+                                <tr data-tpl-empty><td colspan="4" class="text-muted">No shared team templates saved yet.@if(!empty($isAdmin)) Save your current settings above so other users can apply them in one click.@endif</td></tr>
+                            @endforelse
+                        </tbody>
+                    </table>
+                </div>
+            </div>
         </div>
     </div>
 </div>
@@ -293,6 +375,9 @@
     const deleteKeyBaseUrl = @json(url('/plugin/webssh/keys'));
     const storeJumpUrl = @json(route('webssh.jumps.store'));
     const deleteJumpBaseUrl = @json(url('/plugin/webssh/jumps'));
+    const importSettingsUrl = @json(route('webssh.settings.import'));
+    const storeTemplateUrl = @json(route('webssh.templates.store'));
+    const templateBaseUrl = @json(url('/plugin/webssh/templates'));
     const osLabels = @json($osLabels);
     const librenmsUser = @json($librenmsUser);
 
@@ -527,6 +612,97 @@
             });
             if (resp.ok) document.querySelector('[data-jump-row="' + id + '"]')?.remove();
         } catch (err) {}
+    });
+
+    document.getElementById('wssh-import-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const msgEl = document.getElementById('wssh-import-msg');
+        const fileInput = document.getElementById('wssh-import-file');
+        const mode = document.getElementById('wssh-import-mode')?.value || 'merge';
+        const file = fileInput?.files?.[0];
+        if (!file) return;
+        msgEl.className = 'text-muted';
+        msgEl.textContent = 'Importing…';
+        try {
+            const text = await file.text();
+            const bundle = JSON.parse(text);
+            const resp = await fetch(importSettingsUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                body: JSON.stringify({ bundle, mode }),
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.ok) throw new Error(data.error || 'Import failed');
+            msgEl.className = 'text-success';
+            msgEl.textContent = 'Imported! Reloading…';
+            setTimeout(() => window.location.reload(), 600);
+        } catch (err) {
+            msgEl.className = 'text-danger';
+            msgEl.textContent = err.message || 'Invalid JSON file';
+        }
+    });
+
+    document.getElementById('wssh-tpl-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const msgEl = document.getElementById('wssh-tpl-msg');
+        msgEl.className = 'text-muted';
+        msgEl.textContent = 'Saving…';
+        try {
+            const resp = await fetch(storeTemplateUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                body: JSON.stringify({
+                    name: document.getElementById('wssh-tpl-name').value.trim(),
+                    description: document.getElementById('wssh-tpl-desc').value.trim(),
+                }),
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.template) throw new Error(data.error || 'Could not save template');
+            msgEl.className = 'text-success';
+            msgEl.textContent = 'Template saved! Reloading…';
+            setTimeout(() => window.location.reload(), 600);
+        } catch (err) {
+            msgEl.className = 'text-danger';
+            msgEl.textContent = err.message || 'Failed to save template';
+        }
+    });
+
+    document.getElementById('wssh-templates-table')?.addEventListener('click', async (e) => {
+        const applyBtn = e.target.closest ? e.target.closest('[data-wssh-apply-tpl]') : null;
+        if (applyBtn) {
+            const id = applyBtn.dataset.wsshApplyTpl;
+            const mode = applyBtn.dataset.mode || 'merge';
+            if (mode === 'replace' && !window.confirm('Replace all your current WebSSH settings, quick commands, OS username rules, and jump hosts with this template? (Saved SSH keys are not affected.)')) {
+                return;
+            }
+            applyBtn.disabled = true;
+            try {
+                const resp = await fetch(templateBaseUrl + '/' + encodeURIComponent(id) + '/apply', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                    body: JSON.stringify({ mode }),
+                });
+                const data = await resp.json();
+                if (!resp.ok || !data.ok) throw new Error(data.error || 'Apply failed');
+                window.location.reload();
+            } catch (err) {
+                applyBtn.disabled = false;
+                window.alert(err.message || 'Failed to apply template');
+            }
+            return;
+        }
+
+        const delBtn = e.target.closest ? e.target.closest('[data-wssh-del-tpl]') : null;
+        if (delBtn) {
+            const id = delBtn.dataset.wsshDelTpl;
+            try {
+                const resp = await fetch(templateBaseUrl + '/' + encodeURIComponent(id), {
+                    method: 'DELETE',
+                    headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                });
+                if (resp.ok) document.querySelector('[data-tpl-row="' + id + '"]')?.remove();
+            } catch (err) {}
+        }
     });
 })();
 </script>
