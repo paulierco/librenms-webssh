@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.8.8
+
+- Fix Split-Screen layout jump & resize flicker when switching focus between a connected left pane and a disconnected right pane (keeps viewport height steady in split mode, keeps the connect bar visible until all visible panes are connected, and avoids redundant `FitAddon` resizes when focusing an already-visible pane).
+
 ## v0.8.7
 
 - Replace the static **+ Open device…** dropdown with a fast server-backed **+ Search device…** live search box (searches `hostname`, `sysName`, `display`, and `os` across thousands of devices with instant results and Enter-to-open).

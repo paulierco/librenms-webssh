@@ -58,8 +58,9 @@
             .wssh-toast { font-size:11px; color:#62c462; margin-left:6px; opacity:0; transition:opacity .2s ease; }
             .wssh-toast.is-visible { opacity:1; }
             .wssh-timer { font-size:11px; opacity:.75; margin-left:8px; font-variant-numeric:tabular-nums; }
-            .wssh-term-viewport { height:520px; padding:8px; }
+            .wssh-term-viewport { height:540px; padding:8px; }
             .wssh-term-shell.is-connected .wssh-term-viewport { height:575px; }
+            .wssh-term-shell.is-split-active .wssh-term-viewport { height:540px; }
             .wssh-term-shell.is-fullscreen .wssh-term-viewport { flex:1; height:auto; }
             .wssh-term-viewport.is-split { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
             .wssh-term-pane { width:100%; height:100%; min-width:0; min-height:0; overflow:hidden; }
@@ -1414,6 +1415,7 @@
             secondarySession = null;
         }
         termEl.classList.toggle('is-split', splitMode && secondarySession !== null);
+        shellEl.classList.toggle('is-split-active', splitMode && secondarySession !== null);
         if (splitToggleBtn) {
             splitToggleBtn.classList.toggle('btn-primary', splitMode);
             splitToggleBtn.classList.toggle('btn-default', !splitMode);
@@ -1426,6 +1428,7 @@
     }
 
     function selectSession(s) {
+        const wasVisible = !s.pane.hidden;
         if (splitMode && activeSession && activeSession !== s) {
             secondarySession = activeSession;
         }
@@ -1439,7 +1442,11 @@
         applyTheme(currentTheme);
         syncActiveUi();
         renderSessionTabs();
-        setTimeout(() => { syncResize(); s.term.focus(); }, 25);
+        if (!wasVisible) {
+            setTimeout(() => { syncResize(); s.term.focus(); }, 25);
+        } else {
+            s.term.focus();
+        }
     }
 
     function closeSessionTab(s) {
@@ -1471,7 +1478,11 @@
         if (barReconnect) barReconnect.hidden = (active || !activeSession.everConnected);
         if (sftpToggleBtn) sftpToggleBtn.hidden = (state !== 'connected');
         if (sftpDrawer && state !== 'connected') sftpDrawer.hidden = true;
-        form.hidden = (state === 'connected');
+        const visibleSessions = sessions.filter((x) => !x.pane.hidden);
+        const allVisibleConnected = visibleSessions.length > 0 && visibleSessions.every((x) => x.state === 'connected');
+        const prevFormHidden = form.hidden;
+        form.hidden = splitMode ? allVisibleConnected : (state === 'connected');
+        const prevConnected = shellEl.classList.contains('is-connected');
         shellEl.classList.toggle('is-connected', state === 'connected');
         if (hkBadge) {
             hkBadge.hidden = !activeSession.hostKeyText;
@@ -1489,7 +1500,9 @@
         if (bcWrap) bcWrap.hidden = sessions.filter((x) => x.state === 'connected').length < 2;
         if (state === 'connected') startTimer();
         else stopTimer();
-        if (fitAddon) setTimeout(() => syncResize(), 30);
+        if ((prevFormHidden !== form.hidden || (!splitMode && prevConnected !== (state === 'connected'))) && fitAddon) {
+            setTimeout(() => syncResize(), 30);
+        }
     }
 
     newSessionBtn?.addEventListener('click', () => createSessionTab());
