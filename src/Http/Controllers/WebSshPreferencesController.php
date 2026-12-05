@@ -63,6 +63,7 @@ final class WebSshPreferencesController
         $saved = $prefs->saveSettings($request->user(), $request->only([
             'default_username',
             'font_size',
+            'scrollback',
             'theme',
             'copy_on_select',
             'danger_guard',

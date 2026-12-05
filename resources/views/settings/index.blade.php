@@ -46,6 +46,10 @@
                         <label for="wssh-pref-font" style="display:block;font-size:11px">Font size (px)</label>
                         <input id="wssh-pref-font" type="number" class="form-control input-sm" min="10" max="22" value="{{ (int) ($userSettings['font_size'] ?? 13) }}" style="width:85px">
                     </div>
+                    <div class="form-group">
+                        <label for="wssh-pref-scrollback" style="display:block;font-size:11px">Scrollback (lines)</label>
+                        <input id="wssh-pref-scrollback" type="number" class="form-control input-sm" min="1000" max="50000" step="1000" value="{{ (int) ($userSettings['scrollback'] ?? 20000) }}" style="width:105px">
+                    </div>
                     <div class="checkbox" style="margin-bottom:5px">
                         <label style="font-size:12px">
                             <input id="wssh-pref-copy" type="checkbox" @checked(!empty($userSettings['copy_on_select']))> Copy on select
@@ -427,6 +431,7 @@
                     default_username: document.getElementById('wssh-pref-user').value.trim(),
                     theme: document.getElementById('wssh-pref-theme').value,
                     font_size: Number(document.getElementById('wssh-pref-font').value) || 13,
+                    scrollback: Number(document.getElementById('wssh-pref-scrollback')?.value) || 20000,
                     copy_on_select: document.getElementById('wssh-pref-copy').checked,
                     danger_guard: document.getElementById('wssh-pref-danger')?.checked ?? true,
                 }),

@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.8.6
+
+- Raise default terminal scrollback from `5,000` to `20,000` lines and add a per-user **Scrollback (lines)** setting (`1,000`–`50,000`, applied live to open terminal tabs and included in Settings Backups & Shared Team Templates).
+
 ## v0.8.5
 
 - Add **Split-Screen Terminal (Side-by-Side)** toggle (**Split** button next to **+ New tab**): view two terminal tabs side-by-side (50/50 grid, auto-creating a second tab if only one is open, clicking either pane focuses it, works in fullscreen and across different devices via **+ Open device…**).

@@ -355,5 +355,8 @@ ok(str_contains($blade, 'wssh-device-active-banner') && str_contains($blade, 'ws
     'v0.8.1 device SSH tab active-session banner and read-only Watch monitor present');
 ok(str_contains($blade, 'wssh-split-toggle') && str_contains($blade, 'updateSplitLayout'),
     'v0.8.5 side-by-side split-screen terminal toggle present');
+$sbSettings = UserPreferences::normalizeSettings(['scrollback' => 999999]);
+ok($sbSettings['scrollback'] === 50000 && UserPreferences::defaults()['scrollback'] === 20000,
+    'v0.8.6 configurable scrollback defaults to 20000 and clamps to 1000..50000');
 
 echo "All librenms-webssh PHP unit tests passed.\n";

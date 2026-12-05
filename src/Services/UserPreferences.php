@@ -41,19 +41,20 @@ final class UserPreferences
         'linux' => 'Linux / Unix',
     ];
 
-    /** @return array{default_username:string,font_size:int,theme:string,copy_on_select:bool,danger_guard:bool} */
+    /** @return array{default_username:string,font_size:int,scrollback:int,theme:string,copy_on_select:bool,danger_guard:bool} */
     public static function defaults(): array
     {
         return [
             'default_username' => '',
             'font_size' => 13,
+            'scrollback' => 20000,
             'theme' => 'tokyo-night',
             'copy_on_select' => true,
             'danger_guard' => true,
         ];
     }
 
-    /** @return array{default_username:string,font_size:int,theme:string,copy_on_select:bool,danger_guard:bool} */
+    /** @return array{default_username:string,font_size:int,scrollback:int,theme:string,copy_on_select:bool,danger_guard:bool} */
     public static function normalizeSettings(array $input): array
     {
         $defaults = self::defaults();
@@ -63,6 +64,9 @@ final class UserPreferences
         }
         $font = (int) ($input['font_size'] ?? $defaults['font_size']);
         $font = max(10, min(22, $font));
+
+        $scrollback = (int) ($input['scrollback'] ?? $defaults['scrollback']);
+        $scrollback = max(1000, min(50000, $scrollback));
 
         $theme = (string) ($input['theme'] ?? $defaults['theme']);
         if (! isset(self::THEMES[$theme])) {
@@ -80,6 +84,7 @@ final class UserPreferences
         return [
             'default_username' => $user,
             'font_size' => $font,
+            'scrollback' => $scrollback,
             'theme' => $theme,
             'copy_on_select' => $copy,
             'danger_guard' => $danger,

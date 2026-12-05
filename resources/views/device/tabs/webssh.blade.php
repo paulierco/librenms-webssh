@@ -437,6 +437,10 @@
                                 <label for="wssh-pref-font" style="display:block;font-size:11px">Font size (px)</label>
                                 <input id="wssh-pref-font" type="number" class="form-control input-sm" min="10" max="22" value="{{ (int) ($userSettings['font_size'] ?? 13) }}" style="width:85px">
                             </div>
+                            <div class="form-group">
+                                <label for="wssh-pref-scrollback" style="display:block;font-size:11px">Scrollback (lines)</label>
+                                <input id="wssh-pref-scrollback" type="number" class="form-control input-sm" min="1000" max="50000" step="1000" value="{{ (int) ($userSettings['scrollback'] ?? 20000) }}" style="width:105px">
+                            </div>
                             <div class="checkbox" style="margin-bottom:5px">
                                 <label style="font-size:12px">
                                     <input id="wssh-pref-copy" type="checkbox" @checked(!empty($userSettings['copy_on_select']))> Copy on select
@@ -885,6 +889,7 @@
     const searchInput = document.getElementById('wssh-search-input');
 
     let fontSize = Number(serverSettings.font_size) || 13;
+    let scrollbackLines = Number(serverSettings.scrollback) || 20000;
     let copyOnSelect = serverSettings.copy_on_select !== false;
     let dangerGuard = serverSettings.danger_guard !== false;
     let currentTheme = THEME_PALETTES[serverSettings.theme] ? serverSettings.theme : 'tokyo-night';
@@ -947,6 +952,7 @@
             default_username: document.getElementById('wssh-pref-user').value.trim(),
             theme: document.getElementById('wssh-pref-theme').value,
             font_size: Number(document.getElementById('wssh-pref-font').value) || 13,
+            scrollback: Number(document.getElementById('wssh-pref-scrollback')?.value) || 20000,
             copy_on_select: document.getElementById('wssh-pref-copy').checked,
             danger_guard: document.getElementById('wssh-pref-danger')?.checked ?? true,
         };
@@ -960,9 +966,13 @@
             if (!resp.ok || !data.ok) throw new Error(data.error || 'Save failed');
             const s = data.settings;
             fontSize = s.font_size;
+            scrollbackLines = s.scrollback || 20000;
             copyOnSelect = s.copy_on_select;
             dangerGuard = s.danger_guard !== false;
-            if (term) term.options.fontSize = fontSize;
+            sessions.forEach((item) => {
+                item.term.options.fontSize = fontSize;
+                item.term.options.scrollback = scrollbackLines;
+            });
             applyTheme(s.theme);
             syncCopyToggle();
             if (s.default_username && userInput) userInput.value = s.default_username;
@@ -1279,7 +1289,7 @@
             fontSize,
             fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
             theme: THEME_PALETTES[currentTheme],
-            scrollback: 5000,
+            scrollback: scrollbackLines,
         });
         const fit = typeof FitCtor === 'function' ? new FitCtor() : null;
         if (fit) t.loadAddon(fit);
