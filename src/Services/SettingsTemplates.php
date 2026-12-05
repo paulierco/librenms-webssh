@@ -32,6 +32,7 @@ final class SettingsTemplates
                 'host' => $jh['host'],
                 'port' => $jh['port'],
                 'username' => $jh['username'],
+                'auto_subnets' => $jh['auto_subnets'] ?? '',
             ];
         }
 
@@ -200,6 +201,8 @@ final class SettingsTemplates
                         'host' => $jh['host'],
                         'port' => $jh['port'],
                         'username' => $jh['username'],
+                        'saved_key_id' => '',
+                        'auto_subnets' => $jh['auto_subnets'] ?? '',
                     ];
                 }
                 UserPref::setPref($user, JumpHostStore::PREF_KEY, $stored);

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LibreNMS\Plugins\WebSsh\Http\Controllers;
 
 use App\Models\Device;
+use App\Models\Eventlog;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
@@ -16,6 +17,7 @@ use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
 use LibreNMS\Plugins\WebSsh\Services\TicketSigner;
 use LibreNMS\Plugins\WebSsh\Tabs\WebSshTab;
 use LibreNMS\Plugins\WebSsh\WebSshServiceProvider;
+use Throwable;
 
 final class WebSshDeviceController
 {
@@ -73,6 +75,11 @@ final class WebSshDeviceController
             $jumpClaim = ['host' => $resolvedJump['host'], 'port' => $resolvedJump['port']];
         }
 
+        $reason = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', (string) $request->input('reason', '')));
+        if (strlen($reason) > 120) {
+            $reason = substr($reason, 0, 120);
+        }
+
         $issued = TicketSigner::issue(
             [
                 'uid' => (int) ($user->user_id ?? $user->id ?? 0),
@@ -83,10 +90,26 @@ final class WebSshDeviceController
                 'port' => $port,
                 'legacy' => $legacy,
                 'jump' => $jumpClaim,
+                'reason' => $reason,
             ],
             $secret,
             (int) config('webssh.ticket_ttl_seconds', 30)
         );
+
+        // Log session start in LibreNMS's native device Eventlog.
+        if (config('webssh.eventlog_enabled', true) && class_exists(Eventlog::class)) {
+            try {
+                $via = $jumpClaim !== null ? ' via '.$jumpClaim['host'].':'.$jumpClaim['port'] : '';
+                $reasonPart = $reason !== '' ? ' [Reason: '.$reason.']' : '';
+                Eventlog::log(
+                    'WebSSH session started by '.((string) ($user->username ?? 'user')).' to '.$target['host'].':'.$port.$via.$reasonPart,
+                    $device,
+                    'webssh'
+                );
+            } catch (Throwable) {
+                // Non-fatal if Eventlog schema differs.
+            }
+        }
 
         $sealedKey = null;
         $savedKeyId = trim((string) $request->input('saved_key_id', ''));

@@ -53,6 +53,13 @@ final class TicketSigner
             $payload['jump'] = ['host' => $jHost, 'port' => $jPort];
         }
 
+        if (isset($claims['reason']) && is_string($claims['reason'])) {
+            $r = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', $claims['reason']));
+            if ($r !== '') {
+                $payload['reason'] = substr($r, 0, 120);
+            }
+        }
+
         $encoded = self::base64UrlEncode((string) json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
         $sig = self::base64UrlEncode(hash_hmac('sha256', $encoded, $secret, true));
 

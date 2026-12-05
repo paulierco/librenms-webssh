@@ -4,11 +4,14 @@ declare(strict_types=1);
 
 namespace LibreNMS\Plugins\WebSsh\Http\Controllers;
 
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\Http;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\AuditLogReader;
 use LibreNMS\Plugins\WebSsh\WebSshServiceProvider;
+use Throwable;
 
 final class WebSshAuditController
 {
@@ -29,7 +32,8 @@ final class WebSshAuditController
                 return str_contains(strtolower((string) ($row['hostname'] ?? '')), $needle)
                     || str_contains(strtolower((string) ($row['host'] ?? '')), $needle)
                     || str_contains(strtolower((string) ($row['user'] ?? '')), $needle)
-                    || str_contains(strtolower((string) ($row['ssh_user'] ?? '')), $needle);
+                    || str_contains(strtolower((string) ($row['ssh_user'] ?? '')), $needle)
+                    || str_contains(strtolower((string) ($row['reason'] ?? '')), $needle);
             }));
         }
 
@@ -64,5 +68,56 @@ final class WebSshAuditController
         }
 
         return response($content, 200, $headers);
+    }
+
+    public function activeSessions(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        abort_unless(
+            WebSshServiceProvider::isEnabled() && AccessGuard::canUse($user),
+            403
+        );
+
+        $proxyUrl = (string) config('webssh.proxy_internal_url', 'http://127.0.0.1:8765');
+        $secret = (string) config('webssh.secret', '');
+        try {
+            $resp = Http::timeout(3)
+                ->withHeaders(['X-WebSSH-Secret' => $secret])
+                ->get($proxyUrl.'/internal/sessions');
+            if (! $resp->ok()) {
+                return response()->json(['sessions' => [], 'error' => 'Proxy unavailable'], 200);
+            }
+            $sessions = is_array($resp->json('sessions')) ? $resp->json('sessions') : [];
+            if (! AccessGuard::isAdmin($user)) {
+                $sessions = array_values(array_filter(
+                    $sessions,
+                    static fn (array $s): bool => AccessGuard::canViewSession($user, $s)
+                ));
+            }
+
+            return response()->json(['sessions' => $sessions]);
+        } catch (Throwable) {
+            return response()->json(['sessions' => [], 'error' => 'Proxy unreachable'], 200);
+        }
+    }
+
+    public function killSession(string $session, Request $request): JsonResponse
+    {
+        abort_unless(
+            WebSshServiceProvider::isEnabled() && AccessGuard::isAdmin($request->user()),
+            403
+        );
+
+        $proxyUrl = (string) config('webssh.proxy_internal_url', 'http://127.0.0.1:8765');
+        $secret = (string) config('webssh.secret', '');
+        try {
+            $resp = Http::timeout(3)
+                ->withHeaders(['X-WebSSH-Secret' => $secret])
+                ->post($proxyUrl.'/internal/sessions/'.urlencode($session).'/kill');
+
+            return response()->json(['ok' => $resp->ok()], $resp->ok() ? 200 : 404);
+        } catch (Throwable) {
+            return response()->json(['ok' => false, 'error' => 'Proxy unreachable'], 502);
+        }
     }
 }

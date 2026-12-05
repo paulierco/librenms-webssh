@@ -2,6 +2,17 @@
 
 @section('content')
 <div class="container-fluid" style="max-width:1350px;margin:22px auto">
+    {{-- Live Active SSH Sessions panel --}}
+    <div class="panel panel-default" id="wssh-active-panel">
+        <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+            <strong><i class="fa fa-circle text-success"></i> Active SSH Sessions (<span id="wssh-active-count">0</span>)</strong>
+            <button type="button" id="wssh-active-refresh" class="btn btn-default btn-xs"><i class="fa fa-refresh"></i> Refresh</button>
+        </div>
+        <div class="panel-body" id="wssh-active-body" style="padding:10px 14px">
+            <span class="text-muted" style="font-size:12px">Loading active sessions…</span>
+        </div>
+    </div>
+
     <div class="panel panel-default">
         <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
             <strong>WebSSH — Session History &amp; Audit Log</strong>
@@ -52,6 +63,8 @@
                                     'auth_timeout' => ['Auth timeout', 'label-warning'],
                                     'ssh_error' => ['SSH error', 'label-danger'],
                                     'shell_error' => ['Shell error', 'label-danger'],
+                                    'admin_killed' => ['Admin killed', 'label-danger'],
+                                    'jump_error' => ['Jump error', 'label-danger'],
                                 ];
                                 $statusInfo = $statusMap[$rawStatus] ?? [$rawStatus !== '' ? $rawStatus : '—', 'label-default'];
                             @endphp
@@ -64,6 +77,9 @@
                                         <a href="{{ route('device.webssh', ['device' => $row['device_id']]) }}">{{ $row['hostname'] ?? ('Device #'.$row['device_id']) }}</a>
                                     @else
                                         {{ $row['hostname'] ?? '—' }}
+                                    @endif
+                                    @if(!empty($row['reason']))
+                                        <br><small class="text-muted"><i class="fa fa-tag"></i> {{ $row['reason'] }}</small>
                                     @endif
                                 </td>
                                 <td>
@@ -98,4 +114,78 @@
     </div>
 </div>
 @include('webssh::partials.transcript-modal')
+<script>
+(function () {
+    'use strict';
+    const activeUrl = @json(route('webssh.active_sessions'));
+    const killBaseUrl = @json(url('/plugin/webssh/active-sessions'));
+    const csrfToken = @json(csrf_token());
+    const isAdmin = @json(!empty($isAdmin));
+    const bodyEl = document.getElementById('wssh-active-body');
+    const countEl = document.getElementById('wssh-active-count');
+    if (!bodyEl) return;
+
+    function esc(v) {
+        return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+    function fmtDur(sec) {
+        const s = Math.max(0, Number(sec) || 0);
+        return s >= 60 ? Math.floor(s / 60) + 'm ' + (s % 60) + 's' : s + 's';
+    }
+
+    async function loadActive() {
+        try {
+            const resp = await fetch(activeUrl, { headers: { 'Accept': 'application/json' } });
+            if (!resp.ok) return;
+            const data = await resp.json();
+            const list = Array.isArray(data.sessions) ? data.sessions : [];
+            if (countEl) countEl.textContent = String(list.length);
+            if (!list.length) {
+                bodyEl.innerHTML = '<span class="text-muted" style="font-size:12px">No active SSH sessions right now.</span>';
+                return;
+            }
+            const rows = list.map((s) => {
+                const via = s.jump_host ? '<br><small class="text-muted">via ' + esc(s.jump_host) + '</small>' : '';
+                const reason = s.reason ? '<br><small class="text-muted">' + esc(s.reason) + '</small>' : '';
+                const act = isAdmin
+                    ? `<button type="button" class="btn btn-danger btn-xs" data-wssh-kill="${esc(s.session_id)}"><i class="fa fa-power-off"></i> Disconnect</button>`
+                    : '<span class="label label-success">Active</span>';
+                return `<tr>
+                    <td>${esc(s.user || '—')}</td>
+                    <td><code>${esc(s.ssh_user || '—')}</code></td>
+                    <td><strong>${esc(s.hostname || '—')}</strong>${reason}</td>
+                    <td><code>${esc((s.host || '') + ':' + (s.port || 22))}</code>${via}</td>
+                    <td class="text-nowrap">${esc(fmtDur(s.duration_s))}</td>
+                    <td class="text-right">${act}</td>
+                </tr>`;
+            }).join('');
+            bodyEl.innerHTML = `<div class="table-responsive"><table class="table table-condensed table-hover" style="margin:0;font-size:12px">
+                <thead><tr><th>LibreNMS user</th><th>SSH user</th><th>Device</th><th>Target</th><th>Elapsed</th><th class="text-right">Action</th></tr></thead>
+                <tbody>${rows}</tbody>
+            </table></div>`;
+        } catch (e) {}
+    }
+
+    bodyEl.addEventListener('click', async (e) => {
+        const btn = e.target.closest ? e.target.closest('[data-wssh-kill]') : null;
+        if (!btn) return;
+        const sid = btn.dataset.wsshKill;
+        if (!window.confirm('Force-disconnect this active SSH session?')) return;
+        btn.disabled = true;
+        try {
+            await fetch(killBaseUrl + '/' + encodeURIComponent(sid) + '/kill', {
+                method: 'POST',
+                headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+            });
+            setTimeout(loadActive, 300);
+        } catch (err) {
+            btn.disabled = false;
+        }
+    });
+
+    document.getElementById('wssh-active-refresh')?.addEventListener('click', loadActive);
+    loadActive();
+    setInterval(loadActive, 5000);
+})();
+</script>
 @endsection

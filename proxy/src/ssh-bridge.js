@@ -67,6 +67,7 @@ export function attachSshBridge(ws, ticket, options) {
   let ssh = null;
   let jumpSsh = null;
   let stream = null;
+  let sftpClient = null;
   let authenticated = false;
   let closed = false;
   let authMethod = 'none';
@@ -77,6 +78,8 @@ export function attachSshBridge(ws, ticket, options) {
   let idleTimer = null;
   let transcript = { write() {}, close() {}, recorded: false };
   const jumpHostLabel = ticket.jump ? `${ticket.jump.host}:${ticket.jump.port}` : null;
+  const reasonLabel = ticket.reason || null;
+  const MAX_SFTP_BYTES = 10 * 1024 * 1024;
 
   const resetIdle = () => {
     if (idleTimer) clearTimeout(idleTimer);
@@ -98,8 +101,10 @@ export function attachSshBridge(ws, ticket, options) {
   const cleanup = () => {
     if (closed) return;
     closed = true;
+    options.activeSessions?.delete(sessionId);
     clearTimeout(authTimer);
     if (idleTimer) clearTimeout(idleTimer);
+    try { sftpClient?.end(); } catch {}
     try { stream?.end(); } catch {}
     try { ssh?.end(); } catch {}
     try { jumpSsh?.end(); } catch {}
@@ -120,6 +125,7 @@ export function attachSshBridge(ws, ticket, options) {
       host: ticket.host,
       port: ticket.port,
       jump_host: jumpHostLabel,
+      reason: reasonLabel,
       auth_method: authMethod,
       status,
       started_at: startedAt,
@@ -130,6 +136,49 @@ export function attachSshBridge(ws, ticket, options) {
       has_transcript: transcript.recorded,
     });
   };
+
+  options.activeSessions?.set(sessionId, {
+    snapshot: () => ({
+      session_id: sessionId,
+      uid: ticket.uid,
+      user: ticket.user,
+      ssh_user: sshUser || null,
+      device_id: ticket.device_id,
+      hostname: ticket.hostname,
+      host: ticket.host,
+      port: ticket.port,
+      jump_host: jumpHostLabel,
+      reason: reasonLabel,
+      auth_method: authMethod,
+      status,
+      started_at: startedAt,
+      duration_s: Math.max(0, Math.round((Date.now() - startedMs) / 1000)),
+    }),
+    kill: (message) => {
+      status = 'admin_killed';
+      sendJson(ws, { type: 'closed', message: message || 'Disconnected by administrator.' });
+      cleanup();
+    },
+  });
+
+  function ensureSftp(cb) {
+    if (!ssh || status !== 'connected') {
+      cb(new Error('SSH session is not connected.'));
+      return;
+    }
+    if (sftpClient) {
+      cb(null, sftpClient);
+      return;
+    }
+    ssh.sftp((err, sftp) => {
+      if (err) {
+        cb(err);
+        return;
+      }
+      sftpClient = sftp;
+      cb(null, sftp);
+    });
+  }
 
   sendJson(ws, { type: 'ready', session_id: sessionId, host: ticket.host, port: ticket.port });
 
@@ -173,6 +222,7 @@ export function attachSshBridge(ws, ticket, options) {
       const cols = clampDim(msg.cols, 120, 20, 400);
       const rows = clampDim(msg.rows, 32, 5, 160);
 
+      const trustNewHostKey = Boolean(msg.trustNewHostKey);
       ssh = new SshClient();
       const connectCfg = {
         host: ticket.host,
@@ -182,6 +232,20 @@ export function attachSshBridge(ws, ticket, options) {
         keepaliveInterval: 15000,
         keepaliveCountMax: 3,
         tryKeyboard: !privateKey,
+        hostVerifier: (keyMaterial) => {
+          if (!options.hostKeys) return true;
+          const res = options.hostKeys.verify(ticket.host, ticket.port, keyMaterial, trustNewHostKey);
+          sendJson(ws, {
+            type: 'hostkey',
+            status: res.status,
+            fingerprint: res.fingerprint,
+            previousFingerprint: res.previousFingerprint,
+          });
+          if (res.status === 'changed' && options.strictHostKey && !trustNewHostKey) {
+            return false;
+          }
+          return true;
+        },
       };
       if (privateKey) {
         connectCfg.privateKey = privateKey;
@@ -206,6 +270,7 @@ export function attachSshBridge(ws, ticket, options) {
           host: ticket.host,
           port: ticket.port,
           jump_host: jumpHostLabel,
+          reason: reasonLabel,
           started_at: startedAt,
         }) || transcript;
 
@@ -355,6 +420,99 @@ export function attachSshBridge(ws, ticket, options) {
       stream.setWindow(rows, cols, 0, 0);
     } else if (msg.type === 'ping') {
       sendJson(ws, { type: 'pong' });
+    } else if (msg.type === 'sftp_list') {
+      const reqPath = typeof msg.path === 'string' && msg.path.trim() !== '' ? msg.path.trim() : '.';
+      ensureSftp((err, sftp) => {
+        if (err) {
+          sendJson(ws, { type: 'sftp_error', message: `SFTP unavailable: ${err.message}` });
+          return;
+        }
+        sftp.realpath(reqPath, (rpErr, absPath) => {
+          const targetPath = rpErr ? reqPath : absPath;
+          sftp.readdir(targetPath, (rdErr, list) => {
+            if (rdErr) {
+              sendJson(ws, { type: 'sftp_error', message: `Cannot list ${targetPath}: ${rdErr.message}` });
+              return;
+            }
+            const entries = (list || [])
+              .map((item) => ({
+                name: item.filename,
+                isDir: Boolean(item.longname?.startsWith('d') || (item.attrs && (item.attrs.mode & 0o40000) === 0o40000)),
+                size: Number(item.attrs?.size ?? 0),
+                mtime: Number(item.attrs?.mtime ?? 0),
+              }))
+              .sort((a, b) => (a.isDir === b.isDir ? a.name.localeCompare(b.name) : (a.isDir ? -1 : 1)));
+            sendJson(ws, { type: 'sftp_list', path: targetPath, entries });
+            resetIdle();
+          });
+        });
+      });
+    } else if (msg.type === 'sftp_download' && typeof msg.path === 'string') {
+      const filePath = msg.path.trim();
+      ensureSftp((err, sftp) => {
+        if (err) {
+          sendJson(ws, { type: 'sftp_error', message: `SFTP unavailable: ${err.message}` });
+          return;
+        }
+        sftp.stat(filePath, (stErr, stats) => {
+          if (stErr) {
+            sendJson(ws, { type: 'sftp_error', message: `Cannot stat ${filePath}: ${stErr.message}` });
+            return;
+          }
+          if (stats.size > MAX_SFTP_BYTES) {
+            sendJson(ws, { type: 'sftp_error', message: 'File exceeds 10 MB SFTP download limit.' });
+            return;
+          }
+          const chunks = [];
+          let total = 0;
+          const rs = sftp.createReadStream(filePath);
+          rs.on('data', (chunk) => {
+            total += chunk.length;
+            if (total <= MAX_SFTP_BYTES) chunks.push(chunk);
+          });
+          rs.on('error', (rErr) => {
+            sendJson(ws, { type: 'sftp_error', message: `Download failed: ${rErr.message}` });
+          });
+          rs.on('end', () => {
+            const filename = filePath.split('/').filter(Boolean).pop() || 'download.bin';
+            sendJson(ws, {
+              type: 'sftp_file',
+              path: filePath,
+              filename,
+              data: Buffer.concat(chunks).toString('base64'),
+            });
+            resetIdle();
+          });
+        });
+      });
+    } else if (msg.type === 'sftp_upload' && typeof msg.path === 'string' && typeof msg.data === 'string') {
+      const filePath = msg.path.trim();
+      let buf;
+      try {
+        buf = Buffer.from(msg.data, 'base64');
+      } catch {
+        sendJson(ws, { type: 'sftp_error', message: 'Invalid upload payload.' });
+        return;
+      }
+      if (buf.length > MAX_SFTP_BYTES) {
+        sendJson(ws, { type: 'sftp_error', message: 'File exceeds 10 MB SFTP upload limit.' });
+        return;
+      }
+      ensureSftp((err, sftp) => {
+        if (err) {
+          sendJson(ws, { type: 'sftp_error', message: `SFTP unavailable: ${err.message}` });
+          return;
+        }
+        const wsStream = sftp.createWriteStream(filePath);
+        wsStream.on('error', (wErr) => {
+          sendJson(ws, { type: 'sftp_error', message: `Upload failed: ${wErr.message}` });
+        });
+        wsStream.on('close', () => {
+          sendJson(ws, { type: 'sftp_uploaded', path: filePath, size: buf.length });
+          resetIdle();
+        });
+        wsStream.end(buf);
+      });
     }
   });
 

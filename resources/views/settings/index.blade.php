@@ -132,8 +132,8 @@
                         <input id="wssh-snip-label" type="text" class="form-control input-sm" maxlength="64" placeholder="e.g. Check BGP" required style="width:160px">
                     </div>
                     <div class="form-group">
-                        <label for="wssh-snip-cmd" style="display:block;font-size:11px">Command</label>
-                        <input id="wssh-snip-cmd" type="text" class="form-control input-sm" maxlength="512" placeholder="e.g. /routing bgp session print" required style="width:300px">
+                        <label for="wssh-snip-cmd" style="display:block;font-size:11px">Command (supports multi-line &amp; <code>@{{var}}</code> placeholders)</label>
+                        <textarea id="wssh-snip-cmd" class="form-control input-sm" rows="2" maxlength="1024" placeholder="e.g. show interface @{{port}}" required style="width:320px"></textarea>
                     </div>
                     <div class="form-group">
                         <label for="wssh-snip-os" style="display:block;font-size:11px">Applies to OS</label>
@@ -245,7 +245,22 @@
                     </div>
                     <div class="form-group">
                         <label for="wssh-jh-user" style="display:block;font-size:11px">Default username (optional)</label>
-                        <input id="wssh-jh-user" type="text" class="form-control input-sm" maxlength="128" placeholder="bastion-user" style="width:145px">
+                        <input id="wssh-jh-user" type="text" class="form-control input-sm" maxlength="128" placeholder="bastion-user" style="width:140px">
+                    </div>
+                    @if(!empty($allowSavedKeys))
+                    <div class="form-group">
+                        <label for="wssh-jh-key" style="display:block;font-size:11px">Default saved key (optional)</label>
+                        <select id="wssh-jh-key" class="form-control input-sm" style="max-width:170px">
+                            <option value="">None</option>
+                            @foreach($savedKeys as $sk)
+                                <option value="{{ $sk['id'] }}">{{ $sk['name'] }}</option>
+                            @endforeach
+                        </select>
+                    </div>
+                    @endif
+                    <div class="form-group">
+                        <label for="wssh-jh-subnets" style="display:block;font-size:11px">Auto-jump subnets (CIDR, optional)</label>
+                        <input id="wssh-jh-subnets" type="text" class="form-control input-sm" maxlength="256" placeholder="10.50.0.0/16, 192.168.4.0/24" style="width:205px">
                     </div>
                     <button type="submit" class="btn btn-primary btn-sm"><i class="fa fa-plus"></i> Add jump host</button>
                     <span id="wssh-jh-msg" style="font-size:12px"></span>
@@ -253,20 +268,21 @@
                 <div class="table-responsive">
                     <table class="wssh-table" id="wssh-jumps-table">
                         <thead>
-                            <tr><th>Name</th><th>Host</th><th>Default user</th><th class="text-right">Action</th></tr>
+                            <tr><th>Name</th><th>Host</th><th>Default user</th><th>Auto-jump subnets</th><th class="text-right">Action</th></tr>
                         </thead>
                         <tbody>
                             @forelse($userJumpHosts as $jh)
                                 <tr data-jump-row="{{ $jh['id'] }}">
                                     <td><strong>{{ $jh['name'] }}</strong></td>
                                     <td><code>{{ $jh['host'] }}:{{ $jh['port'] }}</code></td>
-                                    <td>{{ $jh['username'] !== '' ? $jh['username'] : '—' }}</td>
+                                    <td>{{ $jh['username'] !== '' ? $jh['username'] : '—' }}@if(!empty($jh['saved_key_id'])) <span class="label label-default">Saved key</span>@endif</td>
+                                    <td>@if(!empty($jh['auto_subnets']))<code>{{ $jh['auto_subnets'] }}</code>@else<span class="text-muted">—</span>@endif</td>
                                     <td class="text-right">
                                         <button type="button" class="btn btn-danger btn-xs" data-wssh-del-jump="{{ $jh['id'] }}">Delete</button>
                                     </td>
                                 </tr>
                             @empty
-                                <tr data-jump-empty><td colspan="4" class="text-muted">No personal jump hosts saved yet.</td></tr>
+                                <tr data-jump-empty><td colspan="5" class="text-muted">No personal jump hosts saved yet.</td></tr>
                             @endforelse
                         </tbody>
                     </table>
@@ -575,6 +591,8 @@
                     host: document.getElementById('wssh-jh-host').value.trim(),
                     port: Number(document.getElementById('wssh-jh-port').value) || 22,
                     username: document.getElementById('wssh-jh-user').value.trim(),
+                    saved_key_id: document.getElementById('wssh-jh-key')?.value || '',
+                    auto_subnets: (document.getElementById('wssh-jh-subnets')?.value || '').trim(),
                 }),
             });
             const data = await resp.json();
@@ -584,12 +602,16 @@
             document.getElementById('wssh-jh-host').value = '';
             document.getElementById('wssh-jh-port').value = '22';
             document.getElementById('wssh-jh-user').value = '';
+            if (document.getElementById('wssh-jh-key')) document.getElementById('wssh-jh-key').value = '';
+            if (document.getElementById('wssh-jh-subnets')) document.getElementById('wssh-jh-subnets').value = '';
             const tbody = document.querySelector('#wssh-jumps-table tbody');
             tbody?.querySelector('[data-jump-empty]')?.remove();
             if (tbody) {
                 const tr = document.createElement('tr');
                 tr.dataset.jumpRow = jh.id;
-                tr.innerHTML = `<td><strong>${escHtml(jh.name)}</strong></td><td><code>${escHtml(jh.host + ':' + jh.port)}</code></td><td>${jh.username ? escHtml(jh.username) : '—'}</td><td class="text-right"><button type="button" class="btn btn-danger btn-xs" data-wssh-del-jump="${escHtml(jh.id)}">Delete</button></td>`;
+                const keyBadge = jh.saved_key_id ? ' <span class="label label-default">Saved key</span>' : '';
+                const subHtml = jh.auto_subnets ? `<code>${escHtml(jh.auto_subnets)}</code>` : '<span class="text-muted">—</span>';
+                tr.innerHTML = `<td><strong>${escHtml(jh.name)}</strong></td><td><code>${escHtml(jh.host + ':' + jh.port)}</code></td><td>${jh.username ? escHtml(jh.username) : '—'}${keyBadge}</td><td>${subHtml}</td><td class="text-right"><button type="button" class="btn btn-danger btn-xs" data-wssh-del-jump="${escHtml(jh.id)}">Delete</button></td>`;
                 tbody.appendChild(tr);
             }
             msgEl.className = 'text-success';

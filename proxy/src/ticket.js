@@ -136,6 +136,10 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
     jump = { host: payload.jump.host, port: jPort };
   }
 
+  const reason = typeof payload.reason === 'string'
+    ? payload.reason.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 120)
+    : '';
+
   return {
     jti: payload.jti,
     uid: Number(payload.uid ?? 0),
@@ -146,6 +150,7 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
     port,
     legacy: Boolean(payload.legacy),
     jump,
+    reason,
     exp,
   };
 }

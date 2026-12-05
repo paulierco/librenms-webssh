@@ -17,13 +17,15 @@ final class JumpHostStore
     public const PREF_KEY = 'webssh.jumps';
     public const MAX_USER_JUMPS = 10;
 
-    /** @return array{id:string,name:string,host:string,port:int,username:string,scope:string} */
+    /** @return array{id:string,name:string,host:string,port:int,username:string,saved_key_id:string,auto_subnets:string,scope:string} */
     public static function validate(array $input, string $scope = 'user'): array
     {
         $name = trim((string) ($input['name'] ?? ''));
         $host = trim((string) ($input['host'] ?? ''));
         $port = (int) ($input['port'] ?? 22);
         $username = trim((string) ($input['username'] ?? ''));
+        $savedKeyId = trim((string) ($input['saved_key_id'] ?? ''));
+        $rawSubnets = trim((string) ($input['auto_subnets'] ?? ''));
 
         if ($name === '' || strlen($name) > 64 || preg_match('/[\x00-\x1f\x7f]/', $name)) {
             throw new InvalidArgumentException('Jump host name must be 1–64 printable characters.');
@@ -37,6 +39,24 @@ final class JumpHostStore
         if (strlen($username) > 128 || preg_match('/[\x00-\x1f\x7f]/', $username)) {
             throw new InvalidArgumentException('Invalid default jump username.');
         }
+        if ($savedKeyId !== '' && ! preg_match('/\A[a-f0-9]{12,24}\z/', $savedKeyId)) {
+            $savedKeyId = '';
+        }
+
+        $cleanCidrs = [];
+        if ($rawSubnets !== '') {
+            foreach (preg_split('/[\s,;]+/', $rawSubnets) ?: [] as $cidr) {
+                $cidr = trim($cidr);
+                if ($cidr === '') {
+                    continue;
+                }
+                if (! self::validCidr($cidr)) {
+                    throw new InvalidArgumentException('Invalid auto-jump subnet CIDR: '.$cidr);
+                }
+                $cleanCidrs[] = $cidr;
+            }
+        }
+        $autoSubnets = implode(', ', array_slice(array_values(array_unique($cleanCidrs)), 0, 16));
 
         $id = (string) ($input['id'] ?? '');
         if ($scope === 'user' && ! preg_match('/\Auser:[a-f0-9]{12,24}\z/', $id)) {
@@ -49,8 +69,85 @@ final class JumpHostStore
             'host' => $host,
             'port' => $port,
             'username' => $username,
+            'saved_key_id' => $scope === 'user' ? $savedKeyId : '',
+            'auto_subnets' => $autoSubnets,
             'scope' => $scope,
         ];
+    }
+
+    public static function validCidr(string $cidr): bool
+    {
+        if (! str_contains($cidr, '/')) {
+            return filter_var($cidr, FILTER_VALIDATE_IP) !== false;
+        }
+        [$net, $prefix] = explode('/', $cidr, 2);
+        if (! is_numeric($prefix) || ! ctype_digit($prefix)) {
+            return false;
+        }
+        $bits = (int) $prefix;
+        if (filter_var($net, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
+            return $bits >= 0 && $bits <= 32;
+        }
+        if (filter_var($net, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false) {
+            return $bits >= 0 && $bits <= 128;
+        }
+
+        return false;
+    }
+
+    public static function ipInCidr(string $ip, string $cidr): bool
+    {
+        if (filter_var($ip, FILTER_VALIDATE_IP) === false) {
+            return false;
+        }
+        if (! str_contains($cidr, '/')) {
+            return strtolower($ip) === strtolower($cidr);
+        }
+        [$net, $prefixStr] = explode('/', $cidr, 2);
+        $ipBin = @inet_pton($ip);
+        $netBin = @inet_pton($net);
+        if ($ipBin === false || $netBin === false || strlen($ipBin) !== strlen($netBin)) {
+            return false;
+        }
+        $prefix = (int) $prefixStr;
+        $fullBytes = intdiv($prefix, 8);
+        $remBits = $prefix % 8;
+        if ($fullBytes > 0 && substr($ipBin, 0, $fullBytes) !== substr($netBin, 0, $fullBytes)) {
+            return false;
+        }
+        if ($remBits > 0) {
+            $mask = (0xFF << (8 - $remBits)) & 0xFF;
+            if ((ord($ipBin[$fullBytes]) & $mask) !== (ord($netBin[$fullBytes]) & $mask)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Find the first jump host whose auto_subnets CIDR list matches the target IP.
+     *
+     * @param list<array{id:string,auto_subnets?:string}> $jumpHosts
+     */
+    public static function matchAutoJump(array $jumpHosts, string $targetIp): ?string
+    {
+        if (filter_var($targetIp, FILTER_VALIDATE_IP) === false) {
+            return null;
+        }
+        foreach ($jumpHosts as $jh) {
+            $list = trim((string) ($jh['auto_subnets'] ?? ''));
+            if ($list === '') {
+                continue;
+            }
+            foreach (preg_split('/[\s,;]+/', $list) ?: [] as $cidr) {
+                if ($cidr !== '' && self::ipInCidr($targetIp, $cidr)) {
+                    return (string) $jh['id'];
+                }
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -81,6 +178,7 @@ final class JumpHostStore
                     'host' => $entry['host'] ?? '',
                     'port' => $entry['port'] ?? 22,
                     'username' => $entry['username'] ?? '',
+                    'auto_subnets' => $entry['auto_subnets'] ?? '',
                 ], 'global');
             } catch (InvalidArgumentException) {
                 continue;

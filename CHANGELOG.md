@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.7.0
+
+- **LibreNMS Eventlog integration + Session reason/ticket tag:** Optional **Reason / Ticket** input in the connect bar (e.g. `CHG-1245`) signed into the ticket, logged in LibreNMS's native device **Eventlog** (`WEBSSH_EVENTLOG_ENABLED=true`), recorded in `audit.jsonl` and transcripts, and searchable in Session History.
+- **SSH Host Key Fingerprint Verification (TOFU):** `proxy/src/hostkeys.js` stores SHA-256 host key fingerprints in `<WEBSSH_AUDIT_DIR>/known_hosts.json`, displays a subtle fingerprint badge on verified/TOFU connections, and alerts loudly if a host key changes (with a **Trust new key & reconnect** button, or hard-block via `WEBSSH_STRICT_HOSTKEY=true`).
+- **Jump Host default Saved SSH Key + Auto-Jump Subnets (CIDR):** Link a saved encrypted SSH key directly to a jump host and configure CIDR subnets (e.g. `10.50.0.0/16`) so devices in those subnets automatically pre-select the right bastion and key.
+- **Live Active Sessions panel + Admin Force-Disconnect:** Real-time **Active SSH Sessions** panel at the top of **WebSSH — Session History** (auto-refreshing every 5s) with an admin **Disconnect** button backed by authenticated internal proxy endpoints (`/internal/sessions` & `/internal/sessions/:id/kill`).
+- **Parameterized & Multi-line Quick Commands:** Custom Quick Commands now support multi-line sequences (up to 10 lines) and `{{variable}}` placeholders (prompts for values before sending).
+- **Multi-tab terminals + Quick Reconnect:** Open up to 4 concurrent SSH terminal tabs on the same device (`+ New tab`), plus a one-click **Reconnect** button after disconnect/timeout.
+- **SFTP File Transfer Drawer:** Browse directories, download files, and upload files (up to 10 MB) over the active SSH/ProxyJump connection via the **Files** button in the terminal bar.
+
 ## v0.6.1
 
 - Add **iTerm2 Dark** terminal color theme (`iterm2-dark`) with full 16-color ANSI palette (`#15191f` background, `#dcdcdc` foreground, `#00c200` green, `#2744c7` blue, `#c7c400` yellow, `#58e790` bright green, `#b3d7ff` selection).

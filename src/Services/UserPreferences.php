@@ -84,14 +84,15 @@ final class UserPreferences
     public static function validateSnippet(array $input): array
     {
         $label = trim((string) ($input['label'] ?? ''));
-        $command = trim((string) ($input['command'] ?? ''));
+        $command = str_replace(["\r\n", "\r"], "\n", trim((string) ($input['command'] ?? '')));
         $os = strtolower(trim((string) ($input['os'] ?? 'all')));
 
         if ($label === '' || strlen($label) > 64 || preg_match('/[\x00-\x1f\x7f]/', $label)) {
             throw new InvalidArgumentException('Label must be 1–64 printable characters.');
         }
-        if ($command === '' || strlen($command) > 512 || preg_match('/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\r\n]/', $command)) {
-            throw new InvalidArgumentException('Command must be a single line of 1–512 characters.');
+        $lines = explode("\n", $command);
+        if ($command === '' || strlen($command) > 1024 || count($lines) > 10 || preg_match('/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/', $command)) {
+            throw new InvalidArgumentException('Command must be 1–1024 printable characters (max 10 lines).');
         }
         if ($os === '' || ! preg_match('/\A[a-z0-9][a-z0-9._-]{0,63}\z/', $os)) {
             $os = 'all';

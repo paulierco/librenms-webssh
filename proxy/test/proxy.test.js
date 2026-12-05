@@ -7,6 +7,7 @@ import test from 'node:test';
 import ssh2 from 'ssh2';
 import WebSocket from 'ws';
 import { AuditLogger, stripAnsi } from '../src/audit.js';
+import { HostKeyStore } from '../src/hostkeys.js';
 import { createProxyServer } from '../src/server.js';
 import { ReplayGuard, signTicket, unsealKey, verifyTicket } from '../src/ticket.js';
 
@@ -297,4 +298,90 @@ test('2-hop ProxyJump SSH tunnel forwards through jump server to target switch',
   await new Promise((r) => setTimeout(r, 60));
   const rows = fs.readFileSync(path.join(tmpDir, 'audit.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
   assert.equal(rows[0].jump_host, `127.0.0.1:${jumpPort}`);
+});
+
+test('HostKeyStore TOFU trusts first key, verifies match, detects change, and supports trust-new', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-hk-'));
+  try {
+    const store = new HostKeyStore({ auditDir: tmpDir });
+    const r1 = store.verify('10.0.0.5', 22, Buffer.from('host-key-v1'));
+    assert.equal(r1.status, 'tofu');
+    assert.match(r1.fingerprint, /^SHA256:/);
+
+    const r2 = store.verify('10.0.0.5', 22, Buffer.from('host-key-v1'));
+    assert.equal(r2.status, 'verified');
+    assert.equal(r2.fingerprint, r1.fingerprint);
+
+    const r3 = store.verify('10.0.0.5', 22, Buffer.from('host-key-v2-changed'));
+    assert.equal(r3.status, 'changed');
+    assert.equal(r3.previousFingerprint, r1.fingerprint);
+
+    const r4 = store.verify('10.0.0.5', 22, Buffer.from('host-key-v2-changed'), true);
+    assert.equal(r4.status, 'tofu');
+    const r5 = store.verify('10.0.0.5', 22, Buffer.from('host-key-v2-changed'));
+    assert.equal(r5.status, 'verified');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('internal active sessions API enforces secret and lists/kills live sessions', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-act-'));
+  const audit = new AuditLogger({ auditDir: tmpDir, recordTranscripts: false });
+  const { httpServer } = createProxyServer({ secret: SECRET, audit, auditDir: tmpDir });
+  await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
+  const proxyPort = httpServer.address().port;
+  t.after(() => {
+    httpServer.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  // Unauthenticated request rejected.
+  const denied = await fetch(`http://127.0.0.1:${proxyPort}/internal/sessions`);
+  assert.equal(denied.status, 403);
+
+  // Open a WS session and verify it appears in /internal/sessions, then kill it.
+  const token = signTicket({
+    jti: 'jti-active-test-01',
+    uid: 1,
+    user: 'paul',
+    device_id: 5,
+    hostname: 'sw-live',
+    host: '127.0.0.1',
+    port: 22,
+    legacy: false,
+    reason: 'CHG-999',
+    iat: Math.floor(Date.now() / 1000),
+    exp: Math.floor(Date.now() / 1000) + 30,
+  }, SECRET);
+
+  const ws = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(token)}`);
+  let readyMsg;
+  await new Promise((resolve) => {
+    ws.on('message', (raw) => {
+      readyMsg = JSON.parse(raw.toString('utf8'));
+      if (readyMsg.type === 'ready') resolve();
+    });
+  });
+
+  const listResp = await fetch(`http://127.0.0.1:${proxyPort}/internal/sessions`, {
+    headers: { 'X-WebSSH-Secret': SECRET },
+  });
+  assert.equal(listResp.status, 200);
+  const listed = await listResp.json();
+  assert.equal(listed.sessions.length, 1);
+  assert.equal(listed.sessions[0].reason, 'CHG-999');
+
+  const killResp = await fetch(`http://127.0.0.1:${proxyPort}/internal/sessions/${listed.sessions[0].session_id}/kill`, {
+    method: 'POST',
+    headers: { 'X-WebSSH-Secret': SECRET },
+  });
+  assert.equal(killResp.status, 200);
+  await new Promise((r) => setTimeout(r, 50));
+
+  const afterResp = await fetch(`http://127.0.0.1:${proxyPort}/internal/sessions`, {
+    headers: { 'X-WebSSH-Secret': SECRET },
+  });
+  const after = await afterResp.json();
+  assert.equal(after.sessions.length, 0);
 });

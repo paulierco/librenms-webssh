@@ -1,8 +1,18 @@
+import crypto from 'node:crypto';
 import http from 'node:http';
 import { WebSocketServer } from 'ws';
 import { AuditLogger } from './audit.js';
+import { HostKeyStore } from './hostkeys.js';
 import { attachSshBridge } from './ssh-bridge.js';
 import { ReplayGuard, verifyTicket } from './ticket.js';
+
+function validInternalSecret(req, secret) {
+  if (!secret || secret.length < 32) return false;
+  const provided = String(req.headers['x-webssh-secret'] || '');
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(secret, 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
 
 export function createProxyServer(options = {}) {
   const secret = options.secret ?? process.env.WEBSSH_SECRET ?? '';
@@ -10,23 +20,60 @@ export function createProxyServer(options = {}) {
   const allowedOrigin = (options.allowedOrigin ?? process.env.WEBSSH_ALLOWED_ORIGIN ?? '').replace(/\/$/, '');
   const idleTimeoutSeconds = Number(options.idleTimeoutSeconds ?? process.env.WEBSSH_IDLE_TIMEOUT ?? 900);
   const allowLegacyCrypto = options.allowLegacyCrypto ?? (process.env.WEBSSH_ALLOW_LEGACY_CRYPTO !== 'false');
+  const strictHostKey = options.strictHostKey ?? (process.env.WEBSSH_STRICT_HOSTKEY === 'true');
+  const auditDir = options.auditDir ?? process.env.WEBSSH_AUDIT_DIR ?? '/var/log/librenms-webssh';
   const audit = options.audit ?? new AuditLogger({
-    auditDir: options.auditDir ?? process.env.WEBSSH_AUDIT_DIR ?? '/var/log/librenms-webssh',
+    auditDir,
     recordTranscripts: options.recordTranscripts ?? (process.env.WEBSSH_RECORD_TRANSCRIPTS !== 'false'),
   });
+  const hostKeys = options.hostKeys ?? new HostKeyStore({ auditDir });
   const replayGuard = new ReplayGuard();
+  const activeSessions = new Map();
 
   const httpServer = http.createServer((req, res) => {
-    if (req.url === '/healthz') {
+    const reqUrl = new URL(req.url || '/', 'http://localhost');
+    if (reqUrl.pathname === '/healthz') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, active_sessions: activeSessions.size }));
+      return;
+    }
+
+    if (reqUrl.pathname === '/internal/sessions' && req.method === 'GET') {
+      if (!validInternalSecret(req, secret)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Forbidden' }));
+        return;
+      }
+      const list = Array.from(activeSessions.values()).map((entry) => entry.snapshot());
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ sessions: list }));
+      return;
+    }
+
+    const killMatch = reqUrl.pathname.match(/^\/internal\/sessions\/([a-f0-9-]{16,64})\/kill$/i);
+    if (killMatch && req.method === 'POST') {
+      if (!validInternalSecret(req, secret)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Forbidden' }));
+        return;
+      }
+      const target = activeSessions.get(killMatch[1]);
+      if (!target) {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Session not found' }));
+        return;
+      }
+      target.kill('Disconnected by administrator.');
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: true }));
       return;
     }
+
     res.writeHead(404, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'Not found' }));
   });
 
-  const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
 
   httpServer.on('upgrade', (req, socket, head) => {
     let url;
@@ -66,12 +113,15 @@ export function createProxyServer(options = {}) {
         secret,
         idleTimeoutSeconds,
         allowLegacyCrypto,
+        strictHostKey,
+        hostKeys,
+        activeSessions,
         audit,
       });
     });
   });
 
-  return { httpServer, wss, replayGuard, audit };
+  return { httpServer, wss, replayGuard, audit, hostKeys, activeSessions };
 }
 
 // Start standalone daemon when executed directly.

@@ -49,4 +49,10 @@ return [
 
     // Optional path for shared team settings templates JSON (defaults to storage/app/webssh-templates.json).
     'templates_file' => (string) env('WEBSSH_TEMPLATES_FILE', ''),
+
+    // Log WebSSH session start entries into LibreNMS's native device Eventlog.
+    'eventlog_enabled' => (bool) env('WEBSSH_EVENTLOG_ENABLED', true),
+
+    // Internal HTTP base URL of librenms-webssh-proxy for live active sessions & admin disconnect.
+    'proxy_internal_url' => rtrim((string) env('WEBSSH_PROXY_INTERNAL_URL', 'http://127.0.0.1:8765'), '/'),
 ];

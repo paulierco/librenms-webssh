@@ -174,11 +174,13 @@ $forRos = UserPreferences::snippetsForOs([$sAll, $sRos, $sAos], 'routeros');
 ok(count($forRos) === 2 && $forRos[0]['label'] === 'Ping' && $forRos[1]['label'] === 'BGP',
     'UserPreferences::snippetsForOs matches All + matching OS group only');
 
+$sMulti = UserPreferences::validateSnippet(['label' => 'Multi', 'command' => "line1\nline2", 'os' => 'all']);
+ok($sMulti['command'] === "line1\nline2", 'multi-line snippet accepted (up to 10 lines)');
 try {
-    UserPreferences::validateSnippet(['label' => 'Bad', 'command' => "line1\nline2", 'os' => 'all']);
-    ok(false, 'multiline snippet rejected');
+    UserPreferences::validateSnippet(['label' => 'TooMany', 'command' => implode("\n", range(1, 11)), 'os' => 'all']);
+    ok(false, 'snippet with >10 lines rejected');
 } catch (InvalidArgumentException) {
-    ok(true, 'multiline snippet rejected');
+    ok(true, 'snippet with >10 lines rejected');
 }
 
 // 8. v0.2.0 / v0.3.0 UI structural checks.
@@ -302,5 +304,28 @@ ok(str_contains($settingsBlade, 'wssh-import-form') && str_contains($settingsBla
 $itermSettings = UserPreferences::normalizeSettings(['theme' => 'iterm2-dark']);
 ok($itermSettings['theme'] === 'iterm2-dark' && str_contains($blade, "'iterm2-dark'"),
     'v0.6.1 iTerm2 Dark 16-color terminal theme supported');
+
+// 15. v0.7.0: Auto-jump CIDR matching, jump saved_key_id, ticket reason claim, and UI structural checks.
+$jhAuto = JumpHostStore::validate([
+    'name' => 'DC2 Bastion', 'host' => '10.0.0.2', 'port' => 22,
+    'username' => 'netops', 'saved_key_id' => 'abcdef0123456789', 'auto_subnets' => '10.50.0.0/16, 192.168.4.0/24',
+]);
+ok($jhAuto['saved_key_id'] === 'abcdef0123456789' && $jhAuto['auto_subnets'] === '10.50.0.0/16, 192.168.4.0/24',
+    'JumpHostStore validates saved_key_id and auto_subnets CIDR list');
+ok(JumpHostStore::matchAutoJump([$jhAuto], '10.50.12.34') === $jhAuto['id']
+    && JumpHostStore::matchAutoJump([$jhAuto], '192.168.4.247') === $jhAuto['id']
+    && JumpHostStore::matchAutoJump([$jhAuto], '172.16.1.1') === null,
+    'JumpHostStore::matchAutoJump matches target IPv4 against CIDR subnets');
+$reasonTicket = TicketSigner::issue([
+    'uid' => 1, 'user' => 'paul', 'device_id' => 42, 'hostname' => 'sw42',
+    'host' => '10.50.12.34', 'port' => 22, 'legacy' => false, 'reason' => 'CHG-1245',
+], $GLOBALS['wssh_cfg']['webssh.secret'], 30);
+$verifiedReason = TicketSigner::verify($reasonTicket['ticket'], $GLOBALS['wssh_cfg']['webssh.secret']);
+ok(($verifiedReason['reason'] ?? '') === 'CHG-1245', 'TicketSigner signs and verifies optional reason/ticket claim');
+$auditBlade = (string) file_get_contents(__DIR__.'/../resources/views/audit/index.blade.php');
+ok(str_contains($blade, 'wssh-reason') && str_contains($blade, 'wssh-hostkey-banner')
+    && str_contains($blade, 'wssh-session-strip') && str_contains($blade, 'wssh-sftp-drawer')
+    && str_contains($blade, 'wssh-bar-reconnect') && str_contains($auditBlade, 'wssh-active-panel'),
+    'v0.7.0 UI controls present (reason, TOFU hostkey banner, multi-tab, reconnect, SFTP drawer, active sessions)');
 
 echo "All librenms-webssh PHP unit tests passed.\n";

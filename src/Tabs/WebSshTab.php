@@ -64,6 +64,13 @@ final class WebSshTab implements DeviceTab
         $jumpHosts = $jumpStore->allForUser($user);
         $userJumpHosts = $jumpStore->userHosts($user);
 
+        if (is_array($target) && empty($target['jump']) && ! empty($target['host'])) {
+            $autoJump = JumpHostStore::matchAutoJump($jumpHosts, (string) $target['host']);
+            if ($autoJump !== null) {
+                $target['jump'] = $autoJump;
+            }
+        }
+
         return [
             'target' => $target,
             'snippets' => CommandSnippets::forOs($device->os ?? null),

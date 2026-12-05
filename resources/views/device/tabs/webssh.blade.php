@@ -60,6 +60,18 @@
             .wssh-term-viewport { height:520px; padding:8px; }
             .wssh-term-shell.is-connected .wssh-term-viewport { height:575px; }
             .wssh-term-shell.is-fullscreen .wssh-term-viewport { flex:1; height:auto; }
+            .wssh-session-strip { display:flex; align-items:center; gap:4px; padding:4px 10px; background:#141821; border-bottom:1px solid #2b3240; font-size:11px; }
+            .wssh-session-tab { display:inline-flex; align-items:center; gap:6px; padding:3px 10px; border-radius:4px; border:1px solid transparent; background:transparent; color:#9aa7bd; cursor:pointer; }
+            .wssh-session-tab.is-active { background:#232b3a; border-color:#3a4457; color:#eaf1fc; font-weight:600; }
+            .wssh-session-tab .wssh-dot { width:7px; height:7px; border-radius:50%; background:#64748b; display:inline-block; }
+            .wssh-session-tab[data-state="connected"] .wssh-dot { background:#22c55e; }
+            .wssh-session-tab[data-state="connecting"] .wssh-dot { background:#f59e0b; }
+            .wssh-session-tab[data-state="error"] .wssh-dot { background:#ef4444; }
+            .wssh-sftp-drawer { padding:10px 12px; background:#1a202c; border-bottom:1px solid #2b3240; color:#dce4f0; font-size:12px; max-height:260px; overflow-y:auto; }
+            .wssh-sftp-drawer[hidden] { display:none!important; }
+            .wssh-sftp-drawer table { width:100%; font-size:11px; border-collapse:collapse; margin-top:6px; }
+            .wssh-sftp-drawer th, .wssh-sftp-drawer td { padding:4px 6px; border-bottom:1px solid #2b3240; text-align:left; }
+            .wssh-sftp-drawer a { color:#79b8ff; cursor:pointer; }
             .wssh-table { width:100%; font-size:12px; border-collapse:separate; border-spacing:0; }
             .wssh-table th { padding:7px 10px; border-bottom:1px solid var(--wssh-border); color:var(--wssh-muted); font-size:11px; text-align:left; }
             .wssh-table td { padding:7px 10px; border:0; }
@@ -143,13 +155,17 @@
                                         <select id="wssh-jump" class="form-control input-sm" style="min-width:155px">
                                             <option value="">Direct (no jump)</option>
                                             @foreach($jumpHosts as $jh)
-                                                <option value="{{ $jh['id'] }}" data-default-user="{{ $jh['username'] ?? '' }}" @selected($defaultJump === $jh['id'])>
+                                                <option value="{{ $jh['id'] }}" data-default-user="{{ $jh['username'] ?? '' }}" data-saved-key="{{ $jh['saved_key_id'] ?? '' }}" @selected($defaultJump === $jh['id'])>
                                                     {{ $jh['name'] }} ({{ $jh['host'] }}:{{ $jh['port'] }})
                                                 </option>
                                             @endforeach
                                         </select>
                                     </div>
                                 @endif
+                                <div>
+                                    <label for="wssh-reason">Reason / Ticket (optional)</label>
+                                    <input id="wssh-reason" type="text" class="form-control input-sm" maxlength="120" placeholder="e.g. CHG-1245" style="width:140px">
+                                </div>
                                 @if($allowLegacy)
                                     <div class="checkbox" style="margin-bottom:5px">
                                         <label style="display:inline;font-size:12px" title="Enable legacy SSH KEX/ciphers for older network switches">
@@ -240,13 +256,22 @@
                         </form>
 
                         <div id="wssh-error" class="alert alert-danger" style="padding:8px 12px;margin-bottom:10px" hidden></div>
+                        <div id="wssh-hostkey-banner" class="alert alert-danger" style="padding:8px 12px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px" hidden>
+                            <span id="wssh-hostkey-msg"></span>
+                            <button type="button" id="wssh-trust-new-key" class="btn btn-warning btn-xs"><i class="fa fa-shield"></i> Trust new key &amp; reconnect</button>
+                        </div>
 
                         <div class="wssh-term-shell" id="wssh-shell">
+                            <div class="wssh-session-strip" id="wssh-session-strip">
+                                <span id="wssh-session-tabs" style="display:inline-flex;gap:4px;flex-wrap:wrap"></span>
+                                <button type="button" id="wssh-new-session" class="btn btn-default btn-xs" style="padding:1px 7px;font-size:11px" title="Open another SSH terminal tab on this device"><i class="fa fa-plus"></i> New tab</button>
+                            </div>
                             <div class="wssh-term-bar">
                                 <span>
                                     <i class="fa fa-terminal"></i>
                                     <strong style="margin-left:4px">{{ $device->hostname }}</strong>
                                     <span style="opacity:.65;margin-left:6px">{{ $target['host'] }}</span>
+                                    <span id="wssh-hk-badge" style="font-size:10px;opacity:.75;margin-left:6px" hidden></span>
                                     <span class="wssh-timer" id="wssh-timer" hidden>00:00</span>
                                     <span class="wssh-toast" id="wssh-toast" aria-live="polite"></span>
                                 </span>
@@ -271,11 +296,29 @@
                                     <button type="button" class="btn btn-default btn-xs" id="wssh-paste" title="Paste clipboard into terminal"><i class="fa fa-clipboard"></i> Paste</button>
                                     <button type="button" class="btn btn-default btn-xs" id="wssh-font-dec" title="Decrease font size">A−</button>
                                     <button type="button" class="btn btn-default btn-xs" id="wssh-font-inc" title="Increase font size">A+</button>
+                                    <button type="button" class="btn btn-default btn-xs" id="wssh-sftp-toggle" hidden title="Browse / transfer files over SFTP"><i class="fa fa-folder-open"></i> Files</button>
                                     <button type="button" class="btn btn-default btn-xs" id="wssh-clear" title="Clear screen">Clear</button>
                                     <button type="button" class="btn btn-default btn-xs" id="wssh-download" title="Download current terminal output"><i class="fa fa-download"></i> Log</button>
                                     <button type="button" class="btn btn-default btn-xs" id="wssh-fullscreen" title="Toggle fullscreen"><i class="fa fa-arrows-alt"></i></button>
+                                    <button type="button" class="btn btn-primary btn-xs" id="wssh-bar-reconnect" hidden title="Reconnect SSH session"><i class="fa fa-refresh"></i> Reconnect</button>
                                     <button type="button" class="btn btn-danger btn-xs" id="wssh-bar-disconnect" hidden title="Disconnect SSH session"><i class="fa fa-power-off"></i> Disconnect</button>
                                 </div>
+                            </div>
+                            <div class="wssh-sftp-drawer" id="wssh-sftp-drawer" hidden>
+                                <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between">
+                                    <div style="display:flex;gap:6px;align-items:center;flex:1;min-width:220px">
+                                        <button type="button" class="btn btn-default btn-xs" id="wssh-sftp-up" title="Parent directory"><i class="fa fa-level-up"></i> Up</button>
+                                        <input type="text" id="wssh-sftp-path" value="." class="form-control input-sm" style="height:24px;font-size:11px;background:#151921;color:#dce4f0;border-color:#3a4457;max-width:340px">
+                                        <button type="button" class="btn btn-default btn-xs" id="wssh-sftp-go">Go</button>
+                                    </div>
+                                    <div style="display:flex;gap:6px;align-items:center">
+                                        <input type="file" id="wssh-sftp-file" style="font-size:11px;max-width:190px;color:#dce4f0">
+                                        <button type="button" class="btn btn-primary btn-xs" id="wssh-sftp-upload"><i class="fa fa-upload"></i> Upload</button>
+                                        <button type="button" class="btn btn-default btn-xs" id="wssh-sftp-close">×</button>
+                                    </div>
+                                </div>
+                                <div id="wssh-sftp-status" style="font-size:11px;margin-top:4px;color:#93c5fd"></div>
+                                <div id="wssh-sftp-list"></div>
                             </div>
                             <div class="wssh-search-bar" id="wssh-search-bar" hidden>
                                 <input type="search" id="wssh-search-input" placeholder="Search terminal output…" aria-label="Search terminal output">
@@ -464,8 +507,8 @@
                                 <input id="wssh-snip-label" type="text" class="form-control input-sm" maxlength="64" placeholder="e.g. Check BGP" required style="width:160px">
                             </div>
                             <div class="form-group">
-                                <label for="wssh-snip-cmd" style="display:block;font-size:11px">Command</label>
-                                <input id="wssh-snip-cmd" type="text" class="form-control input-sm" maxlength="512" placeholder="e.g. /routing bgp session print" required style="width:300px">
+                                <label for="wssh-snip-cmd" style="display:block;font-size:11px">Command (multi-line &amp; <code>@{{var}}</code> supported)</label>
+                                <textarea id="wssh-snip-cmd" class="form-control input-sm" rows="2" maxlength="1024" placeholder="e.g. show interface @{{port}}" required style="width:320px"></textarea>
                             </div>
                             <div class="form-group">
                                 <label for="wssh-snip-os" style="display:block;font-size:11px">Applies to OS</label>
@@ -576,7 +619,22 @@
                             </div>
                             <div class="form-group">
                                 <label for="wssh-jh-user" style="display:block;font-size:11px">Default username (optional)</label>
-                                <input id="wssh-jh-user" type="text" class="form-control input-sm" maxlength="128" placeholder="bastion-user" style="width:145px">
+                                <input id="wssh-jh-user" type="text" class="form-control input-sm" maxlength="128" placeholder="bastion-user" style="width:140px">
+                            </div>
+                            @if($allowSavedKeys)
+                            <div class="form-group">
+                                <label for="wssh-jh-key" style="display:block;font-size:11px">Default saved key</label>
+                                <select id="wssh-jh-key" class="form-control input-sm" style="max-width:165px">
+                                    <option value="">None</option>
+                                    @foreach($savedKeys as $sk)
+                                        <option value="{{ $sk['id'] }}">{{ $sk['name'] }}</option>
+                                    @endforeach
+                                </select>
+                            </div>
+                            @endif
+                            <div class="form-group">
+                                <label for="wssh-jh-subnets" style="display:block;font-size:11px">Auto-jump subnets (CIDR)</label>
+                                <input id="wssh-jh-subnets" type="text" class="form-control input-sm" maxlength="256" placeholder="10.50.0.0/16" style="width:165px">
                             </div>
                             <button type="submit" class="btn btn-primary btn-sm"><i class="fa fa-plus"></i> Add jump host</button>
                             <span id="wssh-jh-msg" style="font-size:12px"></span>
@@ -743,6 +801,17 @@
     const btnConnect = document.getElementById('wssh-btn-connect');
     const btnDisconnect = document.getElementById('wssh-btn-disconnect');
     const barDisconnect = document.getElementById('wssh-bar-disconnect');
+    const barReconnect = document.getElementById('wssh-bar-reconnect');
+    const sftpToggleBtn = document.getElementById('wssh-sftp-toggle');
+    const sftpDrawer = document.getElementById('wssh-sftp-drawer');
+    const sftpPathInput = document.getElementById('wssh-sftp-path');
+    const sftpStatusEl = document.getElementById('wssh-sftp-status');
+    const sftpListEl = document.getElementById('wssh-sftp-list');
+    const hkBanner = document.getElementById('wssh-hostkey-banner');
+    const hkMsg = document.getElementById('wssh-hostkey-msg');
+    const hkBadge = document.getElementById('wssh-hk-badge');
+    const sessionTabsEl = document.getElementById('wssh-session-tabs');
+    const newSessionBtn = document.getElementById('wssh-new-session');
     const authMode = document.getElementById('wssh-auth-mode');
     const pwWrap = root.querySelector('[data-wssh-pw-wrap]');
     const keyWrap = root.querySelector('[data-wssh-key-wrap]');
@@ -1064,6 +1133,8 @@
             host: document.getElementById('wssh-jh-host').value.trim(),
             port: Number(document.getElementById('wssh-jh-port').value) || 22,
             username: document.getElementById('wssh-jh-user').value.trim(),
+            saved_key_id: document.getElementById('wssh-jh-key')?.value || '',
+            auto_subnets: (document.getElementById('wssh-jh-subnets')?.value || '').trim(),
         };
         try {
             const resp = await fetch(storeJumpUrl, {
@@ -1091,6 +1162,7 @@
                 const opt = document.createElement('option');
                 opt.value = jh.id;
                 opt.dataset.defaultUser = jh.username || '';
+                opt.dataset.savedKey = jh.saved_key_id || '';
                 opt.textContent = jh.name + ' (' + jh.host + ':' + jh.port + ')';
                 jumpSelect.appendChild(opt);
             }
@@ -1129,45 +1201,163 @@
 
     if (!termEl || !form || typeof window.Terminal !== 'function') return;
 
-    term = new window.Terminal({
-        cursorBlink: true,
-        fontSize,
-        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-        theme: THEME_PALETTES[currentTheme],
-        scrollback: 5000,
-    });
     const FitCtor = window.FitAddon && window.FitAddon.FitAddon ? window.FitAddon.FitAddon : window.FitAddon;
-    fitAddon = typeof FitCtor === 'function' ? new FitCtor() : null;
-    if (fitAddon) term.loadAddon(fitAddon);
     const SearchCtor = window.SearchAddon && window.SearchAddon.SearchAddon ? window.SearchAddon.SearchAddon : window.SearchAddon;
-    searchAddon = typeof SearchCtor === 'function' ? new SearchCtor() : null;
-    if (searchAddon) term.loadAddon(searchAddon);
-    term.open(termEl);
-    applyTheme(currentTheme);
-    if (fitAddon) fitAddon.fit();
-    term.writeln('\x1b[90mLibreNMS WebSSH ready. Enter credentials above and click Connect.\x1b[0m');
+    const sessions = [];
+    let activeSession = null;
+    let sessionSeq = 0;
+    let pendingTrustNewHostKey = false;
 
-    function syncResize() {
-        if (fitAddon) fitAddon.fit();
-        if (ws && ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+    function createSessionTab() {
+        if (sessions.length >= 4) {
+            flashToast('Max 4 tabs per device');
+            return activeSession;
+        }
+        sessionSeq += 1;
+        const pane = document.createElement('div');
+        pane.style.width = '100%';
+        pane.style.height = '100%';
+        pane.hidden = true;
+        termEl.appendChild(pane);
+
+        const t = new window.Terminal({
+            cursorBlink: true,
+            fontSize,
+            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+            theme: THEME_PALETTES[currentTheme],
+            scrollback: 5000,
+        });
+        const fit = typeof FitCtor === 'function' ? new FitCtor() : null;
+        if (fit) t.loadAddon(fit);
+        const search = typeof SearchCtor === 'function' ? new SearchCtor() : null;
+        if (search) t.loadAddon(search);
+        t.open(pane);
+        t.writeln('\x1b[90mLibreNMS WebSSH ready (Tab #' + sessionSeq + '). Enter credentials above and click Connect.\x1b[0m');
+
+        const s = {
+            id: sessionSeq,
+            label: 'Terminal #' + sessionSeq,
+            pane,
+            term: t,
+            fitAddon: fit,
+            searchAddon: search,
+            ws: null,
+            log: [],
+            state: 'idle',
+            statusText: 'Disconnected',
+            hostKeyText: '',
+            everConnected: false,
+        };
+
+        t.onData((data) => {
+            if (s.ws && s.ws.readyState === WebSocket.OPEN) {
+                s.ws.send(JSON.stringify({ type: 'input', data }));
+            }
+        });
+        t.onSelectionChange(() => {
+            if (!copyOnSelect) return;
+            const sel = t.getSelection();
+            if (sel && navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(sel).then(() => flashToast('Copied')).catch(() => {});
+            }
+        });
+
+        sessions.push(s);
+        selectSession(s);
+        return s;
+    }
+
+    function renderSessionTabs() {
+        if (!sessionTabsEl) return;
+        sessionTabsEl.innerHTML = '';
+        sessions.forEach((s) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'wssh-session-tab' + (s === activeSession ? ' is-active' : '');
+            btn.dataset.state = s.state;
+            btn.innerHTML = '<span class="wssh-dot"></span><span>' + escHtml(s.label) + '</span>'
+                + (sessions.length > 1 ? '<span data-close-tab="' + s.id + '" style="margin-left:4px;opacity:.65" title="Close tab">×</span>' : '');
+            btn.addEventListener('click', (ev) => {
+                if (ev.target && ev.target.dataset && ev.target.dataset.closeTab) {
+                    ev.stopPropagation();
+                    closeSessionTab(s);
+                    return;
+                }
+                selectSession(s);
+            });
+            sessionTabsEl.appendChild(btn);
+        });
+    }
+
+    function selectSession(s) {
+        activeSession = s;
+        term = s.term;
+        fitAddon = s.fitAddon;
+        searchAddon = s.searchAddon;
+        ws = s.ws;
+        sessionLog = s.log;
+        sessions.forEach((item) => { item.pane.hidden = (item !== s); });
+        applyTheme(currentTheme);
+        syncActiveUi();
+        renderSessionTabs();
+        setTimeout(() => { syncResize(); s.term.focus(); }, 25);
+    }
+
+    function closeSessionTab(s) {
+        if (sessions.length <= 1) return;
+        if (s.ws) { try { s.ws.close(); } catch {} s.ws = null; }
+        try { s.term.dispose(); } catch {}
+        s.pane.remove();
+        const idx = sessions.indexOf(s);
+        if (idx >= 0) sessions.splice(idx, 1);
+        if (activeSession === s) {
+            selectSession(sessions[Math.max(0, idx - 1)]);
+        } else {
+            renderSessionTabs();
         }
     }
-    window.addEventListener('resize', syncResize);
 
-    function setStatus(state, text) {
-        if (!statusEl) return;
+    function syncActiveUi() {
+        if (!activeSession || !statusEl) return;
+        const state = activeSession.state;
         statusEl.dataset.state = state;
-        statusEl.textContent = '● ' + text;
+        statusEl.textContent = '● ' + activeSession.statusText;
         const active = (state === 'connected' || state === 'connecting');
         btnConnect.hidden = active;
         btnDisconnect.hidden = !active;
         if (barDisconnect) barDisconnect.hidden = (state !== 'connected');
+        if (barReconnect) barReconnect.hidden = (active || !activeSession.everConnected);
+        if (sftpToggleBtn) sftpToggleBtn.hidden = (state !== 'connected');
+        if (sftpDrawer && state !== 'connected') sftpDrawer.hidden = true;
         form.hidden = (state === 'connected');
         shellEl.classList.toggle('is-connected', state === 'connected');
+        if (hkBadge) {
+            hkBadge.hidden = !activeSession.hostKeyText;
+            hkBadge.textContent = activeSession.hostKeyText;
+        }
         if (state === 'connected') startTimer();
         else stopTimer();
         if (fitAddon) setTimeout(() => syncResize(), 30);
+    }
+
+    newSessionBtn?.addEventListener('click', () => createSessionTab());
+    createSessionTab();
+
+    function syncResize() {
+        if (!activeSession) return;
+        if (activeSession.fitAddon) activeSession.fitAddon.fit();
+        if (activeSession.ws && activeSession.ws.readyState === WebSocket.OPEN) {
+            activeSession.ws.send(JSON.stringify({ type: 'resize', cols: activeSession.term.cols, rows: activeSession.term.rows }));
+        }
+    }
+    window.addEventListener('resize', syncResize);
+
+    function setSessionStatus(s, state, text) {
+        s.state = state;
+        s.statusText = text;
+        if (state === 'connected') s.everConnected = true;
+        renderSessionTabs();
+        if (s === activeSession) syncActiveUi();
     }
 
     function showError(msg) {
@@ -1190,7 +1380,7 @@
     }
 
     window.addEventListener('beforeunload', (e) => {
-        if (ws && ws.readyState === WebSocket.OPEN) {
+        if (sessions.some((s) => s.ws && s.ws.readyState === WebSocket.OPEN)) {
             e.preventDefault();
             e.returnValue = '';
         }
@@ -1204,16 +1394,25 @@
         if (savedPassWrap) savedPassWrap.hidden = mode !== 'saved_key';
     });
 
-    jumpSelect?.addEventListener('change', () => {
+    function applyJumpDefaults() {
+        if (!jumpSelect) return;
         const selected = jumpSelect.value !== '';
         if (jumpAuthWrap) jumpAuthWrap.hidden = !selected;
-        if (selected) {
-            const opt = jumpSelect.options[jumpSelect.selectedIndex];
-            const defUser = opt?.dataset?.defaultUser || '';
-            const jUserEl = document.getElementById('wssh-jump-user');
-            if (defUser && jUserEl) jUserEl.value = defUser;
+        if (!selected) return;
+        const opt = jumpSelect.options[jumpSelect.selectedIndex];
+        const defUser = opt?.dataset?.defaultUser || '';
+        const defKey = opt?.dataset?.savedKey || '';
+        const jUserEl = document.getElementById('wssh-jump-user');
+        if (defUser && jUserEl) jUserEl.value = defUser;
+        if (defKey && jumpSavedKeySelect && jumpSameCheck && jumpAuthMode) {
+            jumpSameCheck.checked = false;
+            if (jumpCredsWrap) jumpCredsWrap.hidden = false;
+            jumpAuthMode.value = 'saved_key';
+            jumpAuthMode.dispatchEvent(new Event('change'));
+            jumpSavedKeySelect.value = defKey;
         }
-    });
+    }
+    jumpSelect?.addEventListener('change', applyJumpDefaults);
     jumpSameCheck?.addEventListener('change', () => {
         if (jumpCredsWrap) jumpCredsWrap.hidden = jumpSameCheck.checked;
     });
@@ -1224,26 +1423,14 @@
         if (jumpSavedKeyWrap) jumpSavedKeyWrap.hidden = jm !== 'saved_key';
         if (jumpSavedPassWrap) jumpSavedPassWrap.hidden = jm !== 'saved_key';
     });
+    if (jumpSelect && jumpSelect.value !== '') applyJumpDefaults();
 
-    term.onData((data) => {
-        if (ws && ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: 'input', data }));
-        }
-    });
-
-    term.onSelectionChange(() => {
-        if (!copyOnSelect) return;
-        const sel = term.getSelection();
-        if (sel && navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(sel).then(() => flashToast('Copied')).catch(() => {});
-        }
-    });
     copyToggleBtn?.addEventListener('click', () => {
         copyOnSelect = !copyOnSelect;
         syncCopyToggle();
     });
     document.getElementById('wssh-paste')?.addEventListener('click', async () => {
-        if (!ws || ws.readyState !== WebSocket.OPEN) return;
+        if (!activeSession || !activeSession.ws || activeSession.ws.readyState !== WebSocket.OPEN) return;
         try {
             if (!navigator.clipboard || !navigator.clipboard.readText) {
                 flashToast('Use Ctrl+Shift+V to paste');
@@ -1251,11 +1438,56 @@
             }
             const text = await navigator.clipboard.readText();
             if (text) {
-                ws.send(JSON.stringify({ type: 'input', data: text }));
-                term.focus();
+                activeSession.ws.send(JSON.stringify({ type: 'input', data: text }));
+                activeSession.term.focus();
             }
         } catch (e) {
             flashToast('Clipboard blocked — use Ctrl+Shift+V');
+        }
+    });
+
+    // SFTP file drawer actions.
+    function requestSftpList(path) {
+        if (!activeSession || !activeSession.ws || activeSession.ws.readyState !== WebSocket.OPEN) return;
+        if (sftpStatusEl) sftpStatusEl.textContent = 'Loading directory…';
+        activeSession.ws.send(JSON.stringify({ type: 'sftp_list', path: path || '.' }));
+    }
+    sftpToggleBtn?.addEventListener('click', () => {
+        if (!sftpDrawer) return;
+        sftpDrawer.hidden = !sftpDrawer.hidden;
+        if (!sftpDrawer.hidden) requestSftpList(sftpPathInput?.value || '.');
+    });
+    document.getElementById('wssh-sftp-close')?.addEventListener('click', () => { if (sftpDrawer) sftpDrawer.hidden = true; });
+    document.getElementById('wssh-sftp-go')?.addEventListener('click', () => requestSftpList(sftpPathInput?.value || '.'));
+    document.getElementById('wssh-sftp-up')?.addEventListener('click', () => {
+        const cur = (sftpPathInput?.value || '/').replace(/\/+$/, '');
+        const parent = cur.includes('/') ? (cur.slice(0, cur.lastIndexOf('/')) || '/') : '..';
+        requestSftpList(parent);
+    });
+    document.getElementById('wssh-sftp-upload')?.addEventListener('click', () => {
+        if (!activeSession || !activeSession.ws || activeSession.ws.readyState !== WebSocket.OPEN) return;
+        const fileEl = document.getElementById('wssh-sftp-file');
+        const file = fileEl?.files?.[0];
+        if (!file) { if (sftpStatusEl) sftpStatusEl.textContent = 'Choose a file first.'; return; }
+        if (file.size > 10 * 1024 * 1024) { if (sftpStatusEl) sftpStatusEl.textContent = 'Max upload size is 10 MB.'; return; }
+        const dir = (sftpPathInput?.value || '.').replace(/\/+$/, '');
+        const dest = (dir === '' ? '' : dir + '/') + file.name;
+        const reader = new FileReader();
+        reader.onload = () => {
+            const b64 = String(reader.result || '').split(',')[1] || '';
+            if (sftpStatusEl) sftpStatusEl.textContent = 'Uploading ' + file.name + '…';
+            activeSession.ws.send(JSON.stringify({ type: 'sftp_upload', path: dest, data: b64 }));
+            fileEl.value = '';
+        };
+        reader.readAsDataURL(file);
+    });
+    sftpListEl?.addEventListener('click', (e) => {
+        const dirLink = e.target.closest ? e.target.closest('[data-sftp-dir]') : null;
+        if (dirLink) { requestSftpList(dirLink.dataset.sftpDir); return; }
+        const dlBtn = e.target.closest ? e.target.closest('[data-sftp-dl]') : null;
+        if (dlBtn && activeSession?.ws?.readyState === WebSocket.OPEN) {
+            if (sftpStatusEl) sftpStatusEl.textContent = 'Downloading…';
+            activeSession.ws.send(JSON.stringify({ type: 'sftp_download', path: dlBtn.dataset.sftpDl }));
         }
     });
 
@@ -1268,23 +1500,23 @@
     function closeSearch() {
         if (!searchBar) return;
         searchBar.hidden = true;
-        term.focus();
+        activeSession?.term?.focus();
     }
     document.getElementById('wssh-search-toggle')?.addEventListener('click', () => {
         if (searchBar && !searchBar.hidden) closeSearch(); else openSearch();
     });
     document.getElementById('wssh-search-close')?.addEventListener('click', closeSearch);
     document.getElementById('wssh-search-next')?.addEventListener('click', () => {
-        if (searchAddon && searchInput.value) searchAddon.findNext(searchInput.value);
+        if (activeSession?.searchAddon && searchInput.value) activeSession.searchAddon.findNext(searchInput.value);
     });
     document.getElementById('wssh-search-prev')?.addEventListener('click', () => {
-        if (searchAddon && searchInput.value) searchAddon.findPrevious(searchInput.value);
+        if (activeSession?.searchAddon && searchInput.value) activeSession.searchAddon.findPrevious(searchInput.value);
     });
     searchInput?.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' && searchAddon && searchInput.value) {
+        if (e.key === 'Enter' && activeSession?.searchAddon && searchInput.value) {
             e.preventDefault();
-            if (e.shiftKey) searchAddon.findPrevious(searchInput.value);
-            else searchAddon.findNext(searchInput.value);
+            if (e.shiftKey) activeSession.searchAddon.findPrevious(searchInput.value);
+            else activeSession.searchAddon.findNext(searchInput.value);
         } else if (e.key === 'Escape') {
             e.preventDefault();
             closeSearch();
@@ -1302,15 +1534,15 @@
 
     document.getElementById('wssh-font-dec')?.addEventListener('click', () => {
         fontSize = Math.max(10, fontSize - 1);
-        term.options.fontSize = fontSize;
+        sessions.forEach((s) => { s.term.options.fontSize = fontSize; });
         syncResize();
     });
     document.getElementById('wssh-font-inc')?.addEventListener('click', () => {
         fontSize = Math.min(22, fontSize + 1);
-        term.options.fontSize = fontSize;
+        sessions.forEach((s) => { s.term.options.fontSize = fontSize; });
         syncResize();
     });
-    document.getElementById('wssh-clear')?.addEventListener('click', () => term.clear());
+    document.getElementById('wssh-clear')?.addEventListener('click', () => activeSession?.term?.clear());
     const fsBtn = document.getElementById('wssh-fullscreen');
     fsBtn?.addEventListener('click', () => {
         const isFs = shellEl.classList.toggle('is-fullscreen');
@@ -1320,33 +1552,66 @@
         setTimeout(syncResize, 40);
     });
     document.getElementById('wssh-download')?.addEventListener('click', () => {
-        const blob = new Blob([sessionLog.join('')], { type: 'text/plain;charset=utf-8' });
+        const log = activeSession ? activeSession.log : [];
+        const blob = new Blob([log.join('')], { type: 'text/plain;charset=utf-8' });
         const a = document.createElement('a');
         a.href = URL.createObjectURL(blob);
         a.download = deviceName + '-ssh-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.txt';
         a.click();
         URL.revokeObjectURL(a.href);
     });
+
+    // Parameterized & multi-line Quick Commands.
     snippetSelect?.addEventListener('change', () => {
-        const cmd = snippetSelect.value;
+        let cmd = snippetSelect.value;
         snippetSelect.value = '';
-        if (cmd && ws && ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: 'input', data: cmd + '\n' }));
-            term.focus();
+        if (!cmd || !activeSession || !activeSession.ws || activeSession.ws.readyState !== WebSocket.OPEN) return;
+        const vars = Array.from(new Set(Array.from(cmd.matchAll(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g)).map((m) => m[1])));
+        for (const v of vars) {
+            const val = window.prompt('Enter value for ' + v + ':');
+            if (val === null) return;
+            cmd = cmd.replaceAll(new RegExp('\\{\\{\\s*' + v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*\\}\\}', 'g'), val);
         }
+        const lines = cmd.replace(/\r\n/g, '\n').split('\n').filter((l) => l.length > 0);
+        if (!lines.length) return;
+        activeSession.ws.send(JSON.stringify({ type: 'input', data: lines.join('\n') + '\n' }));
+        activeSession.term.focus();
     });
 
     function doDisconnect() {
-        if (ws) { ws.close(); ws = null; }
-        setStatus('idle', 'Disconnected');
+        if (!activeSession) return;
+        if (activeSession.ws) { activeSession.ws.close(); activeSession.ws = null; }
+        ws = null;
+        setSessionStatus(activeSession, 'idle', 'Disconnected');
         setTimeout(refreshHistory, 400);
     }
     btnDisconnect.addEventListener('click', doDisconnect);
     barDisconnect?.addEventListener('click', doDisconnect);
+    barReconnect?.addEventListener('click', () => {
+        form.hidden = false;
+        if (authMode.value === 'saved_key' && savedKeySelect?.value) {
+            form.requestSubmit();
+        } else {
+            document.getElementById('wssh-pass')?.focus();
+        }
+    });
+    document.getElementById('wssh-trust-new-key')?.addEventListener('click', () => {
+        pendingTrustNewHostKey = true;
+        if (hkBanner) hkBanner.hidden = true;
+        form.hidden = false;
+        if (authMode.value === 'saved_key' && savedKeySelect?.value) {
+            form.requestSubmit();
+        } else {
+            flashToast('Enter credentials & click Connect to trust new host key');
+            document.getElementById('wssh-pass')?.focus();
+        }
+    });
 
     form.addEventListener('submit', async (e) => {
         e.preventDefault();
         showError('');
+        if (hkBanner) hkBanner.hidden = true;
+        const s = activeSession || createSessionTab();
         const username = document.getElementById('wssh-user').value.trim();
         const mode = authMode.value;
         const password = document.getElementById('wssh-pass').value;
@@ -1358,6 +1623,7 @@
         const port = Number(document.getElementById('wssh-port').value) || 22;
         const legacyEl = document.getElementById('wssh-legacy');
         const legacy = legacyEl ? legacyEl.checked : false;
+        const reason = (document.getElementById('wssh-reason')?.value || '').trim();
         const jumpId = jumpSelect ? jumpSelect.value : '';
         const jumpSame = !jumpSameCheck || jumpSameCheck.checked;
         const jumpMode = jumpAuthMode ? jumpAuthMode.value : 'password';
@@ -1371,47 +1637,25 @@
             ? (jumpSavedKeySelect?.value || '')
             : '';
 
-        if (!username) {
-            showError('Enter an SSH username.');
-            return;
-        }
-        if (mode === 'password' && !password) {
-            showError('Enter a session password.');
-            return;
-        }
-        if (mode === 'key' && !privateKey) {
-            showError('Paste an SSH private key.');
-            return;
-        }
-        if (mode === 'saved_key' && !savedKeyId) {
-            showError('Select a saved SSH key (or add one under My settings).');
-            return;
-        }
+        if (!username) { showError('Enter an SSH username.'); return; }
+        if (mode === 'password' && !password) { showError('Enter a session password.'); return; }
+        if (mode === 'key' && !privateKey) { showError('Paste an SSH private key.'); return; }
+        if (mode === 'saved_key' && !savedKeyId) { showError('Select a saved SSH key (or add one under My settings).'); return; }
         if (jumpId && !jumpSame) {
-            if (!jumpUser) {
-                showError('Enter a jump host SSH username.');
-                return;
-            }
-            if (jumpMode === 'password' && !jumpPass) {
-                showError('Enter a jump host password.');
-                return;
-            }
-            if (jumpMode === 'key' && !jumpPrivateKey) {
-                showError('Paste a jump host SSH private key.');
-                return;
-            }
-            if (jumpMode === 'saved_key' && !savedJumpKeyId) {
-                showError('Select a saved SSH key for the jump host.');
-                return;
-            }
+            if (!jumpUser) { showError('Enter a jump host SSH username.'); return; }
+            if (jumpMode === 'password' && !jumpPass) { showError('Enter a jump host password.'); return; }
+            if (jumpMode === 'key' && !jumpPrivateKey) { showError('Paste a jump host SSH private key.'); return; }
+            if (jumpMode === 'saved_key' && !savedJumpKeyId) { showError('Select a saved SSH key for the jump host.'); return; }
         }
 
-        if (ws) { ws.close(); ws = null; }
-        setStatus('connecting', 'Connecting…');
-        sessionLog = [];
+        if (s.ws) { s.ws.close(); s.ws = null; }
+        setSessionStatus(s, 'connecting', 'Connecting…');
+        s.log = [];
+        if (s === activeSession) sessionLog = s.log;
+        const trustFlag = pendingTrustNewHostKey;
+        pendingTrustNewHostKey = false;
 
         try {
-            // Optional: save pasted key to user's encrypted vault before connecting.
             if (mode === 'key' && saveKeyCheck && saveKeyCheck.checked) {
                 const kName = (saveKeyName?.value || '').trim() || (deviceName + ' key');
                 const saveResp = await fetch(storeKeyUrl, {
@@ -1429,14 +1673,11 @@
 
             const resp = await fetch(ticketUrl, {
                 method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Accept': 'application/json',
-                    'X-CSRF-TOKEN': csrfToken,
-                },
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
                 body: JSON.stringify({
                     port,
                     legacy,
+                    reason,
                     saved_key_id: savedKeyId || null,
                     jump_id: jumpId || null,
                     saved_jump_key_id: savedJumpKeyId || null,
@@ -1448,9 +1689,11 @@
             }
 
             const wsUrl = buildWsUrl(data.ws_path || @json($wsPath), data.ticket);
-            ws = new WebSocket(wsUrl);
+            const sock = new WebSocket(wsUrl);
+            s.ws = sock;
+            if (s === activeSession) ws = sock;
 
-            ws.onmessage = (ev) => {
+            sock.onmessage = (ev) => {
                 let msg;
                 try { msg = JSON.parse(ev.data); } catch { return; }
                 if (msg.type === 'ready') {
@@ -1461,8 +1704,9 @@
                         privateKey: mode === 'key' ? privateKey : '',
                         sealedKey: mode === 'saved_key' ? (data.sealed_key || '') : '',
                         passphrase: mode === 'password' ? '' : passphrase,
-                        cols: term.cols,
-                        rows: term.rows,
+                        trustNewHostKey: trustFlag,
+                        cols: s.term.cols,
+                        rows: s.term.rows,
                     };
                     if (jumpId) {
                         authPayload.jumpAuth = jumpSame
@@ -1476,45 +1720,89 @@
                                 passphrase: jumpMode === 'password' ? '' : jumpPassphrase,
                             };
                     }
-                    ws.send(JSON.stringify(authPayload));
+                    sock.send(JSON.stringify(authPayload));
                     document.getElementById('wssh-pass').value = '';
                     if (document.getElementById('wssh-passphrase')) document.getElementById('wssh-passphrase').value = '';
                     if (document.getElementById('wssh-saved-passphrase')) document.getElementById('wssh-saved-passphrase').value = '';
                     if (document.getElementById('wssh-jump-pass')) document.getElementById('wssh-jump-pass').value = '';
                     if (document.getElementById('wssh-jump-passphrase')) document.getElementById('wssh-jump-passphrase').value = '';
                     if (document.getElementById('wssh-jump-saved-passphrase')) document.getElementById('wssh-jump-saved-passphrase').value = '';
+                } else if (msg.type === 'hostkey') {
+                    s.hostKeyText = (msg.status === 'changed' ? '⚠ Host key changed: ' : '🔒 ') + (msg.fingerprint || '');
+                    if (s === activeSession && hkBadge) {
+                        hkBadge.hidden = false;
+                        hkBadge.textContent = s.hostKeyText;
+                    }
+                    if (msg.status === 'changed' && hkBanner && hkMsg) {
+                        hkMsg.textContent = 'WARNING: SSH host key changed! Previous: ' + (msg.previousFingerprint || '?') + ' · New: ' + (msg.fingerprint || '?');
+                        hkBanner.hidden = false;
+                    }
                 } else if (msg.type === 'connected') {
                     const via = data.jump ? (' via ' + data.jump.host + ':' + data.jump.port) : '';
-                    setStatus('connected', 'Connected (' + data.host + ':' + data.port + via + ')');
-                    term.reset();
-                    term.focus();
+                    setSessionStatus(s, 'connected', 'Connected (' + data.host + ':' + data.port + via + ')');
+                    s.term.reset();
+                    if (s === activeSession) s.term.focus();
                 } else if (msg.type === 'output' && typeof msg.data === 'string') {
-                    term.write(msg.data);
-                    sessionLog.push(msg.data.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, ''));
+                    s.term.write(msg.data);
+                    s.log.push(msg.data.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, ''));
+                } else if (msg.type === 'sftp_list' && s === activeSession) {
+                    if (sftpPathInput) sftpPathInput.value = msg.path || '.';
+                    if (sftpStatusEl) sftpStatusEl.textContent = (msg.entries || []).length + ' item(s) in ' + (msg.path || '.');
+                    if (sftpListEl) {
+                        const base = (msg.path || '').replace(/\/+$/, '');
+                        const rows = (msg.entries || []).map((item) => {
+                            const full = (base === '' ? '' : base + '/') + item.name;
+                            const nameCell = item.isDir
+                                ? `<a data-sftp-dir="${escHtml(full)}"><i class="fa fa-folder"></i> ${escHtml(item.name)}/</a>`
+                                : `<i class="fa fa-file-o"></i> ${escHtml(item.name)}`;
+                            const actCell = item.isDir
+                                ? ''
+                                : `<button type="button" class="btn btn-default btn-xs" data-sftp-dl="${escHtml(full)}" style="padding:1px 6px;font-size:10px"><i class="fa fa-download"></i> Download</button>`;
+                            return `<tr><td>${nameCell}</td><td>${item.isDir ? '—' : escHtml(item.size + ' B')}</td><td style="text-align:right">${actCell}</td></tr>`;
+                        }).join('');
+                        sftpListEl.innerHTML = rows
+                            ? `<table><thead><tr><th>Name</th><th>Size</th><th style="text-align:right">Action</th></tr></thead><tbody>${rows}</tbody></table>`
+                            : '<span style="opacity:.7">Empty directory.</span>';
+                    }
+                } else if (msg.type === 'sftp_file' && s === activeSession) {
+                    const bin = atob(msg.data || '');
+                    const bytes = new Uint8Array(bin.length);
+                    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                    const blob = new Blob([bytes], { type: 'application/octet-stream' });
+                    const a = document.createElement('a');
+                    a.href = URL.createObjectURL(blob);
+                    a.download = msg.filename || 'download.bin';
+                    a.click();
+                    URL.revokeObjectURL(a.href);
+                    if (sftpStatusEl) sftpStatusEl.textContent = 'Downloaded ' + (msg.filename || 'file');
+                } else if (msg.type === 'sftp_uploaded' && s === activeSession) {
+                    if (sftpStatusEl) sftpStatusEl.textContent = 'Uploaded ' + msg.path + ' (' + msg.size + ' B)';
+                    requestSftpList(sftpPathInput?.value || '.');
+                } else if (msg.type === 'sftp_error' && s === activeSession) {
+                    if (sftpStatusEl) sftpStatusEl.textContent = 'Error: ' + (msg.message || 'SFTP error');
                 } else if (msg.type === 'error') {
                     showError(msg.message || 'SSH session error');
-                    setStatus('error', 'Error');
+                    setSessionStatus(s, 'error', 'Error');
                 } else if (msg.type === 'closed') {
-                    term.writeln('\r\n\x1b[90m[' + (msg.message || 'Session closed') + ']\x1b[0m');
-                    setStatus('idle', 'Disconnected');
+                    s.term.writeln('\r\n\x1b[90m[' + (msg.message || 'Session closed') + ']\x1b[0m');
+                    setSessionStatus(s, 'idle', 'Disconnected');
                     setTimeout(refreshHistory, 400);
                 }
             };
 
-            ws.onerror = () => {
+            sock.onerror = () => {
                 showError('WebSocket connection failed. Verify librenms-webssh-proxy and Nginx/Apache proxy config.');
-                setStatus('error', 'Connection failed');
+                setSessionStatus(s, 'error', 'Connection failed');
             };
-            ws.onclose = () => {
-                if (statusEl && statusEl.dataset.state !== 'error') {
-                    setStatus('idle', 'Disconnected');
-                }
-                ws = null;
+            sock.onclose = () => {
+                if (s.state !== 'error') setSessionStatus(s, 'idle', 'Disconnected');
+                s.ws = null;
+                if (s === activeSession) ws = null;
                 setTimeout(refreshHistory, 400);
             };
         } catch (err) {
             showError(err.message || 'Unable to start SSH session.');
-            setStatus('error', 'Error');
+            setSessionStatus(s, 'error', 'Error');
         }
     });
 })();

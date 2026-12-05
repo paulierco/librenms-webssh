@@ -76,6 +76,13 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::get('/plugin/webssh/history', [WebSshAuditController::class, 'index'])
         ->name('webssh.history');
 
+    Route::get('/plugin/webssh/active-sessions', [WebSshAuditController::class, 'activeSessions'])
+        ->name('webssh.active_sessions');
+
+    Route::post('/plugin/webssh/active-sessions/{session}/kill', [WebSshAuditController::class, 'killSession'])
+        ->where('session', '[a-f0-9-]{16,64}')
+        ->name('webssh.active_sessions.kill');
+
     Route::get('/plugin/webssh/history/{session}/transcript', [WebSshAuditController::class, 'transcript'])
         ->where('session', '[a-f0-9-]{16,64}')
         ->name('webssh.transcript');
