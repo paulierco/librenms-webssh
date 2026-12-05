@@ -274,8 +274,8 @@ export function attachSshBridge(ws, ticket, options) {
         port: ticket.port,
         username,
         readyTimeout: connectTimeoutMs,
-        keepaliveInterval: 15000,
-        keepaliveCountMax: 3,
+        keepaliveInterval: 30000,
+        keepaliveCountMax: 20,
         tryKeyboard: !privateKey,
         hostVerifier: (keyMaterial) => {
           if (!options.hostKeys) return true;
@@ -396,8 +396,8 @@ export function attachSshBridge(ws, ticket, options) {
           port: ticket.jump.port,
           username: jUser,
           readyTimeout: connectTimeoutMs,
-          keepaliveInterval: 15000,
-          keepaliveCountMax: 3,
+          keepaliveInterval: 30000,
+          keepaliveCountMax: 20,
           tryKeyboard: !jKey,
         };
         if (jKey) {

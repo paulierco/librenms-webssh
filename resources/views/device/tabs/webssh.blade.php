@@ -1317,6 +1317,7 @@
             fitAddon: fit,
             searchAddon: search,
             ws: null,
+            pingTimer: null,
             log: [],
             remoteSessionId: null,
             state: 'idle',
@@ -1999,6 +2000,12 @@
                 } else if (msg.type === 'connected') {
                     const via = data.jump ? (' via ' + data.jump.host + ':' + data.jump.port) : '';
                     setSessionStatus(s, 'connected', 'Connected (' + data.host + ':' + data.port + via + ')');
+                    if (s.pingTimer) clearInterval(s.pingTimer);
+                    s.pingTimer = setInterval(() => {
+                        if (s.ws && s.ws.readyState === WebSocket.OPEN) {
+                            s.ws.send(JSON.stringify({ type: 'ping' }));
+                        }
+                    }, 25000);
                     s.term.reset();
                     if (s === activeSession) s.term.focus();
                 } else if (msg.type === 'output' && typeof msg.data === 'string') {
@@ -2054,6 +2061,7 @@
                 setSessionStatus(s, 'error', 'Connection failed');
             };
             sock.onclose = () => {
+                if (s.pingTimer) { clearInterval(s.pingTimer); s.pingTimer = null; }
                 if (s.state !== 'error') setSessionStatus(s, 'idle', 'Disconnected');
                 s.ws = null;
                 s.remoteSessionId = null;

@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.8.11
+
+- Fix premature disconnects on network switches and behind reverse proxies/Cloudflare:
+  - Send a WebSocket `{ type: 'ping' }` keepalive every 25 seconds from the browser (keeps Nginx / Cloudflare / firewall WebSocket connections alive without resetting the configured `WEBSSH_IDLE_TIMEOUT`).
+  - Relax `ssh2` keepalive thresholds (`keepaliveInterval: 30000`, `keepaliveCountMax: 20`) so switches that ignore OpenSSH `keepalive@openssh.com` requests (e.g., RouterOS, OmniSwitch) are no longer dropped after 45 seconds.
+
 ## v0.8.10
 
 - Automatically remember the last-used SSH username per device per user in LibreNMS `users_prefs` (`webssh.device_usernames`, up to 200 most-recent devices; never stores passwords), prefilling it automatically on future visits (and when opening another device via **+ Search device…**) so you only need to enter the password.
