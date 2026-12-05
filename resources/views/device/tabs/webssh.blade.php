@@ -292,6 +292,7 @@
                                     <i class="fa fa-terminal"></i>
                                     <strong id="wssh-bar-hostname" style="margin-left:4px">{{ $device->hostname }}</strong>
                                     <span id="wssh-bar-host" style="opacity:.65;margin-left:6px">{{ $target['host'] }}</span>
+                                    <span id="wssh-jump-badge" class="label label-info" style="font-size:10px;margin-left:6px" hidden></span>
                                     <span id="wssh-hk-badge" style="font-size:10px;opacity:.75;margin-left:6px" hidden></span>
                                     <span id="wssh-watchers-badge" class="label label-warning" style="font-size:10px;margin-left:6px" hidden></span>
                                     <span class="wssh-timer" id="wssh-timer" hidden>00:00</span>
@@ -878,6 +879,7 @@
     const hkBanner = document.getElementById('wssh-hostkey-banner');
     const hkMsg = document.getElementById('wssh-hostkey-msg');
     const hkBadge = document.getElementById('wssh-hk-badge');
+    const jumpBadge = document.getElementById('wssh-jump-badge');
     const watchersBadge = document.getElementById('wssh-watchers-badge');
     const sessionTabsEl = document.getElementById('wssh-session-tabs');
     const newSessionBtn = document.getElementById('wssh-new-session');
@@ -1376,6 +1378,7 @@
             state: 'idle',
             statusText: 'Disconnected',
             hostKeyText: '',
+            jumpBadgeText: '',
             watchersText: '',
             everConnected: false,
         };
@@ -1549,6 +1552,10 @@
         if (hkBadge) {
             hkBadge.hidden = !activeSession.hostKeyText;
             hkBadge.textContent = activeSession.hostKeyText;
+        }
+        if (jumpBadge) {
+            jumpBadge.hidden = !activeSession.jumpBadgeText;
+            jumpBadge.textContent = activeSession.jumpBadgeText;
         }
         if (watchersBadge) {
             watchersBadge.hidden = !activeSession.watchersText;
@@ -2080,7 +2087,9 @@
                         if (count > 0) flashToast(s.watchersText);
                     }
                 } else if (msg.type === 'connected') {
+                    const jumpOptText = jumpId && jumpSelect ? (jumpSelect.options[jumpSelect.selectedIndex]?.textContent || '').trim() : '';
                     const via = data.jump ? (' via ' + data.jump.host + ':' + data.jump.port) : '';
+                    s.jumpBadgeText = data.jump ? ('⇄ via ' + (jumpOptText || (data.jump.host + ':' + data.jump.port))) : '';
                     setSessionStatus(s, 'connected', 'Connected (' + data.host + ':' + data.port + via + ')');
                     if (s.pingTimer) clearInterval(s.pingTimer);
                     s.pingTimer = setInterval(() => {
@@ -2147,9 +2156,11 @@
                 if (s.state !== 'error') setSessionStatus(s, 'idle', 'Disconnected');
                 s.ws = null;
                 s.remoteSessionId = null;
+                s.jumpBadgeText = '';
                 s.watchersText = '';
                 if (s === activeSession) {
                     ws = null;
+                    if (jumpBadge) jumpBadge.hidden = true;
                     if (watchersBadge) watchersBadge.hidden = true;
                 }
                 setTimeout(refreshHistory, 400);

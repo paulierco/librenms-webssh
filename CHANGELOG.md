@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.8.16
+
+- Display a live `⇄ via <jump host>` badge directly inside the terminal header bar whenever a session is connected through a jump server (visible in both normal and Fullscreen mode, tracked per terminal tab).
+
 ## v0.8.15
 
 - Add **Edit** support for saved personal jump hosts in both **Overview → Plugins → WebSSH — My Settings** and the device tab's **My settings** pane (click **Edit** to populate the form and update in place without deleting).
