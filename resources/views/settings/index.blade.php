@@ -1,0 +1,533 @@
+@extends('layouts.librenmsv1')
+
+@section('content')
+@php
+    $osLabels = array_merge($osGroups, $registeredOses);
+@endphp
+<div class="container-fluid" style="max-width:1200px;margin:22px auto" data-webssh-settings-page>
+    <style>
+        .wssh-s-wrap { --wssh-border:#e5eaf2; --wssh-card:#fff; --wssh-muted:#68758a; --wssh-stripe:#f6f8fb; --wssh-hover:#edf4fd; }
+        .dark .wssh-s-wrap { --wssh-border:#3e444c; --wssh-card:#2e3338; --wssh-muted:#7a8288; --wssh-stripe:#353a41; --wssh-hover:#3b4450; }
+        .wssh-settings-card { border:1px solid var(--wssh-border); border-radius:8px; padding:14px 16px; margin-bottom:14px; background:var(--wssh-card); }
+        .wssh-settings-card h4 { margin:0 0 10px; font-size:14px; font-weight:650; }
+        .wssh-table { width:100%; font-size:12px; border-collapse:separate; border-spacing:0; }
+        .wssh-table th { padding:7px 10px; border-bottom:1px solid var(--wssh-border); color:var(--wssh-muted); font-size:11px; text-align:left; }
+        .wssh-table td { padding:7px 10px; border:0; }
+        .wssh-table tbody tr:nth-child(even) td { background:var(--wssh-stripe); }
+        .wssh-table tbody tr:hover td { background:var(--wssh-hover); }
+    </style>
+
+    <div class="panel panel-default wssh-s-wrap">
+        <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+            <strong><i class="fa fa-sliders"></i> WebSSH — My Settings</strong>
+            @if(!empty($auditEnabled))
+                <a href="{{ route('webssh.history') }}" class="btn btn-default btn-xs"><i class="fa fa-history"></i> Session History</a>
+            @endif
+        </div>
+        <div class="panel-body">
+            {{-- 1. Terminal preferences --}}
+            <div class="wssh-settings-card">
+                <h4>My terminal preferences</h4>
+                <p class="text-muted" style="font-size:12px;margin-bottom:10px">Saved to your LibreNMS account so they follow you across browsers.</p>
+                <form id="wssh-prefs-form" class="form-inline" style="display:flex;flex-wrap:wrap;gap:10px 14px;align-items:flex-end">
+                    <div class="form-group">
+                        <label for="wssh-pref-user" style="display:block;font-size:11px">Default SSH username</label>
+                        <input id="wssh-pref-user" type="text" class="form-control input-sm" maxlength="128" value="{{ $userSettings['default_username'] }}" placeholder="Leave blank for LibreNMS username" style="width:220px">
+                    </div>
+                    <div class="form-group">
+                        <label for="wssh-pref-theme" style="display:block;font-size:11px">Terminal color theme</label>
+                        <select id="wssh-pref-theme" class="form-control input-sm">
+                            @foreach($themes as $themeKey => $themeLabel)
+                                <option value="{{ $themeKey }}" @selected(($userSettings['theme'] ?? 'tokyo-night') === $themeKey)>{{ $themeLabel }}</option>
+                            @endforeach
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label for="wssh-pref-font" style="display:block;font-size:11px">Font size (px)</label>
+                        <input id="wssh-pref-font" type="number" class="form-control input-sm" min="10" max="22" value="{{ (int) ($userSettings['font_size'] ?? 13) }}" style="width:85px">
+                    </div>
+                    <div class="checkbox" style="margin-bottom:5px">
+                        <label style="font-size:12px">
+                            <input id="wssh-pref-copy" type="checkbox" @checked(!empty($userSettings['copy_on_select']))> Copy on select
+                        </label>
+                    </div>
+                    <button type="submit" class="btn btn-primary btn-sm">Save preferences</button>
+                    <span id="wssh-prefs-msg" class="text-success" style="font-size:12px"></span>
+                </form>
+            </div>
+
+            {{-- 2. SSH username by device OS --}}
+            <div class="wssh-settings-card">
+                <h4>SSH username by device OS</h4>
+                <p class="text-muted" style="font-size:12px;margin-bottom:10px">Override your default SSH username per LibreNMS OS (for example: use your LibreNMS / RADIUS username <code>{{ $librenmsUser !== '' ? $librenmsUser : 'your-user' }}</code> on switches and a custom username like <code>root</code> on Linux servers).</p>
+                <form id="wssh-osuser-form" class="form-inline" style="display:flex;flex-wrap:wrap;gap:8px 10px;align-items:flex-end;margin-bottom:12px">
+                    <div class="form-group">
+                        <label for="wssh-ou-os" style="display:block;font-size:11px">Device OS</label>
+                        <select id="wssh-ou-os" class="form-control input-sm">
+                            @if(count($registeredOses) > 0)
+                                <optgroup label="Registered LibreNMS device OSes">
+                                    @foreach($registeredOses as $osSlug => $osLabel)
+                                        <option value="{{ $osSlug }}">{{ $osLabel }}</option>
+                                    @endforeach
+                                </optgroup>
+                            @endif
+                            <optgroup label="OS families (all variants)">
+                                @foreach($osGroups as $osKey => $osLabel)
+                                    @if($osKey !== 'all')
+                                        <option value="{{ $osKey }}">{{ $osLabel }}</option>
+                                    @endif
+                                @endforeach
+                            </optgroup>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label for="wssh-ou-mode" style="display:block;font-size:11px">SSH username</label>
+                        <select id="wssh-ou-mode" class="form-control input-sm">
+                            <option value="librenms" selected>Use my LibreNMS username ({{ $librenmsUser !== '' ? $librenmsUser : 'current user' }})</option>
+                            <option value="custom">Custom username…</option>
+                        </select>
+                    </div>
+                    <div class="form-group" data-wssh-ou-custom-wrap hidden>
+                        <label for="wssh-ou-user" style="display:block;font-size:11px">Custom username</label>
+                        <input id="wssh-ou-user" type="text" class="form-control input-sm" maxlength="128" placeholder="e.g. admin or root" style="width:165px">
+                    </div>
+                    <button type="submit" class="btn btn-primary btn-sm"><i class="fa fa-plus"></i> Save rule</button>
+                    <span id="wssh-ou-msg" style="font-size:12px"></span>
+                </form>
+                <div class="table-responsive">
+                    <table class="wssh-table" id="wssh-osuser-table">
+                        <thead>
+                            <tr><th>Device OS</th><th>SSH username</th><th class="text-right">Action</th></tr>
+                        </thead>
+                        <tbody>
+                            @forelse($osUsernames as $rule)
+                                <tr data-osuser-row="{{ $rule['os'] }}">
+                                    <td>{{ $osLabels[$rule['os']] ?? $rule['os'] }}</td>
+                                    <td>
+                                        @if($rule['mode'] === 'librenms')
+                                            <span class="label label-info">LibreNMS user</span> <code>{{ $librenmsUser }}</code>
+                                        @else
+                                            <code>{{ $rule['username'] }}</code>
+                                        @endif
+                                    </td>
+                                    <td class="text-right">
+                                        <button type="button" class="btn btn-danger btn-xs" data-wssh-del-osuser="{{ $rule['os'] }}">Delete</button>
+                                    </td>
+                                </tr>
+                            @empty
+                                <tr data-osuser-empty><td colspan="3" class="text-muted">No per-OS username rules saved yet.</td></tr>
+                            @endforelse
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            {{-- 3. Custom quick commands --}}
+            <div class="wssh-settings-card">
+                <h4>My custom quick commands</h4>
+                <p class="text-muted" style="font-size:12px;margin-bottom:10px">Personal commands appear at the top of the <strong>Quick commands…</strong> dropdown for matching device OS types.</p>
+                <form id="wssh-snippet-form" class="form-inline" style="display:flex;flex-wrap:wrap;gap:8px 10px;align-items:flex-end;margin-bottom:12px">
+                    <div class="form-group">
+                        <label for="wssh-snip-label" style="display:block;font-size:11px">Label</label>
+                        <input id="wssh-snip-label" type="text" class="form-control input-sm" maxlength="64" placeholder="e.g. Check BGP" required style="width:160px">
+                    </div>
+                    <div class="form-group">
+                        <label for="wssh-snip-cmd" style="display:block;font-size:11px">Command</label>
+                        <input id="wssh-snip-cmd" type="text" class="form-control input-sm" maxlength="512" placeholder="e.g. /routing bgp session print" required style="width:300px">
+                    </div>
+                    <div class="form-group">
+                        <label for="wssh-snip-os" style="display:block;font-size:11px">Applies to OS</label>
+                        <select id="wssh-snip-os" class="form-control input-sm">
+                            <option value="all">All devices</option>
+                            @if(count($registeredOses) > 0)
+                                <optgroup label="Registered LibreNMS device OSes">
+                                    @foreach($registeredOses as $osSlug => $osLabel)
+                                        <option value="{{ $osSlug }}">{{ $osLabel }}</option>
+                                    @endforeach
+                                </optgroup>
+                            @endif
+                            <optgroup label="OS families (all variants)">
+                                @foreach($osGroups as $osKey => $osLabel)
+                                    @if($osKey !== 'all')
+                                        <option value="{{ $osKey }}">{{ $osLabel }}</option>
+                                    @endif
+                                @endforeach
+                            </optgroup>
+                        </select>
+                    </div>
+                    <button type="submit" class="btn btn-primary btn-sm"><i class="fa fa-plus"></i> Add command</button>
+                    <span id="wssh-snip-msg" class="text-danger" style="font-size:12px"></span>
+                </form>
+                <div class="table-responsive">
+                    <table class="wssh-table" id="wssh-custom-snippets-table">
+                        <thead>
+                            <tr><th>Label</th><th>Command</th><th>OS</th><th class="text-right">Action</th></tr>
+                        </thead>
+                        <tbody>
+                            @forelse($allUserSnippets as $snip)
+                                <tr data-snippet-row="{{ $snip['id'] }}">
+                                    <td>{{ $snip['label'] }}</td>
+                                    <td><code>{{ $snip['command'] }}</code></td>
+                                    <td>{{ $osLabels[$snip['os']] ?? $snip['os'] }}</td>
+                                    <td class="text-right">
+                                        <button type="button" class="btn btn-danger btn-xs" data-wssh-del-snippet="{{ $snip['id'] }}">Delete</button>
+                                    </td>
+                                </tr>
+                            @empty
+                                <tr data-snippet-empty><td colspan="4" class="text-muted">No custom quick commands saved yet.</td></tr>
+                            @endforelse
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            {{-- 4. Saved SSH keys --}}
+            @if(!empty($allowSavedKeys))
+            <div class="wssh-settings-card">
+                <h4>My saved SSH keys</h4>
+                <p class="text-muted" style="font-size:12px;margin-bottom:10px">Private keys are encrypted at rest with AES-256-GCM bound to your LibreNMS account and are never returned to the browser. Passphrases are never stored.</p>
+                <form id="wssh-vault-form" style="margin-bottom:12px">
+                    <div class="row">
+                        <div class="col-md-4" style="margin-bottom:8px">
+                            <label for="wssh-vault-name" style="font-size:11px">Key name</label>
+                            <input id="wssh-vault-name" type="text" class="form-control input-sm" maxlength="64" placeholder="e.g. Network switches ed25519" required>
+                        </div>
+                        <div class="col-md-8" style="margin-bottom:8px">
+                            <label for="wssh-vault-pem" style="font-size:11px">Private key (PEM / OpenSSH)</label>
+                            <textarea id="wssh-vault-pem" class="form-control input-sm" rows="3" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" required></textarea>
+                        </div>
+                    </div>
+                    <button type="submit" class="btn btn-primary btn-sm"><i class="fa fa-lock"></i> Save encrypted key</button>
+                    <span id="wssh-vault-msg" style="font-size:12px;margin-left:8px"></span>
+                </form>
+                <div class="table-responsive">
+                    <table class="wssh-table" id="wssh-saved-keys-table">
+                        <thead>
+                            <tr><th>Name</th><th>Fingerprint</th><th>Passphrase</th><th>Added</th><th class="text-right">Action</th></tr>
+                        </thead>
+                        <tbody>
+                            @forelse($savedKeys as $sk)
+                                <tr data-key-row="{{ $sk['id'] }}">
+                                    <td><strong>{{ $sk['name'] }}</strong></td>
+                                    <td><code>{{ $sk['fingerprint'] }}</code></td>
+                                    <td>{{ !empty($sk['encrypted']) ? 'Prompt on connect' : 'None' }}</td>
+                                    <td class="text-nowrap">{{ $sk['created_at'] ?: '—' }}</td>
+                                    <td class="text-right">
+                                        <button type="button" class="btn btn-danger btn-xs" data-wssh-del-key="{{ $sk['id'] }}">Delete</button>
+                                    </td>
+                                </tr>
+                            @empty
+                                <tr data-key-empty><td colspan="5" class="text-muted">No saved SSH keys yet.</td></tr>
+                            @endforelse
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+            @endif
+
+            {{-- 5. Jump hosts --}}
+            @if(!empty($allowUserJumps))
+            <div class="wssh-settings-card">
+                <h4>My jump hosts (bastions)</h4>
+                <p class="text-muted" style="font-size:12px;margin-bottom:10px">Configure personal SSH jump servers (ProxyJump) to reach devices on isolated management networks. Admins can also define shared jump hosts via <code>WEBSSH_JUMP_HOSTS</code>.</p>
+                <form id="wssh-jump-form" class="form-inline" style="display:flex;flex-wrap:wrap;gap:8px 10px;align-items:flex-end;margin-bottom:12px">
+                    <div class="form-group">
+                        <label for="wssh-jh-name" style="display:block;font-size:11px">Name</label>
+                        <input id="wssh-jh-name" type="text" class="form-control input-sm" maxlength="64" placeholder="e.g. DC1 Bastion" required style="width:155px">
+                    </div>
+                    <div class="form-group">
+                        <label for="wssh-jh-host" style="display:block;font-size:11px">Host / IP</label>
+                        <input id="wssh-jh-host" type="text" class="form-control input-sm" maxlength="253" placeholder="10.0.0.1 or bastion.local" required style="width:200px">
+                    </div>
+                    <div class="form-group">
+                        <label for="wssh-jh-port" style="display:block;font-size:11px">Port</label>
+                        <input id="wssh-jh-port" type="number" class="form-control input-sm" min="1" max="65535" value="22" style="width:78px">
+                    </div>
+                    <div class="form-group">
+                        <label for="wssh-jh-user" style="display:block;font-size:11px">Default username (optional)</label>
+                        <input id="wssh-jh-user" type="text" class="form-control input-sm" maxlength="128" placeholder="bastion-user" style="width:145px">
+                    </div>
+                    <button type="submit" class="btn btn-primary btn-sm"><i class="fa fa-plus"></i> Add jump host</button>
+                    <span id="wssh-jh-msg" style="font-size:12px"></span>
+                </form>
+                <div class="table-responsive">
+                    <table class="wssh-table" id="wssh-jumps-table">
+                        <thead>
+                            <tr><th>Name</th><th>Host</th><th>Default user</th><th class="text-right">Action</th></tr>
+                        </thead>
+                        <tbody>
+                            @forelse($userJumpHosts as $jh)
+                                <tr data-jump-row="{{ $jh['id'] }}">
+                                    <td><strong>{{ $jh['name'] }}</strong></td>
+                                    <td><code>{{ $jh['host'] }}:{{ $jh['port'] }}</code></td>
+                                    <td>{{ $jh['username'] !== '' ? $jh['username'] : '—' }}</td>
+                                    <td class="text-right">
+                                        <button type="button" class="btn btn-danger btn-xs" data-wssh-del-jump="{{ $jh['id'] }}">Delete</button>
+                                    </td>
+                                </tr>
+                            @empty
+                                <tr data-jump-empty><td colspan="4" class="text-muted">No personal jump hosts saved yet.</td></tr>
+                            @endforelse
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+            @endif
+        </div>
+    </div>
+</div>
+
+<script>
+(function () {
+    'use strict';
+    const root = document.querySelector('[data-webssh-settings-page]');
+    if (!root) return;
+
+    const csrfToken = @json(csrf_token());
+    const saveSettingsUrl = @json(route('webssh.settings.save'));
+    const storeOsUserUrl = @json(route('webssh.os_usernames.store'));
+    const deleteOsUserBaseUrl = @json(url('/plugin/webssh/os-usernames'));
+    const storeSnippetUrl = @json(route('webssh.snippets.store'));
+    const deleteSnippetBaseUrl = @json(url('/plugin/webssh/snippets'));
+    const storeKeyUrl = @json(route('webssh.keys.store'));
+    const deleteKeyBaseUrl = @json(url('/plugin/webssh/keys'));
+    const storeJumpUrl = @json(route('webssh.jumps.store'));
+    const deleteJumpBaseUrl = @json(url('/plugin/webssh/jumps'));
+    const osLabels = @json($osLabels);
+    const librenmsUser = @json($librenmsUser);
+
+    function escHtml(v) {
+        return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    document.getElementById('wssh-prefs-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const msgEl = document.getElementById('wssh-prefs-msg');
+        msgEl.textContent = 'Saving…';
+        try {
+            const resp = await fetch(saveSettingsUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                body: JSON.stringify({
+                    default_username: document.getElementById('wssh-pref-user').value.trim(),
+                    theme: document.getElementById('wssh-pref-theme').value,
+                    font_size: Number(document.getElementById('wssh-pref-font').value) || 13,
+                    copy_on_select: document.getElementById('wssh-pref-copy').checked,
+                }),
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.ok) throw new Error(data.error || 'Save failed');
+            msgEl.textContent = 'Saved!';
+            setTimeout(() => { msgEl.textContent = ''; }, 2500);
+        } catch (err) {
+            msgEl.textContent = 'Error: ' + (err.message || 'unable to save');
+        }
+    });
+
+    const ouMode = document.getElementById('wssh-ou-mode');
+    const ouCustomWrap = root.querySelector('[data-wssh-ou-custom-wrap]');
+    ouMode?.addEventListener('change', () => {
+        if (ouCustomWrap) ouCustomWrap.hidden = ouMode.value !== 'custom';
+    });
+
+    document.getElementById('wssh-osuser-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const msgEl = document.getElementById('wssh-ou-msg');
+        msgEl.className = 'text-muted';
+        msgEl.textContent = 'Saving…';
+        const os = document.getElementById('wssh-ou-os').value;
+        const mode = ouMode ? ouMode.value : 'librenms';
+        const username = mode === 'custom' ? (document.getElementById('wssh-ou-user')?.value || '').trim() : '';
+        try {
+            const resp = await fetch(storeOsUserUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                body: JSON.stringify({ os, mode, username }),
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.rule) throw new Error(data.error || 'Could not save rule');
+            const rule = data.rule;
+            if (document.getElementById('wssh-ou-user')) document.getElementById('wssh-ou-user').value = '';
+            const tbody = document.querySelector('#wssh-osuser-table tbody');
+            tbody?.querySelector('[data-osuser-empty]')?.remove();
+            tbody?.querySelector('[data-osuser-row="' + rule.os + '"]')?.remove();
+            if (tbody) {
+                const tr = document.createElement('tr');
+                tr.dataset.osuserRow = rule.os;
+                const userHtml = rule.mode === 'librenms'
+                    ? `<span class="label label-info">LibreNMS user</span> <code>${escHtml(librenmsUser)}</code>`
+                    : `<code>${escHtml(rule.username)}</code>`;
+                tr.innerHTML = `<td>${escHtml(osLabels[rule.os] || rule.os)}</td><td>${userHtml}</td><td class="text-right"><button type="button" class="btn btn-danger btn-xs" data-wssh-del-osuser="${escHtml(rule.os)}">Delete</button></td>`;
+                tbody.appendChild(tr);
+            }
+            msgEl.className = 'text-success';
+            msgEl.textContent = 'Saved!';
+            setTimeout(() => { msgEl.textContent = ''; }, 2500);
+        } catch (err) {
+            msgEl.className = 'text-danger';
+            msgEl.textContent = err.message || 'Failed to save rule';
+        }
+    });
+
+    document.getElementById('wssh-osuser-table')?.addEventListener('click', async (e) => {
+        const btn = e.target.closest ? e.target.closest('[data-wssh-del-osuser]') : null;
+        if (!btn) return;
+        const os = btn.dataset.wsshDelOsuser;
+        try {
+            const resp = await fetch(deleteOsUserBaseUrl + '/' + encodeURIComponent(os), {
+                method: 'DELETE',
+                headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+            });
+            if (resp.ok) document.querySelector('[data-osuser-row="' + os + '"]')?.remove();
+        } catch (err) {}
+    });
+
+    document.getElementById('wssh-snippet-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const msgEl = document.getElementById('wssh-snip-msg');
+        msgEl.textContent = '';
+        try {
+            const resp = await fetch(storeSnippetUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                body: JSON.stringify({
+                    label: document.getElementById('wssh-snip-label').value.trim(),
+                    command: document.getElementById('wssh-snip-cmd').value.trim(),
+                    os: document.getElementById('wssh-snip-os').value,
+                }),
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.snippet) throw new Error(data.error || 'Could not save command');
+            const snip = data.snippet;
+            document.getElementById('wssh-snip-label').value = '';
+            document.getElementById('wssh-snip-cmd').value = '';
+            const tbody = document.querySelector('#wssh-custom-snippets-table tbody');
+            tbody?.querySelector('[data-snippet-empty]')?.remove();
+            if (tbody) {
+                const tr = document.createElement('tr');
+                tr.dataset.snippetRow = snip.id;
+                tr.innerHTML = `<td>${escHtml(snip.label)}</td><td><code>${escHtml(snip.command)}</code></td><td>${escHtml(osLabels[snip.os] || snip.os)}</td><td class="text-right"><button type="button" class="btn btn-danger btn-xs" data-wssh-del-snippet="${escHtml(snip.id)}">Delete</button></td>`;
+                tbody.appendChild(tr);
+            }
+        } catch (err) {
+            msgEl.textContent = err.message || 'Failed to add command';
+        }
+    });
+
+    document.getElementById('wssh-custom-snippets-table')?.addEventListener('click', async (e) => {
+        const btn = e.target.closest ? e.target.closest('[data-wssh-del-snippet]') : null;
+        if (!btn) return;
+        const id = btn.dataset.wsshDelSnippet;
+        try {
+            const resp = await fetch(deleteSnippetBaseUrl + '/' + encodeURIComponent(id), {
+                method: 'DELETE',
+                headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+            });
+            if (resp.ok) document.querySelector('[data-snippet-row="' + id + '"]')?.remove();
+        } catch (err) {}
+    });
+
+    document.getElementById('wssh-vault-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const msgEl = document.getElementById('wssh-vault-msg');
+        msgEl.className = 'text-muted';
+        msgEl.textContent = 'Encrypting & saving…';
+        try {
+            const resp = await fetch(storeKeyUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                body: JSON.stringify({
+                    name: document.getElementById('wssh-vault-name').value.trim(),
+                    private_key: document.getElementById('wssh-vault-pem').value.trim(),
+                }),
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.key) throw new Error(data.error || 'Could not save key');
+            const meta = data.key;
+            document.getElementById('wssh-vault-name').value = '';
+            document.getElementById('wssh-vault-pem').value = '';
+            const tbody = document.querySelector('#wssh-saved-keys-table tbody');
+            tbody?.querySelector('[data-key-empty]')?.remove();
+            if (tbody) {
+                const tr = document.createElement('tr');
+                tr.dataset.keyRow = meta.id;
+                tr.innerHTML = `<td><strong>${escHtml(meta.name)}</strong></td><td><code>${escHtml(meta.fingerprint)}</code></td><td>${meta.encrypted ? 'Prompt on connect' : 'None'}</td><td class="text-nowrap">${escHtml(meta.created_at || '—')}</td><td class="text-right"><button type="button" class="btn btn-danger btn-xs" data-wssh-del-key="${escHtml(meta.id)}">Delete</button></td>`;
+                tbody.appendChild(tr);
+            }
+            msgEl.className = 'text-success';
+            msgEl.textContent = 'Key saved (encrypted).';
+            setTimeout(() => { msgEl.textContent = ''; }, 2500);
+        } catch (err) {
+            msgEl.className = 'text-danger';
+            msgEl.textContent = err.message || 'Failed to save key';
+        }
+    });
+
+    document.getElementById('wssh-saved-keys-table')?.addEventListener('click', async (e) => {
+        const btn = e.target.closest ? e.target.closest('[data-wssh-del-key]') : null;
+        if (!btn) return;
+        const id = btn.dataset.wsshDelKey;
+        try {
+            const resp = await fetch(deleteKeyBaseUrl + '/' + encodeURIComponent(id), {
+                method: 'DELETE',
+                headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+            });
+            if (resp.ok) document.querySelector('[data-key-row="' + id + '"]')?.remove();
+        } catch (err) {}
+    });
+
+    document.getElementById('wssh-jump-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const msgEl = document.getElementById('wssh-jh-msg');
+        msgEl.className = 'text-muted';
+        msgEl.textContent = 'Saving…';
+        try {
+            const resp = await fetch(storeJumpUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                body: JSON.stringify({
+                    name: document.getElementById('wssh-jh-name').value.trim(),
+                    host: document.getElementById('wssh-jh-host').value.trim(),
+                    port: Number(document.getElementById('wssh-jh-port').value) || 22,
+                    username: document.getElementById('wssh-jh-user').value.trim(),
+                }),
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.jump) throw new Error(data.error || 'Could not save jump host');
+            const jh = data.jump;
+            document.getElementById('wssh-jh-name').value = '';
+            document.getElementById('wssh-jh-host').value = '';
+            document.getElementById('wssh-jh-port').value = '22';
+            document.getElementById('wssh-jh-user').value = '';
+            const tbody = document.querySelector('#wssh-jumps-table tbody');
+            tbody?.querySelector('[data-jump-empty]')?.remove();
+            if (tbody) {
+                const tr = document.createElement('tr');
+                tr.dataset.jumpRow = jh.id;
+                tr.innerHTML = `<td><strong>${escHtml(jh.name)}</strong></td><td><code>${escHtml(jh.host + ':' + jh.port)}</code></td><td>${jh.username ? escHtml(jh.username) : '—'}</td><td class="text-right"><button type="button" class="btn btn-danger btn-xs" data-wssh-del-jump="${escHtml(jh.id)}">Delete</button></td>`;
+                tbody.appendChild(tr);
+            }
+            msgEl.className = 'text-success';
+            msgEl.textContent = 'Jump host saved.';
+            setTimeout(() => { msgEl.textContent = ''; }, 2500);
+        } catch (err) {
+            msgEl.className = 'text-danger';
+            msgEl.textContent = err.message || 'Failed to save jump host';
+        }
+    });
+
+    document.getElementById('wssh-jumps-table')?.addEventListener('click', async (e) => {
+        const btn = e.target.closest ? e.target.closest('[data-wssh-del-jump]') : null;
+        if (!btn) return;
+        const id = btn.dataset.wsshDelJump;
+        try {
+            const resp = await fetch(deleteJumpBaseUrl + '/' + encodeURIComponent(id), {
+                method: 'DELETE',
+                headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+            });
+            if (resp.ok) document.querySelector('[data-jump-row="' + id + '"]')?.remove();
+        } catch (err) {}
+    });
+})();
+</script>
+@endsection

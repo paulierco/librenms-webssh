@@ -15,6 +15,33 @@ use LibreNMS\Plugins\WebSsh\WebSshServiceProvider;
 
 final class WebSshPreferencesController
 {
+    public function index(Request $request, UserPreferences $prefs, KeyVault $vault, JumpHostStore $jumps): mixed
+    {
+        abort_unless(
+            WebSshServiceProvider::isEnabled() && AccessGuard::canUse($request->user()),
+            403
+        );
+
+        $user = $request->user();
+        $allowSavedKeys = (bool) config('webssh.allow_saved_keys', true);
+        $allowUserJumps = (bool) config('webssh.allow_user_jump_hosts', true);
+
+        return view('webssh::settings.index', [
+            'userSettings' => $prefs->getSettings($user),
+            'osUsernames' => $prefs->getOsUsernames($user),
+            'librenmsUser' => (string) ($user?->username ?? ''),
+            'themes' => UserPreferences::THEMES,
+            'osGroups' => UserPreferences::OS_GROUPS,
+            'registeredOses' => $prefs->registeredOsList(),
+            'allUserSnippets' => $prefs->getSnippets($user),
+            'savedKeys' => $allowSavedKeys ? $vault->listForUser($user) : [],
+            'allowSavedKeys' => $allowSavedKeys,
+            'userJumpHosts' => $allowUserJumps ? $jumps->userHosts($user) : [],
+            'allowUserJumps' => $allowUserJumps,
+            'auditEnabled' => (bool) config('webssh.audit_enabled', true),
+        ]);
+    }
+
     public function saveSettings(Request $request, UserPreferences $prefs): JsonResponse
     {
         abort_unless(

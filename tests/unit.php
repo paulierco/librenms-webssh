@@ -264,4 +264,14 @@ ok(UserPreferences::resolveUsernameForDevice([], $baseSettings, 'junos', 'paul.r
 ok(str_contains($blade, 'wssh-osuser-form') && str_contains($blade, 'wssh-ou-mode'),
     'v0.5.2 SSH username by device OS UI present');
 
+// 13. v0.5.3: Standalone WebSSH — My Settings page and Overview -> Plugins menu hook.
+$settingsBlade = (string) file_get_contents(__DIR__.'/../resources/views/settings/index.blade.php');
+$menuSettingsBlade = (string) file_get_contents(__DIR__.'/../resources/views/hooks/menu-settings.blade.php');
+ok(str_contains($settingsBlade, 'data-webssh-settings-page')
+    && str_contains($settingsBlade, 'wssh-osuser-form')
+    && str_contains($settingsBlade, 'wssh-vault-form')
+    && str_contains($settingsBlade, 'wssh-jump-form')
+    && str_contains($menuSettingsBlade, 'WebSSH — My Settings'),
+    'v0.5.3 standalone WebSSH — My Settings page and Plugins menu entry present');
+
 echo "All librenms-webssh PHP unit tests passed.\n";

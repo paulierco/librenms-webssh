@@ -5,9 +5,12 @@
     <div class="panel panel-default">
         <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
             <strong>WebSSH — Session History &amp; Audit Log</strong>
-            <span class="label {{ !empty($isAdmin) ? 'label-info' : 'label-default' }}">
-                {{ !empty($isAdmin) ? 'Admin view · All users' : 'Your sessions only' }}
-            </span>
+            <div style="display:flex;align-items:center;gap:8px">
+                <span class="label {{ !empty($isAdmin) ? 'label-info' : 'label-default' }}">
+                    {{ !empty($isAdmin) ? 'Admin view · All users' : 'Your sessions only' }}
+                </span>
+                <a href="{{ route('webssh.settings.index') }}" class="btn btn-default btn-xs"><i class="fa fa-sliders"></i> My Settings</a>
+            </div>
         </div>
         <div class="panel-body">
             <form method="GET" action="{{ route('webssh.history') }}" class="form-inline" style="margin-bottom:14px;display:flex;flex-wrap:wrap;gap:8px;align-items:center">

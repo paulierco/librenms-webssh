@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.5.3
+
+- Add **Overview → Plugins → WebSSH — My Settings** (`GET /plugin/webssh/settings`) as a standalone page to manage terminal preferences, per-OS SSH usernames, custom quick commands, saved encrypted SSH keys, and personal jump hosts without opening a device first.
+- Add quick cross-links between **WebSSH — Session History** and **WebSSH — My Settings**.
+
 ## v0.5.2
 
 - Add **SSH username by device OS** rules under **My settings** (`UserPreferences::resolveUsernameForDevice()`): choose either **Use my LibreNMS username** (ideal for RADIUS/LDAP-authenticated switches) or a **Custom username** (e.g., `root` for Linux) per registered LibreNMS device OS or OS family.

@@ -22,6 +22,9 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->whereNumber('device')
         ->name('device.webssh.history');
 
+    Route::get('/plugin/webssh/settings', [WebSshPreferencesController::class, 'index'])
+        ->name('webssh.settings.index');
+
     Route::post('/plugin/webssh/settings', [WebSshPreferencesController::class, 'saveSettings'])
         ->name('webssh.settings.save');
 
