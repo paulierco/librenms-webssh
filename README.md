@@ -21,10 +21,10 @@ A native LibreNMS device-tab SSH terminal plugin (`xterm.js`) paired with a ligh
 ## Installation
 
 ### 1. Install the LibreNMS Composer plugin
-Run as the `librenms` user from `/opt/librenms`:
+Run as the `librenms` user from `/opt/librenms` (`"no-api": true` uses plain git over HTTPS so you don't hit GitHub's 60 calls/hr unauthenticated API limit):
 
 ```bash
-composer config --global repositories.librenms-webssh vcs https://github.com/paulierco/librenms-webssh.git
+composer config --global repositories.librenms-webssh '{"type":"vcs","url":"https://github.com/paulierco/librenms-webssh.git","no-api":true}'
 ./lnms plugin:add community/librenms-webssh 0.1.0
 ```
 
@@ -57,8 +57,18 @@ php artisan view:clear
 php artisan route:clear
 ```
 
-### 3. Install & start the WebSocket-to-SSH proxy (`systemd`)
-Install the 2 runtime Node.js dependencies (`ws` + `ssh2`):
+### 3. Install Node.js 22 LTS & start the WebSocket-to-SSH proxy (`systemd`)
+If `node` / `npm` is not installed yet (or is older than Node 20), install Node.js 22 LTS:
+
+```bash
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+sudo apt install -y nodejs
+node -v && npm -v && which node
+```
+
+*(Verify `which node` outputs `/usr/bin/node`, matching `ExecStart` in `deploy/librenms-webssh-proxy.service`.)*
+
+Install the 2 runtime Node.js dependencies (`ws` + `ssh2`) as the `librenms` user:
 
 ```bash
 cd /opt/librenms/vendor/community/librenms-webssh/proxy
@@ -91,7 +101,7 @@ sudo systemctl enable --now librenms-webssh-proxy
 ```
 
 ### 4. Add the WebSocket proxy location to Nginx (or Apache)
-See `deploy/nginx-snippet.conf` (or `deploy/apache-snippet.conf`):
+Place the `location = /plugin/webssh/ws` block inside your active LibreNMS `server { ... }` block (if using HTTPS/Certbot, put it in the `listen 443 ssl` block, not the port-80 redirect block). See `deploy/nginx-snippet.conf` (or `deploy/apache-snippet.conf`):
 
 ```nginx
 location = /plugin/webssh/ws {
@@ -108,6 +118,29 @@ location = /plugin/webssh/ws {
 ```
 
 Reload Nginx (`sudo nginx -t && sudo systemctl reload nginx`) and open any device's **SSH** tab!
+
+## Troubleshooting
+
+### GitHub API rate limit during `./lnms plugin:add`
+If Composer asks for a GitHub token with `GitHub API limit (60 calls/hr) is exhausted`, configure your public `vcs` repositories with `"no-api": true` (see Step 1), or save a public read-only GitHub fine-grained token once via:
+
+```bash
+composer config --global github-oauth.github.com <YOUR_READONLY_TOKEN>
+```
+
+### `WebSocket connection failed` in the browser
+Run this 3-line check on the LibreNMS host (replace the URL with your LibreNMS URL):
+
+```bash
+sudo systemctl status librenms-webssh-proxy --no-pager -l | head -n 15
+curl -s http://127.0.0.1:8765/healthz && echo
+curl -i -N -H "Connection: Upgrade" -H "Upgrade: websocket" -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" -H "Origin: https://your-librenms.example.com" "https://your-librenms.example.com/plugin/webssh/ws?ticket=test" 2>&1 | head -n 15
+```
+
+- **`403 Forbidden`:** `WEBSSH_ALLOWED_ORIGIN` in `/etc/librenms-webssh-proxy.env` does not match the exact scheme + hostname in your browser (e.g. `https://librenms.example.com`, no trailing slash). Fix it and run `sudo systemctl restart librenms-webssh-proxy`.
+- **`404 Not Found`:** The `location = /plugin/webssh/ws` block is missing from the active HTTPS Nginx `server {}` block, or Nginx was not reloaded.
+- **`502 Bad Gateway`:** `librenms-webssh-proxy` is not running (`sudo journalctl -u librenms-webssh-proxy -n 30`).
+- **`401 Unauthorized`:** Expected for `ticket=test`—means Nginx, Origin check, and proxy are all working! If real clicks still fail with `401`, verify `WEBSSH_SECRET` matches identically in `/opt/librenms/.env` and `/etc/librenms-webssh-proxy.env`, then run `php artisan config:clear`.
 
 ## Running Tests
 
