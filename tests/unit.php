@@ -236,4 +236,14 @@ ok(($resolvedMapped['jump'] ?? '') === 'global:dc1', 'TargetResolver picks up de
 ok(str_contains($blade, 'wssh-jump') && str_contains($blade, 'wssh-jump-form') && str_contains($blade, 'wssh-jump-same'),
     'v0.5.0 Jump Host selector, credentials panel, and My jump hosts manager present');
 
+// 11. v0.5.1: Arbitrary registered LibreNMS device OS matching in custom quick commands.
+$sForti = UserPreferences::validateSnippet(['label' => 'Forti status', 'command' => 'get system status', 'os' => 'fortigate']);
+ok($sForti['os'] === 'fortigate', 'UserPreferences::validateSnippet accepts arbitrary LibreNMS OS slugs');
+$forForti = UserPreferences::snippetsForOs([$sAll, $sRos, $sForti], 'fortigate');
+ok(count($forForti) === 2 && $forForti[1]['label'] === 'Forti status',
+    'UserPreferences::snippetsForOs matches exact LibreNMS device OS slug');
+$regList = (new UserPreferences())->registeredOsList('fortigate');
+ok(isset($regList['fortigate']), 'UserPreferences::registeredOsList includes current device OS');
+ok(str_contains($blade, 'Registered LibreNMS device OSes'), 'v0.5.1 registered OS optgroup present in quick command form');
+
 echo "All librenms-webssh PHP unit tests passed.\n";

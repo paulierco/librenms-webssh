@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.5.1
+
+- Populate the **My custom quick commands → Applies to OS** dropdown dynamically with every distinct device OS registered in your LibreNMS instance (using LibreNMS OS display names, pre-selecting the current device's OS), alongside the **All devices** and **OS families** options.
+- Support exact matching against any LibreNMS OS slug (e.g., `fortigate`, `aos8`, `iosxe`, `procurve`, `edgeos`, `unifi`, `synology`) in addition to family-group matching, and only add newly created commands to the live Quick Commands dropdown when they match the current device's OS.
+
 ## v0.5.0
 
 - Add full **Jump Server (`ProxyJump`)** 2-hop SSH tunneling support via `ssh2` `forwardOut`:

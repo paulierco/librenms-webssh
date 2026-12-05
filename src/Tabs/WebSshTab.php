@@ -71,6 +71,8 @@ final class WebSshTab implements DeviceTab
             'userSettings' => $userSettings,
             'themes' => UserPreferences::THEMES,
             'osGroups' => UserPreferences::OS_GROUPS,
+            'registeredOses' => $prefs->registeredOsList($device->os ?? null),
+            'deviceOs' => strtolower(trim((string) ($device->os ?? ''))),
             'defaultUser' => $defaultUser,
             'wsPath' => (string) config('webssh.ws_path', '/plugin/webssh/ws'),
             'idleTimeout' => (int) config('webssh.idle_timeout_seconds', 900),

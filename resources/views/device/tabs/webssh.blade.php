@@ -10,6 +10,9 @@
     $userSettings = $data['userSettings'] ?? \LibreNMS\Plugins\WebSsh\Services\UserPreferences::defaults();
     $themes = $data['themes'] ?? \LibreNMS\Plugins\WebSsh\Services\UserPreferences::THEMES;
     $osGroups = $data['osGroups'] ?? \LibreNMS\Plugins\WebSsh\Services\UserPreferences::OS_GROUPS;
+    $registeredOses = $data['registeredOses'] ?? [];
+    $deviceOs = (string) ($data['deviceOs'] ?? '');
+    $osLabels = array_merge($osGroups, $registeredOses);
     $history = $data['history'] ?? [];
     $defaultUser = $data['defaultUser'] ?? '';
     $wsPath = $data['wsPath'] ?? '/plugin/webssh/ws';
@@ -400,9 +403,21 @@
                             <div class="form-group">
                                 <label for="wssh-snip-os" style="display:block;font-size:11px">Applies to OS</label>
                                 <select id="wssh-snip-os" class="form-control input-sm">
-                                    @foreach($osGroups as $osKey => $osLabel)
-                                        <option value="{{ $osKey }}">{{ $osLabel }}</option>
-                                    @endforeach
+                                    <option value="all">All devices</option>
+                                    @if(count($registeredOses) > 0)
+                                        <optgroup label="Registered LibreNMS device OSes">
+                                            @foreach($registeredOses as $osSlug => $osLabel)
+                                                <option value="{{ $osSlug }}" @selected($deviceOs !== '' && $deviceOs === $osSlug)>{{ $osLabel }}</option>
+                                            @endforeach
+                                        </optgroup>
+                                    @endif
+                                    <optgroup label="OS families (all variants)">
+                                        @foreach($osGroups as $osKey => $osLabel)
+                                            @if($osKey !== 'all')
+                                                <option value="{{ $osKey }}">{{ $osLabel }}</option>
+                                            @endif
+                                        @endforeach
+                                    </optgroup>
                                 </select>
                             </div>
                             <button type="submit" class="btn btn-primary btn-sm"><i class="fa fa-plus"></i> Add command</button>
@@ -419,7 +434,7 @@
                                         <tr data-snippet-row="{{ $snip['id'] }}">
                                             <td>{{ $snip['label'] }}</td>
                                             <td><code>{{ $snip['command'] }}</code></td>
-                                            <td>{{ $osGroups[$snip['os']] ?? $snip['os'] }}</td>
+                                            <td>{{ $osLabels[$snip['os']] ?? $snip['os'] }}</td>
                                             <td class="text-right">
                                                 <button type="button" class="btn btn-danger btn-xs" data-wssh-del-snippet="{{ $snip['id'] }}">Delete</button>
                                             </td>
@@ -551,7 +566,8 @@
     const deleteJumpBaseUrl = @json(url('/plugin/webssh/jumps'));
     const deviceName = @json((string) $device->hostname);
     const deviceId = @json((int) $device->device_id);
-    const osGroupLabels = @json($osGroups);
+    const deviceOs = @json($deviceOs);
+    const osGroupLabels = @json($osLabels);
     const serverSettings = @json($userSettings);
 
     const THEME_PALETTES = {
@@ -773,7 +789,14 @@
             tr.innerHTML = `<td>${escHtml(snip.label)}</td><td><code>${escHtml(snip.command)}</code></td><td>${escHtml(osGroupLabels[snip.os] || snip.os)}</td><td class="text-right"><button type="button" class="btn btn-danger btn-xs" data-wssh-del-snippet="${escHtml(snip.id)}">Delete</button></td>`;
             tbody?.appendChild(tr);
 
-            if (customOptGroup) {
+            const matchesCurrentOs = snip.os === 'all'
+                || (deviceOs !== '' && snip.os === deviceOs)
+                || (snip.os === 'routeros' && (deviceOs.includes('routeros') || deviceOs.includes('mikrotik')))
+                || (snip.os === 'aos' && (deviceOs.startsWith('aos') || deviceOs.includes('alcatel') || deviceOs.includes('omniswitch')))
+                || (snip.os === 'ios' && (['ios', 'iosxe', 'iosxr', 'nxos', 'cisco'].includes(deviceOs) || deviceOs.startsWith('ios')))
+                || (snip.os === 'junos' && deviceOs.includes('junos'))
+                || (snip.os === 'linux' && ['linux', 'ubuntu', 'debian', 'centos', 'rhel', 'proxmox', 'freebsd'].includes(deviceOs));
+            if (customOptGroup && matchesCurrentOs) {
                 customOptGroup.hidden = false;
                 const opt = document.createElement('option');
                 opt.value = snip.command;

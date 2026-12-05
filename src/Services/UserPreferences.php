@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace LibreNMS\Plugins\WebSsh\Services;
 
+use App\Models\Device;
 use App\Models\User;
 use App\Models\UserPref;
 use InvalidArgumentException;
+use Throwable;
 
 /**
  * Per-user WebSSH terminal preferences and custom Quick Commands stored in
@@ -88,7 +90,7 @@ final class UserPreferences
         if ($command === '' || strlen($command) > 512 || preg_match('/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\r\n]/', $command)) {
             throw new InvalidArgumentException('Command must be a single line of 1–512 characters.');
         }
-        if (! isset(self::OS_GROUPS[$os])) {
+        if ($os === '' || ! preg_match('/\A[a-z0-9][a-z0-9._-]{0,63}\z/', $os)) {
             $os = 'all';
         }
 
@@ -116,8 +118,12 @@ final class UserPreferences
         $os = strtolower(trim((string) $deviceOs));
         $matched = [];
         foreach ($snippets as $snip) {
-            $group = $snip['os'] ?? 'all';
+            $group = strtolower(trim((string) ($snip['os'] ?? 'all')));
             if ($group === 'all') {
+                $matched[] = $snip;
+                continue;
+            }
+            if ($os !== '' && $group === $os) {
                 $matched[] = $snip;
                 continue;
             }
@@ -135,6 +141,57 @@ final class UserPreferences
         }
 
         return $matched;
+    }
+
+    /**
+     * Discover distinct LibreNMS device OS slugs currently registered in the database.
+     *
+     * @return array<string, string> slug => display label
+     */
+    public function registeredOsList(?string $currentDeviceOs = null): array
+    {
+        $slugs = [];
+        if (class_exists(Device::class)) {
+            try {
+                $rows = Device::query()
+                    ->whereNotNull('os')
+                    ->where('os', '!=', '')
+                    ->distinct()
+                    ->orderBy('os')
+                    ->pluck('os')
+                    ->all();
+                foreach ($rows as $row) {
+                    $slug = strtolower(trim((string) $row));
+                    if ($slug !== '' && preg_match('/\A[a-z0-9][a-z0-9._-]{0,63}\z/', $slug)) {
+                        $slugs[$slug] = true;
+                    }
+                }
+            } catch (Throwable) {
+                // Fall back gracefully if DB is unavailable.
+            }
+        }
+
+        $cur = strtolower(trim((string) $currentDeviceOs));
+        if ($cur !== '' && preg_match('/\A[a-z0-9][a-z0-9._-]{0,63}\z/', $cur)) {
+            $slugs[$cur] = true;
+        }
+
+        ksort($slugs);
+        $out = [];
+        foreach (array_keys($slugs) as $slug) {
+            $text = '';
+            if (function_exists('config')) {
+                $cfgText = config('os.'.$slug.'.text');
+                if (is_string($cfgText) && trim($cfgText) !== '') {
+                    $text = trim($cfgText);
+                }
+            }
+            $out[$slug] = $text !== '' && strtolower($text) !== $slug
+                ? $text.' ('.$slug.')'
+                : $slug;
+        }
+
+        return $out;
     }
 
     /** @return array{default_username:string,font_size:int,theme:string,copy_on_select:bool} */
