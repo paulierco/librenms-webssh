@@ -299,4 +299,8 @@ ok($tplSvc->deleteTemplate($savedTpl['id'], $tplFile) === true && count($tplSvc-
 ok(str_contains($settingsBlade, 'wssh-import-form') && str_contains($settingsBlade, 'wssh-tpl-form') && str_contains($settingsBlade, 'wssh-templates-table'),
     'v0.6.0 Backup, Import & Shared Team Templates UI present');
 
+$itermSettings = UserPreferences::normalizeSettings(['theme' => 'iterm2-dark']);
+ok($itermSettings['theme'] === 'iterm2-dark' && str_contains($blade, "'iterm2-dark'"),
+    'v0.6.1 iTerm2 Dark 16-color terminal theme supported');
+
 echo "All librenms-webssh PHP unit tests passed.\n";

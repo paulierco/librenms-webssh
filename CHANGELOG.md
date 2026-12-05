@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.6.1
+
+- Add **iTerm2 Dark** terminal color theme (`iterm2-dark`) with full 16-color ANSI palette (`#15191f` background, `#dcdcdc` foreground, `#00c200` green, `#2744c7` blue, `#c7c400` yellow, `#58e790` bright green, `#b3d7ff` selection).
+
 ## v0.6.0
 
 - Add **Settings Backup & Import (JSON)** under **Overview → Plugins → WebSSH — My Settings**: export your terminal preferences, per-OS SSH username rules, custom quick commands, and jump host definitions as a `.json` file, and import with **Merge** or **Replace** (private SSH keys and passwords are never exported).

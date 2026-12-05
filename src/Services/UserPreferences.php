@@ -24,6 +24,7 @@ final class UserPreferences
 
     public const THEMES = [
         'tokyo-night' => 'Tokyo Night (Dark)',
+        'iterm2-dark' => 'iTerm2 Dark',
         'classic-black' => 'Classic Black',
         'solarized-dark' => 'Solarized Dark',
         'light' => 'Light',
