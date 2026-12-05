@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.8.19
+
+- Add `ssh-dss` (DSA) host key format plus `aes192-cbc`, `hmac-md5`, `hmac-sha1-96`, and `hmac-md5-96` to **Legacy switch crypto** in `proxy/src/ssh-bridge.js` to fix `SSH error: Handshake failed: no matching host key format` on very old network switches.
+
 ## v0.8.18
 
 - Polish **My settings** UI on both the device tab and standalone **WebSSH — My Settings** page: right-align `Action` table headers, show `Saved key` badge and `Auto-jump subnets` column in the device tab's jump hosts table, align the Quick Commands row on one clean baseline, update the terminal preferences subtitle, and add a shortcut to **Full settings (Backup, Templates & iTerm2 import)**.
