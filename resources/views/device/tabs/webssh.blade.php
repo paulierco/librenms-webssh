@@ -349,7 +349,7 @@
                             <div id="wssh-terminal" class="wssh-term-viewport"></div>
                         </div>
                         <p class="text-muted" style="font-size:11px;margin:8px 0 0">
-                            Credentials are sent directly over WSS for this session only and are never saved in LibreNMS. Idle timeout: {{ round(($data['idleTimeout'] ?? 900) / 60) }} min.
+                            Credentials are sent directly over WSS for this session only and are never saved in LibreNMS. Idle timeout: {{ round(($data['idleTimeout'] ?? 3600) / 60) }} min.
                         </p>
                     @endif
                 </div>

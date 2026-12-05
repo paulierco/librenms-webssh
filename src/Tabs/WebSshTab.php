@@ -92,7 +92,7 @@ final class WebSshTab implements DeviceTab
             'deviceOs' => strtolower(trim((string) ($device->os ?? ''))),
             'defaultUser' => $defaultUser,
             'wsPath' => (string) config('webssh.ws_path', '/plugin/webssh/ws'),
-            'idleTimeout' => (int) config('webssh.idle_timeout_seconds', 900),
+            'idleTimeout' => (int) config('webssh.idle_timeout_seconds', 3600),
             'allowLegacyCrypto' => (bool) config('webssh.allow_legacy_crypto', true),
             'auditEnabled' => (bool) config('webssh.audit_enabled', true),
             'isAdmin' => AccessGuard::isAdmin($user),

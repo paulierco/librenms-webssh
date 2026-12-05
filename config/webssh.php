@@ -45,7 +45,7 @@ return [
     'allow_user_jump_hosts' => (bool) env('WEBSSH_ALLOW_USER_JUMP_HOSTS', true),
 
     // Default idle disconnect timeout shown in the UI (enforced by proxy).
-    'idle_timeout_seconds' => (int) env('WEBSSH_IDLE_TIMEOUT', 900),
+    'idle_timeout_seconds' => (int) env('WEBSSH_IDLE_TIMEOUT', 3600),
 
     // Optional path for shared team settings templates JSON (defaults to storage/app/webssh-templates.json).
     'templates_file' => (string) env('WEBSSH_TEMPLATES_FILE', ''),

@@ -61,7 +61,7 @@ export function attachSshBridge(ws, ticket, options) {
   const sessionId = crypto.randomUUID();
   const startedMs = Date.now();
   const startedAt = new Date(startedMs).toISOString();
-  const idleTimeoutMs = Math.max(60, Number(options.idleTimeoutSeconds || 900)) * 1000;
+  const idleTimeoutMs = Math.max(60, Number(options.idleTimeoutSeconds || 3600)) * 1000;
   const connectTimeoutMs = Math.max(3, Number(options.connectTimeoutSeconds || 15)) * 1000;
 
   let ssh = null;

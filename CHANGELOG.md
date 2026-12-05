@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.8.12
+
+- Increase default idle session timeout from 15 minutes (`900s`) to **60 minutes (`3600s`)**.
+
 ## v0.8.11
 
 - Fix premature disconnects on network switches and behind reverse proxies/Cloudflare:
