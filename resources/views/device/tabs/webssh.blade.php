@@ -77,6 +77,10 @@
             .wssh-sftp-drawer table { width:100%; font-size:11px; border-collapse:collapse; margin-top:6px; }
             .wssh-sftp-drawer th, .wssh-sftp-drawer td { padding:4px 6px; border-bottom:1px solid #2b3240; text-align:left; }
             .wssh-sftp-drawer a { color:#79b8ff; cursor:pointer; }
+            .wssh-dev-search-wrap { position:relative; display:inline-block; }
+            .wssh-dev-results { position:absolute; top:100%; left:0; margin-top:3px; min-width:260px; max-height:240px; overflow-y:auto; background:#1e2430; border:1px solid #3a4457; border-radius:6px; box-shadow:0 8px 22px rgba(0,0,0,.45); z-index:100001; }
+            .wssh-dev-results button { display:flex; width:100%; justify-content:space-between; align-items:center; gap:8px; padding:5px 9px; border:0; background:transparent; color:#dce4f0; font-size:11px; text-align:left; cursor:pointer; }
+            .wssh-dev-results button:hover { background:#2c3649; }
             .wssh-table { width:100%; font-size:12px; border-collapse:separate; border-spacing:0; }
             .wssh-table th { padding:7px 10px; border-bottom:1px solid var(--wssh-border); color:var(--wssh-muted); font-size:11px; text-align:left; }
             .wssh-table td { padding:7px 10px; border:0; }
@@ -272,9 +276,10 @@
                                 <span id="wssh-session-tabs" style="display:inline-flex;gap:4px;flex-wrap:wrap"></span>
                                 <button type="button" id="wssh-new-session" class="btn btn-default btn-xs" style="padding:1px 7px;font-size:11px" title="Open another terminal tab on this device"><i class="fa fa-plus"></i> New tab</button>
                                 <button type="button" id="wssh-split-toggle" class="btn btn-default btn-xs" style="padding:1px 7px;font-size:11px" title="Toggle side-by-side split-screen view"><i class="fa fa-columns"></i> Split</button>
-                                <select id="wssh-add-device" class="form-control input-sm" style="height:22px;padding:0 6px;font-size:11px;width:auto;max-width:170px;background:#1e2430;color:#c8d3e3;border-color:#3a4457" title="Open a different LibreNMS device in a new tab">
-                                    <option value="">+ Open device…</option>
-                                </select>
+                                <div class="wssh-dev-search-wrap">
+                                    <input type="search" id="wssh-device-search" class="form-control input-sm" autocomplete="off" placeholder="+ Search device…" style="height:22px;padding:0 7px;font-size:11px;width:170px;background:#1e2430;color:#dce4f0;border-color:#3a4457" title="Search any LibreNMS device by hostname, sysName, or OS to open in a new tab">
+                                    <div id="wssh-device-results" class="wssh-dev-results" hidden></div>
+                                </div>
                                 <label id="wssh-broadcast-wrap" style="margin:0 0 0 auto;font-size:11px;color:#93c5fd;cursor:pointer;font-weight:normal" hidden title="Send keystrokes to all connected terminal tabs simultaneously">
                                     <input id="wssh-broadcast" type="checkbox" style="vertical-align:middle;margin:0 4px 0 0"> Broadcast input
                                 </label>
@@ -1498,32 +1503,63 @@
         updateSplitLayout();
         setTimeout(syncResize, 30);
     });
-    const addDeviceSel = document.getElementById('wssh-add-device');
-    let devicesLoaded = false;
-    addDeviceSel?.addEventListener('focus', async () => {
-        if (devicesLoaded) return;
-        devicesLoaded = true;
+    const devSearchInput = document.getElementById('wssh-device-search');
+    const devResultsEl = document.getElementById('wssh-device-results');
+    let devSearchTimer = null;
+    let lastDevResults = [];
+
+    function openDeviceFromResult(dev) {
+        if (!dev) return;
+        if (devResultsEl) devResultsEl.hidden = true;
+        if (devSearchInput) devSearchInput.value = '';
+        createSessionTab(dev);
+        const portEl = document.getElementById('wssh-port');
+        if (portEl) portEl.value = String(dev.port || 22);
+    }
+
+    async function runDeviceSearch(q) {
+        if (!devResultsEl) return;
         try {
-            const resp = await fetch(searchDevicesUrl, { headers: { 'Accept': 'application/json' } });
+            const resp = await fetch(searchDevicesUrl + '?q=' + encodeURIComponent(q), { headers: { 'Accept': 'application/json' } });
             if (!resp.ok) return;
             const data = await resp.json();
-            (data.devices || []).forEach((dev) => {
-                const opt = document.createElement('option');
-                opt.value = JSON.stringify(dev);
-                opt.textContent = dev.hostname + (dev.os ? ' (' + dev.os + ')' : '');
-                addDeviceSel.appendChild(opt);
-            });
+            lastDevResults = Array.isArray(data.devices) ? data.devices : [];
+            if (!lastDevResults.length) {
+                devResultsEl.innerHTML = '<div style="padding:6px 9px;color:#9aa7bd;font-size:11px">No matching devices found.</div>';
+            } else {
+                devResultsEl.innerHTML = lastDevResults.map((dev, idx) =>
+                    `<button type="button" data-dev-idx="${idx}"><span><strong>${escHtml(dev.hostname)}</strong> <span style="opacity:.65">${escHtml(dev.host)}</span></span><span style="opacity:.7">${escHtml(dev.os || '')}</span></button>`
+                ).join('');
+            }
+            devResultsEl.hidden = false;
         } catch (e) {}
+    }
+
+    devSearchInput?.addEventListener('input', () => {
+        if (devSearchTimer) clearTimeout(devSearchTimer);
+        const q = devSearchInput.value.trim();
+        devSearchTimer = setTimeout(() => runDeviceSearch(q), 180);
     });
-    addDeviceSel?.addEventListener('change', () => {
-        const raw = addDeviceSel.value;
-        addDeviceSel.value = '';
-        if (!raw) return;
-        try {
-            const dev = JSON.parse(raw);
-            createSessionTab(dev);
-            document.getElementById('wssh-port').value = String(dev.port || 22);
-        } catch (e) {}
+    devSearchInput?.addEventListener('focus', () => {
+        runDeviceSearch(devSearchInput.value.trim());
+    });
+    devSearchInput?.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && devResultsEl) {
+            devResultsEl.hidden = true;
+        } else if (e.key === 'Enter' && lastDevResults.length > 0) {
+            e.preventDefault();
+            openDeviceFromResult(lastDevResults[0]);
+        }
+    });
+    devResultsEl?.addEventListener('click', (e) => {
+        const btn = e.target.closest ? e.target.closest('[data-dev-idx]') : null;
+        if (!btn) return;
+        openDeviceFromResult(lastDevResults[Number(btn.dataset.devIdx)]);
+    });
+    document.addEventListener('click', (e) => {
+        if (devResultsEl && !devResultsEl.hidden && !e.target.closest?.('.wssh-dev-search-wrap')) {
+            devResultsEl.hidden = true;
+        }
     });
     createSessionTab();
 

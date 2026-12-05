@@ -345,11 +345,11 @@ $verifiedWatch = TicketSigner::verify($watchTkt['ticket'], $GLOBALS['wssh_cfg'][
 ok(($verifiedWatch['mode'] ?? '') === 'watch' && ($verifiedWatch['watch_session_id'] ?? '') === '12345678-1234-1234-1234-1234567890ab',
     'TicketSigner::issueWatchTicket signs and verifies admin watch ticket');
 $bulkBlade = (string) file_get_contents(__DIR__.'/../resources/views/bulk/index.blade.php');
-ok(str_contains($blade, 'wssh-add-device') && str_contains($blade, 'wssh-broadcast')
+ok(str_contains($blade, 'wssh-device-search') && str_contains($blade, 'wssh-broadcast')
     && str_contains($blade, 'DANGER_CMD_RE') && str_contains($settingsBlade, 'wssh-iterm-form')
     && str_contains($auditBlade, 'wssh-watch-modal') && str_contains($auditBlade, 'Export CSV')
     && str_contains($bulkBlade, 'wssh-bulk-form'),
-    'v0.8.0 UI controls present (multi-device tabs, broadcast, danger guard, iTerm2 importer, live watch, CSV export, bulk runner)');
+    'v0.8.0 UI controls present (multi-device search, broadcast, danger guard, iTerm2 importer, live watch, CSV export, bulk runner)');
 
 ok(str_contains($blade, 'wssh-device-active-banner') && str_contains($blade, 'wssh-watch-modal') && str_contains($blade, 'Watch live (Read-only)'),
     'v0.8.1 device SSH tab active-session banner and read-only Watch monitor present');

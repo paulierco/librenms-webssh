@@ -177,12 +177,18 @@ final class WebSshDeviceController
 
         $q = trim((string) $request->query('q', ''));
         $query = Device::query()
-            ->select(['device_id', 'hostname', 'os', 'ip'])
+            ->select(['device_id', 'hostname', 'sysName', 'display', 'os', 'ip'])
             ->where('disabled', 0)
             ->orderBy('hostname')
-            ->limit(150);
+            ->limit(30);
         if ($q !== '') {
-            $query->where('hostname', 'like', '%'.$q.'%');
+            $like = '%'.$q.'%';
+            $query->where(static function ($sub) use ($like): void {
+                $sub->where('hostname', 'like', $like)
+                    ->orWhere('sysName', 'like', $like)
+                    ->orWhere('display', 'like', $like)
+                    ->orWhere('os', 'like', $like);
+            });
         }
 
         $out = [];

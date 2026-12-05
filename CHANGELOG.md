@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.8.7
+
+- Replace the static **+ Open device…** dropdown with a fast server-backed **+ Search device…** live search box (searches `hostname`, `sysName`, `display`, and `os` across thousands of devices with instant results and Enter-to-open).
+
 ## v0.8.6
 
 - Raise default terminal scrollback from `5,000` to `20,000` lines and add a per-user **Scrollback (lines)** setting (`1,000`–`50,000`, applied live to open terminal tabs and included in Settings Backups & Shared Team Templates).
