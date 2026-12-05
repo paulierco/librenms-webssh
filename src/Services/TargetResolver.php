@@ -27,6 +27,7 @@ final class TargetResolver
         $port = $defaultPort;
         $legacy = $defaultLegacy;
         $defaultJump = null;
+        $defaultUsername = null;
         $source = 'device management address';
 
         if (is_array($override)) {
@@ -42,6 +43,12 @@ final class TargetResolver
             }
             if (isset($override['jump']) && is_string($override['jump']) && trim($override['jump']) !== '') {
                 $defaultJump = 'global:'.trim($override['jump']);
+            }
+            if (isset($override['username']) && is_string($override['username'])) {
+                $u = trim($override['username']);
+                if ($u !== '' && strlen($u) <= 128 && ! preg_match('/[\x00-\x1f\x7f]/', $u)) {
+                    $defaultUsername = $u;
+                }
             }
         } elseif (is_string($override) && self::validHost($override)) {
             $host = trim($override);
@@ -61,6 +68,7 @@ final class TargetResolver
             'port' => $port,
             'legacy' => $legacy,
             'jump' => $defaultJump,
+            'username' => $defaultUsername,
             'source' => $source,
         ];
     }

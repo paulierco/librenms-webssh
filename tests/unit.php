@@ -246,4 +246,22 @@ $regList = (new UserPreferences())->registeredOsList('fortigate');
 ok(isset($regList['fortigate']), 'UserPreferences::registeredOsList includes current device OS');
 ok(str_contains($blade, 'Registered LibreNMS device OSes'), 'v0.5.1 registered OS optgroup present in quick command form');
 
+// 12. v0.5.2: Per-OS & per-device SSH username resolution rules.
+$rAos = UserPreferences::validateOsUsernameRule(['os' => 'aos', 'mode' => 'librenms']);
+$rLinux = UserPreferences::validateOsUsernameRule(['os' => 'linux', 'mode' => 'custom', 'username' => 'root']);
+$rAos8 = UserPreferences::validateOsUsernameRule(['os' => 'aos8', 'mode' => 'custom', 'username' => 'switchadmin']);
+$baseSettings = UserPreferences::normalizeSettings(['default_username' => 'fallbackuser']);
+ok(UserPreferences::resolveUsernameForDevice([$rAos, $rLinux], $baseSettings, 'aos6', 'paul.radius') === 'paul.radius',
+    'OS family librenms-user rule resolves to logged-in LibreNMS/RADIUS username');
+ok(UserPreferences::resolveUsernameForDevice([$rAos, $rLinux, $rAos8], $baseSettings, 'aos8', 'paul.radius') === 'switchadmin',
+    'Exact OS username rule takes priority over OS family rule');
+ok(UserPreferences::resolveUsernameForDevice([$rAos, $rLinux], $baseSettings, 'linux', 'paul.radius') === 'root',
+    'Custom OS username rule resolves to configured custom username');
+ok(UserPreferences::resolveUsernameForDevice([], $baseSettings, 'junos', 'paul.radius', '@librenms') === 'paul.radius',
+    'WEBSSH_DEVICE_MAP @librenms username override resolves to logged-in LibreNMS username');
+ok(UserPreferences::resolveUsernameForDevice([], $baseSettings, 'junos', 'paul.radius') === 'fallbackuser',
+    'Falls back to user default SSH username when no OS or device rule matches');
+ok(str_contains($blade, 'wssh-osuser-form') && str_contains($blade, 'wssh-ou-mode'),
+    'v0.5.2 SSH username by device OS UI present');
+
 echo "All librenms-webssh PHP unit tests passed.\n";

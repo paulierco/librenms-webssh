@@ -46,6 +46,13 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->where('id', 'user:[a-f0-9]{12,24}')
         ->name('webssh.jumps.destroy');
 
+    Route::post('/plugin/webssh/os-usernames', [WebSshPreferencesController::class, 'storeOsUsername'])
+        ->name('webssh.os_usernames.store');
+
+    Route::delete('/plugin/webssh/os-usernames/{os}', [WebSshPreferencesController::class, 'destroyOsUsername'])
+        ->where('os', '[a-z0-9][a-z0-9._-]{0,63}')
+        ->name('webssh.os_usernames.destroy');
+
     Route::get('/plugin/webssh/history', [WebSshAuditController::class, 'index'])
         ->name('webssh.history');
 

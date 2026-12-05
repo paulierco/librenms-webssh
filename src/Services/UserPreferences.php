@@ -18,7 +18,9 @@ final class UserPreferences
 {
     public const SETTINGS_KEY = 'webssh.settings';
     public const SNIPPETS_KEY = 'webssh.snippets';
+    public const OS_USERNAMES_KEY = 'webssh.os_usernames';
     public const MAX_SNIPPETS = 40;
+    public const MAX_OS_USERNAMES = 30;
 
     public const THEMES = [
         'tokyo-night' => 'Tokyo Night (Dark)',
@@ -127,20 +129,104 @@ final class UserPreferences
                 $matched[] = $snip;
                 continue;
             }
-            $hit = match ($group) {
-                'routeros' => str_contains($os, 'routeros') || str_contains($os, 'mikrotik'),
-                'aos' => str_starts_with($os, 'aos') || str_contains($os, 'alcatel') || str_contains($os, 'omniswitch'),
-                'ios' => in_array($os, ['ios', 'iosxe', 'iosxr', 'nxos', 'cisco'], true) || str_starts_with($os, 'ios'),
-                'junos' => str_contains($os, 'junos'),
-                'linux' => in_array($os, ['linux', 'ubuntu', 'debian', 'centos', 'rhel', 'proxmox', 'freebsd'], true),
-                default => false,
-            };
-            if ($hit) {
+            if (self::osMatchesFamily($group, $os)) {
                 $matched[] = $snip;
             }
         }
 
         return $matched;
+    }
+
+    public static function osMatchesFamily(string $group, string $deviceOs): bool
+    {
+        return match ($group) {
+            'routeros' => str_contains($deviceOs, 'routeros') || str_contains($deviceOs, 'mikrotik'),
+            'aos' => str_starts_with($deviceOs, 'aos') || str_contains($deviceOs, 'alcatel') || str_contains($deviceOs, 'omniswitch'),
+            'ios' => in_array($deviceOs, ['ios', 'iosxe', 'iosxr', 'nxos', 'cisco'], true) || str_starts_with($deviceOs, 'ios'),
+            'junos' => str_contains($deviceOs, 'junos'),
+            'linux' => in_array($deviceOs, ['linux', 'ubuntu', 'debian', 'centos', 'rhel', 'proxmox', 'freebsd'], true),
+            default => false,
+        };
+    }
+
+    /**
+     * Validate a per-OS SSH username rule.
+     *
+     * @return array{os:string,mode:string,username:string}
+     */
+    public static function validateOsUsernameRule(array $input): array
+    {
+        $os = strtolower(trim((string) ($input['os'] ?? '')));
+        if ($os === '' || $os === 'all' || ! preg_match('/\A[a-z0-9][a-z0-9._-]{0,63}\z/', $os)) {
+            throw new InvalidArgumentException('Select a valid LibreNMS device OS or OS family.');
+        }
+
+        $mode = strtolower(trim((string) ($input['mode'] ?? 'librenms')));
+        if (! in_array($mode, ['librenms', 'custom'], true)) {
+            $mode = 'librenms';
+        }
+
+        $username = '';
+        if ($mode === 'custom') {
+            $username = trim((string) ($input['username'] ?? ''));
+            if ($username === '' || strlen($username) > 128 || preg_match('/[\x00-\x1f\x7f]/', $username)) {
+                throw new InvalidArgumentException('Enter a valid SSH username (1–128 characters).');
+            }
+        }
+
+        return [
+            'os' => $os,
+            'mode' => $mode,
+            'username' => $username,
+        ];
+    }
+
+    /**
+     * Resolve the default SSH username for a specific device.
+     * Priority: exact OS rule -> OS family rule -> WEBSSH_DEVICE_MAP username -> user default -> LibreNMS username.
+     *
+     * @param list<array{os:string,mode:string,username:string}> $osRules
+     * @param array{default_username:string,font_size:int,theme:string,copy_on_select:bool} $settings
+     */
+    public static function resolveUsernameForDevice(
+        array $osRules,
+        array $settings,
+        ?string $deviceOs,
+        string $librenmsUser,
+        ?string $deviceMapUser = null,
+    ): string {
+        $os = strtolower(trim((string) $deviceOs));
+
+        if ($os !== '') {
+            // 1. Exact LibreNMS OS match.
+            foreach ($osRules as $rule) {
+                if (($rule['os'] ?? '') === $os) {
+                    return ($rule['mode'] ?? 'librenms') === 'librenms'
+                        ? $librenmsUser
+                        : (string) ($rule['username'] ?? $librenmsUser);
+                }
+            }
+            // 2. OS family match.
+            foreach ($osRules as $rule) {
+                if (self::osMatchesFamily((string) ($rule['os'] ?? ''), $os)) {
+                    return ($rule['mode'] ?? 'librenms') === 'librenms'
+                        ? $librenmsUser
+                        : (string) ($rule['username'] ?? $librenmsUser);
+                }
+            }
+        }
+
+        // 3. Admin per-device override in WEBSSH_DEVICE_MAP ('@librenms' forces LibreNMS username).
+        if ($deviceMapUser !== null && trim($deviceMapUser) !== '') {
+            $u = trim($deviceMapUser);
+
+            return $u === '@librenms' ? $librenmsUser : $u;
+        }
+
+        // 4. User's global default SSH username, or fallback to LibreNMS username.
+        $prefUser = trim((string) ($settings['default_username'] ?? ''));
+
+        return $prefUser !== '' ? $prefUser : $librenmsUser;
     }
 
     /**
@@ -261,6 +347,73 @@ final class UserPreferences
             return false;
         }
         UserPref::setPref($user, self::SNIPPETS_KEY, $filtered);
+
+        return true;
+    }
+
+    /** @return list<array{os:string,mode:string,username:string}> */
+    public function getOsUsernames(?User $user): array
+    {
+        if ($user === null || ! class_exists(UserPref::class)) {
+            return [];
+        }
+        $stored = UserPref::getPref($user, self::OS_USERNAMES_KEY);
+        if (! is_array($stored)) {
+            return [];
+        }
+        $out = [];
+        $seen = [];
+        foreach ($stored as $item) {
+            if (! is_array($item)) {
+                continue;
+            }
+            try {
+                $rule = self::validateOsUsernameRule($item);
+                if (! isset($seen[$rule['os']])) {
+                    $seen[$rule['os']] = true;
+                    $out[] = $rule;
+                }
+            } catch (InvalidArgumentException) {
+                continue;
+            }
+        }
+
+        return array_slice($out, 0, self::MAX_OS_USERNAMES);
+    }
+
+    /** @return array{os:string,mode:string,username:string} */
+    public function upsertOsUsername(User $user, array $input): array
+    {
+        $rule = self::validateOsUsernameRule($input);
+        $existing = $this->getOsUsernames($user);
+        $updated = false;
+        foreach ($existing as $idx => $item) {
+            if ($item['os'] === $rule['os']) {
+                $existing[$idx] = $rule;
+                $updated = true;
+                break;
+            }
+        }
+        if (! $updated) {
+            if (count($existing) >= self::MAX_OS_USERNAMES) {
+                throw new InvalidArgumentException('Maximum of '.self::MAX_OS_USERNAMES.' OS username rules reached.');
+            }
+            $existing[] = $rule;
+        }
+        UserPref::setPref($user, self::OS_USERNAMES_KEY, $existing);
+
+        return $rule;
+    }
+
+    public function deleteOsUsername(User $user, string $os): bool
+    {
+        $target = strtolower(trim($os));
+        $existing = $this->getOsUsernames($user);
+        $filtered = array_values(array_filter($existing, static fn (array $r): bool => $r['os'] !== $target));
+        if (count($filtered) === count($existing)) {
+            return false;
+        }
+        UserPref::setPref($user, self::OS_USERNAMES_KEY, $filtered);
 
         return true;
     }

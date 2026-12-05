@@ -8,6 +8,8 @@
     $customSnippets = $data['customSnippets'] ?? [];
     $allUserSnippets = $data['allUserSnippets'] ?? [];
     $userSettings = $data['userSettings'] ?? \LibreNMS\Plugins\WebSsh\Services\UserPreferences::defaults();
+    $osUsernames = $data['osUsernames'] ?? [];
+    $librenmsUser = (string) ($data['librenmsUser'] ?? '');
     $themes = $data['themes'] ?? \LibreNMS\Plugins\WebSsh\Services\UserPreferences::THEMES;
     $osGroups = $data['osGroups'] ?? \LibreNMS\Plugins\WebSsh\Services\UserPreferences::OS_GROUPS;
     $registeredOses = $data['registeredOses'] ?? [];
@@ -389,6 +391,71 @@
                     </div>
 
                     <div class="wssh-settings-card">
+                        <h4>SSH username by device OS</h4>
+                        <p class="text-muted" style="font-size:12px;margin-bottom:10px">Override your default SSH username per LibreNMS OS (for example: use your LibreNMS / RADIUS username <code>{{ $librenmsUser !== '' ? $librenmsUser : 'your-user' }}</code> on switches and a custom username like <code>root</code> on Linux servers).</p>
+                        <form id="wssh-osuser-form" class="form-inline" style="display:flex;flex-wrap:wrap;gap:8px 10px;align-items:flex-end;margin-bottom:12px">
+                            <div class="form-group">
+                                <label for="wssh-ou-os" style="display:block;font-size:11px">Device OS</label>
+                                <select id="wssh-ou-os" class="form-control input-sm">
+                                    @if(count($registeredOses) > 0)
+                                        <optgroup label="Registered LibreNMS device OSes">
+                                            @foreach($registeredOses as $osSlug => $osLabel)
+                                                <option value="{{ $osSlug }}" @selected($deviceOs !== '' && $deviceOs === $osSlug)>{{ $osLabel }}</option>
+                                            @endforeach
+                                        </optgroup>
+                                    @endif
+                                    <optgroup label="OS families (all variants)">
+                                        @foreach($osGroups as $osKey => $osLabel)
+                                            @if($osKey !== 'all')
+                                                <option value="{{ $osKey }}">{{ $osLabel }}</option>
+                                            @endif
+                                        @endforeach
+                                    </optgroup>
+                                </select>
+                            </div>
+                            <div class="form-group">
+                                <label for="wssh-ou-mode" style="display:block;font-size:11px">SSH username</label>
+                                <select id="wssh-ou-mode" class="form-control input-sm">
+                                    <option value="librenms" selected>Use my LibreNMS username ({{ $librenmsUser !== '' ? $librenmsUser : 'current user' }})</option>
+                                    <option value="custom">Custom username…</option>
+                                </select>
+                            </div>
+                            <div class="form-group" data-wssh-ou-custom-wrap hidden>
+                                <label for="wssh-ou-user" style="display:block;font-size:11px">Custom username</label>
+                                <input id="wssh-ou-user" type="text" class="form-control input-sm" maxlength="128" placeholder="e.g. admin or root" style="width:165px">
+                            </div>
+                            <button type="submit" class="btn btn-primary btn-sm"><i class="fa fa-plus"></i> Save rule</button>
+                            <span id="wssh-ou-msg" style="font-size:12px"></span>
+                        </form>
+                        <div class="table-responsive">
+                            <table class="wssh-table" id="wssh-osuser-table">
+                                <thead>
+                                    <tr><th>Device OS</th><th>SSH username</th><th class="text-right">Action</th></tr>
+                                </thead>
+                                <tbody>
+                                    @forelse($osUsernames as $rule)
+                                        <tr data-osuser-row="{{ $rule['os'] }}">
+                                            <td>{{ $osLabels[$rule['os']] ?? $rule['os'] }}</td>
+                                            <td>
+                                                @if($rule['mode'] === 'librenms')
+                                                    <span class="label label-info">LibreNMS user</span> <code>{{ $librenmsUser }}</code>
+                                                @else
+                                                    <code>{{ $rule['username'] }}</code>
+                                                @endif
+                                            </td>
+                                            <td class="text-right">
+                                                <button type="button" class="btn btn-danger btn-xs" data-wssh-del-osuser="{{ $rule['os'] }}">Delete</button>
+                                            </td>
+                                        </tr>
+                                    @empty
+                                        <tr data-osuser-empty><td colspan="3" class="text-muted">No per-OS username rules saved yet.</td></tr>
+                                    @endforelse
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <div class="wssh-settings-card">
                         <h4>My custom quick commands</h4>
                         <p class="text-muted" style="font-size:12px;margin-bottom:10px">Personal commands appear at the top of the <strong>Quick commands…</strong> dropdown for matching device OS types.</p>
                         <form id="wssh-snippet-form" class="form-inline" style="display:flex;flex-wrap:wrap;gap:8px 10px;align-items:flex-end;margin-bottom:12px">
@@ -564,6 +631,9 @@
     const deleteKeyBaseUrl = @json(url('/plugin/webssh/keys'));
     const storeJumpUrl = @json(route('webssh.jumps.store'));
     const deleteJumpBaseUrl = @json(url('/plugin/webssh/jumps'));
+    const storeOsUserUrl = @json(route('webssh.os_usernames.store'));
+    const deleteOsUserBaseUrl = @json(url('/plugin/webssh/os-usernames'));
+    const librenmsUser = @json($librenmsUser);
     const deviceName = @json((string) $device->hostname);
     const deviceId = @json((int) $device->device_id);
     const deviceOs = @json($deviceOs);
@@ -760,6 +830,79 @@
         } catch (err) {
             msgEl.textContent = 'Error: ' + (err.message || 'unable to save');
         }
+    });
+
+    // Per-OS SSH username rules add/update/delete.
+    const ouModeSelect = document.getElementById('wssh-ou-mode');
+    const ouCustomWrap = root.querySelector('[data-wssh-ou-custom-wrap]');
+    ouModeSelect?.addEventListener('change', () => {
+        if (ouCustomWrap) ouCustomWrap.hidden = ouModeSelect.value !== 'custom';
+    });
+
+    function ruleMatchesCurrentOs(osSlug) {
+        return (deviceOs !== '' && osSlug === deviceOs)
+            || (osSlug === 'routeros' && (deviceOs.includes('routeros') || deviceOs.includes('mikrotik')))
+            || (osSlug === 'aos' && (deviceOs.startsWith('aos') || deviceOs.includes('alcatel') || deviceOs.includes('omniswitch')))
+            || (osSlug === 'ios' && (['ios', 'iosxe', 'iosxr', 'nxos', 'cisco'].includes(deviceOs) || deviceOs.startsWith('ios')))
+            || (osSlug === 'junos' && deviceOs.includes('junos'))
+            || (osSlug === 'linux' && ['linux', 'ubuntu', 'debian', 'centos', 'rhel', 'proxmox', 'freebsd'].includes(deviceOs));
+    }
+
+    document.getElementById('wssh-osuser-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const msgEl = document.getElementById('wssh-ou-msg');
+        msgEl.className = 'text-muted';
+        msgEl.textContent = 'Saving…';
+        const os = document.getElementById('wssh-ou-os').value;
+        const mode = ouModeSelect ? ouModeSelect.value : 'librenms';
+        const username = mode === 'custom' ? (document.getElementById('wssh-ou-user')?.value || '').trim() : '';
+        try {
+            const resp = await fetch(storeOsUserUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                body: JSON.stringify({ os, mode, username }),
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.rule) throw new Error(data.error || 'Could not save rule');
+            const rule = data.rule;
+            if (document.getElementById('wssh-ou-user')) document.getElementById('wssh-ou-user').value = '';
+
+            const tbody = document.querySelector('#wssh-osuser-table tbody');
+            tbody?.querySelector('[data-osuser-empty]')?.remove();
+            tbody?.querySelector('[data-osuser-row="' + rule.os + '"]')?.remove();
+            if (tbody) {
+                const tr = document.createElement('tr');
+                tr.dataset.osuserRow = rule.os;
+                const userHtml = rule.mode === 'librenms'
+                    ? `<span class="label label-info">LibreNMS user</span> <code>${escHtml(librenmsUser)}</code>`
+                    : `<code>${escHtml(rule.username)}</code>`;
+                tr.innerHTML = `<td>${escHtml(osGroupLabels[rule.os] || rule.os)}</td><td>${userHtml}</td><td class="text-right"><button type="button" class="btn btn-danger btn-xs" data-wssh-del-osuser="${escHtml(rule.os)}">Delete</button></td>`;
+                tbody.appendChild(tr);
+            }
+            if (userInput && ruleMatchesCurrentOs(rule.os)) {
+                userInput.value = rule.mode === 'librenms' ? librenmsUser : rule.username;
+            }
+            msgEl.className = 'text-success';
+            msgEl.textContent = 'Saved!';
+            setTimeout(() => { msgEl.textContent = ''; }, 2500);
+        } catch (err) {
+            msgEl.className = 'text-danger';
+            msgEl.textContent = err.message || 'Failed to save rule';
+        }
+    });
+
+    document.getElementById('wssh-osuser-table')?.addEventListener('click', async (e) => {
+        const btn = e.target.closest ? e.target.closest('[data-wssh-del-osuser]') : null;
+        if (!btn) return;
+        const os = btn.dataset.wsshDelOsuser;
+        try {
+            const resp = await fetch(deleteOsUserBaseUrl + '/' + encodeURIComponent(os), {
+                method: 'DELETE',
+                headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+            });
+            if (!resp.ok) return;
+            document.querySelector('[data-osuser-row="' + os + '"]')?.remove();
+        } catch (err) {}
     });
 
     // Custom quick commands add/delete.

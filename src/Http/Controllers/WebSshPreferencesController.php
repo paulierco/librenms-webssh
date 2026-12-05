@@ -123,4 +123,32 @@ final class WebSshPreferencesController
 
         return response()->json(['ok' => $deleted], $deleted ? 200 : 404);
     }
+
+    public function storeOsUsername(Request $request, UserPreferences $prefs): JsonResponse
+    {
+        abort_unless(
+            WebSshServiceProvider::isEnabled() && AccessGuard::canUse($request->user()),
+            403
+        );
+
+        try {
+            $rule = $prefs->upsertOsUsername($request->user(), $request->only(['os', 'mode', 'username']));
+        } catch (InvalidArgumentException $e) {
+            return response()->json(['error' => $e->getMessage()], 422);
+        }
+
+        return response()->json(['ok' => true, 'rule' => $rule]);
+    }
+
+    public function destroyOsUsername(string $os, Request $request, UserPreferences $prefs): JsonResponse
+    {
+        abort_unless(
+            WebSshServiceProvider::isEnabled() && AccessGuard::canUse($request->user()),
+            403
+        );
+
+        $deleted = $prefs->deleteOsUsername($request->user(), $os);
+
+        return response()->json(['ok' => $deleted], $deleted ? 200 : 404);
+    }
 }

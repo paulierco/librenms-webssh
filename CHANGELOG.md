@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.5.2
+
+- Add **SSH username by device OS** rules under **My settings** (`UserPreferences::resolveUsernameForDevice()`): choose either **Use my LibreNMS username** (ideal for RADIUS/LDAP-authenticated switches) or a **Custom username** (e.g., `root` for Linux) per registered LibreNMS device OS or OS family.
+- Support optional per-device `"username"` override in `WEBSSH_DEVICE_MAP` (including `"@librenms"` to force the logged-in LibreNMS username).
+
 ## v0.5.1
 
 - Populate the **My custom quick commands → Applies to OS** dropdown dynamically with every distinct device OS registered in your LibreNMS instance (using LibreNMS OS display names, pre-selecting the current device's OS), alongside the **All devices** and **OS families** options.

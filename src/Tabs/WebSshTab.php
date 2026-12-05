@@ -41,15 +41,21 @@ final class WebSshTab implements DeviceTab
         $user = $request->user();
         $prefs = app(UserPreferences::class);
         $userSettings = $prefs->getSettings($user);
+        $osUsernames = $prefs->getOsUsernames($user);
         $allUserSnippets = $prefs->getSnippets($user);
         $customSnippets = UserPreferences::snippetsForOs($allUserSnippets, $device->os ?? null);
         $history = config('webssh.audit_enabled', true)
             ? app(AuditLogReader::class)->recent((int) $device->device_id, 30, $user)
             : [];
 
-        $defaultUser = $userSettings['default_username'] !== ''
-            ? $userSettings['default_username']
-            : (string) ($user?->username ?? '');
+        $librenmsUser = (string) ($user?->username ?? '');
+        $defaultUser = UserPreferences::resolveUsernameForDevice(
+            $osUsernames,
+            $userSettings,
+            $device->os ?? null,
+            $librenmsUser,
+            is_array($target) ? ($target['username'] ?? null) : null
+        );
 
         $allowSavedKeys = (bool) config('webssh.allow_saved_keys', true);
         $savedKeys = $allowSavedKeys ? app(KeyVault::class)->listForUser($user) : [];
@@ -69,6 +75,8 @@ final class WebSshTab implements DeviceTab
             'userJumpHosts' => $userJumpHosts,
             'allowUserJumps' => $allowUserJumps,
             'userSettings' => $userSettings,
+            'osUsernames' => $osUsernames,
+            'librenmsUser' => $librenmsUser,
             'themes' => UserPreferences::THEMES,
             'osGroups' => UserPreferences::OS_GROUPS,
             'registeredOses' => $prefs->registeredOsList($device->os ?? null),
