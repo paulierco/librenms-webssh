@@ -44,7 +44,8 @@ export class AuditLogger {
     let stream;
     try {
       stream = fs.createWriteStream(filePath, { flags: 'a', mode: 0o640 });
-      const header = `# LibreNMS WebSSH Session ${safeId}\n# User: ${meta.user} | Device: ${meta.hostname} (${meta.host}:${meta.port}) | Started: ${meta.started_at}\n\n`;
+      const jumpNote = meta.jump_host ? ` | Jump: ${meta.jump_host}` : '';
+      const header = `# LibreNMS WebSSH Session ${safeId}\n# User: ${meta.user} | Device: ${meta.hostname} (${meta.host}:${meta.port})${jumpNote} | Started: ${meta.started_at}\n\n`;
       stream.write(header);
       written += Buffer.byteLength(header);
     } catch {

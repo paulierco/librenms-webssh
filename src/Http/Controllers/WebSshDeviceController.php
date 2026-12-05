@@ -10,6 +10,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\AuditLogReader;
+use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
 use LibreNMS\Plugins\WebSsh\Services\KeyVault;
 use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
 use LibreNMS\Plugins\WebSsh\Services\TicketSigner;
@@ -62,6 +63,16 @@ final class WebSshDeviceController
 
         $user = $request->user();
         $secret = (string) config('webssh.secret', '');
+        $jumpClaim = null;
+        $jumpId = trim((string) $request->input('jump_id', ''));
+        if ($jumpId !== '') {
+            $resolvedJump = app(JumpHostStore::class)->findForUser($user, $jumpId);
+            if ($resolvedJump === null) {
+                return response()->json(['error' => 'Selected jump host not found.'], 404);
+            }
+            $jumpClaim = ['host' => $resolvedJump['host'], 'port' => $resolvedJump['port']];
+        }
+
         $issued = TicketSigner::issue(
             [
                 'uid' => (int) ($user->user_id ?? $user->id ?? 0),
@@ -71,6 +82,7 @@ final class WebSshDeviceController
                 'host' => $target['host'],
                 'port' => $port,
                 'legacy' => $legacy,
+                'jump' => $jumpClaim,
             ],
             $secret,
             (int) config('webssh.ticket_ttl_seconds', 30)
@@ -89,13 +101,28 @@ final class WebSshDeviceController
             $sealedKey = KeyVault::sealForProxy($plainKey, $secret, $issued['jti']);
         }
 
+        $sealedJumpKey = null;
+        $savedJumpKeyId = trim((string) $request->input('saved_jump_key_id', ''));
+        if ($jumpClaim !== null && $savedJumpKeyId !== '') {
+            if (! config('webssh.allow_saved_keys', true)) {
+                return response()->json(['error' => 'Saved SSH keys are disabled.'], 403);
+            }
+            $plainJumpKey = app(KeyVault::class)->retrievePlaintext($user, $savedJumpKeyId);
+            if ($plainJumpKey === null) {
+                return response()->json(['error' => 'Saved jump host SSH key not found.'], 404);
+            }
+            $sealedJumpKey = KeyVault::sealForProxy($plainJumpKey, $secret, $issued['jti']);
+        }
+
         return response()->json([
             'ticket' => $issued['ticket'],
             'expires_at' => $issued['expires_at'],
             'ws_path' => (string) config('webssh.ws_path', '/plugin/webssh/ws'),
             'host' => $target['host'],
             'port' => $port,
+            'jump' => $jumpClaim,
             'sealed_key' => $sealedKey,
+            'sealed_jump_key' => $sealedJumpKey,
         ]);
     }
 

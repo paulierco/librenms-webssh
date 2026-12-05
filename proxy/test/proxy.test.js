@@ -189,3 +189,112 @@ test('unsealKey decrypts AES-256-GCM sealed key bound to jti and rejects wrong j
   assert.equal(unsealKey(blob, SECRET, jti), sampleKey);
   assert.throws(() => unsealKey(blob, SECRET, 'wrong-jti'));
 });
+
+test('2-hop ProxyJump SSH tunnel forwards through jump server to target switch', async (t) => {
+  const net = await import('node:net');
+  const { privateKey: hostKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+    publicKeyEncoding: { type: 'pkcs1', format: 'pem' },
+  });
+
+  // Target switch SSH server.
+  const targetSsh = new SshServer({ hostKeys: [hostKey] }, (client) => {
+    client.on('authentication', (ctx) => {
+      if (ctx.method === 'password' && ctx.username === 'swadmin' && ctx.password === 'swpass') return ctx.accept();
+      ctx.reject(['password']);
+    });
+    client.on('ready', () => {
+      client.on('session', (accept) => {
+        const s = accept();
+        s.on('pty', (ok) => ok());
+        s.on('shell', (acceptShell) => {
+          const sh = acceptShell();
+          sh.write('switch-behind-jump> ');
+          sh.on('data', (d) => {
+            if (d.toString('utf8').includes('exit')) { sh.exit(0); sh.end(); }
+          });
+        });
+      });
+    });
+  });
+  await new Promise((r) => targetSsh.listen(0, '127.0.0.1', r));
+  const targetPort = targetSsh.address().port;
+
+  // Jump / bastion SSH server supporting tcpip (direct-tcpip / forwardOut).
+  const jumpSsh = new SshServer({ hostKeys: [hostKey] }, (client) => {
+    client.on('authentication', (ctx) => {
+      if (ctx.method === 'password' && ctx.username === 'bastion' && ctx.password === 'bpass') return ctx.accept();
+      ctx.reject(['password']);
+    });
+    client.on('ready', () => {
+      client.on('tcpip', (accept, _reject, info) => {
+        const upstream = net.connect(info.destPort, info.destIP, () => {
+          const ch = accept();
+          ch.pipe(upstream).pipe(ch);
+        });
+      });
+    });
+  });
+  await new Promise((r) => jumpSsh.listen(0, '127.0.0.1', r));
+  const jumpPort = jumpSsh.address().port;
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-jump-'));
+  const audit = new AuditLogger({ auditDir: tmpDir, recordTranscripts: false });
+  const { httpServer } = createProxyServer({ secret: SECRET, audit });
+  await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
+  const proxyPort = httpServer.address().port;
+
+  t.after(() => {
+    httpServer.close();
+    jumpSsh.close();
+    targetSsh.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const token = signTicket({
+    jti: 'jti-jump-test-01',
+    uid: 1,
+    user: 'paul',
+    device_id: 77,
+    hostname: 'switch-behind-jump',
+    host: '127.0.0.1',
+    port: targetPort,
+    legacy: false,
+    jump: { host: '127.0.0.1', port: jumpPort },
+    iat: Math.floor(Date.now() / 1000),
+    exp: Math.floor(Date.now() / 1000) + 30,
+  }, SECRET);
+
+  const ws = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(token)}`);
+  const out = [];
+  await new Promise((resolve, reject) => {
+    ws.on('error', reject);
+    ws.on('message', (raw) => {
+      const m = JSON.parse(raw.toString('utf8'));
+      if (m.type === 'ready') {
+        ws.send(JSON.stringify({
+          type: 'auth',
+          username: 'swadmin',
+          password: 'swpass',
+          jumpAuth: { sameAsTarget: false, username: 'bastion', password: 'bpass' },
+          cols: 80,
+          rows: 24,
+        }));
+      } else if (m.type === 'output') {
+        out.push(m.data);
+        if (out.join('').includes('switch-behind-jump>')) {
+          ws.send(JSON.stringify({ type: 'input', data: 'exit\n' }));
+        }
+      } else if (m.type === 'closed') {
+        resolve();
+      }
+    });
+    ws.on('close', resolve);
+  });
+
+  assert.match(out.join(''), /switch-behind-jump>/);
+  await new Promise((r) => setTimeout(r, 60));
+  const rows = fs.readFileSync(path.join(tmpDir, 'audit.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(rows[0].jump_host, `127.0.0.1:${jumpPort}`);
+});

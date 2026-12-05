@@ -38,6 +38,12 @@ return [
     // Keys are never returned to the browser in plaintext; passphrases are never stored.
     'allow_saved_keys' => (bool) env('WEBSSH_ALLOW_SAVED_KEYS', true),
 
+    // Admin-defined jump servers (ProxyJump / bastion hosts) JSON map:
+    // '{"dc1":{"name":"DC1 Bastion","host":"10.10.0.5","port":22}}'
+    'jump_hosts' => (string) env('WEBSSH_JUMP_HOSTS', '{}'),
+    // Allow users to save their own jump hosts in LibreNMS users_prefs.
+    'allow_user_jump_hosts' => (bool) env('WEBSSH_ALLOW_USER_JUMP_HOSTS', true),
+
     // Default idle disconnect timeout shown in the UI (enforced by proxy).
     'idle_timeout_seconds' => (int) env('WEBSSH_IDLE_TIMEOUT', 900),
 ];

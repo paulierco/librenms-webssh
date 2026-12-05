@@ -65,6 +65,7 @@ export function attachSshBridge(ws, ticket, options) {
   const connectTimeoutMs = Math.max(3, Number(options.connectTimeoutSeconds || 15)) * 1000;
 
   let ssh = null;
+  let jumpSsh = null;
   let stream = null;
   let authenticated = false;
   let closed = false;
@@ -75,6 +76,7 @@ export function attachSshBridge(ws, ticket, options) {
   let bytesOut = 0;
   let idleTimer = null;
   let transcript = { write() {}, close() {}, recorded: false };
+  const jumpHostLabel = ticket.jump ? `${ticket.jump.host}:${ticket.jump.port}` : null;
 
   const resetIdle = () => {
     if (idleTimer) clearTimeout(idleTimer);
@@ -100,6 +102,7 @@ export function attachSshBridge(ws, ticket, options) {
     if (idleTimer) clearTimeout(idleTimer);
     try { stream?.end(); } catch {}
     try { ssh?.end(); } catch {}
+    try { jumpSsh?.end(); } catch {}
     try { transcript.close(); } catch {}
     try {
       if (ws.readyState === 0 || ws.readyState === 1) {
@@ -116,6 +119,7 @@ export function attachSshBridge(ws, ticket, options) {
       hostname: ticket.hostname,
       host: ticket.host,
       port: ticket.port,
+      jump_host: jumpHostLabel,
       auth_method: authMethod,
       status,
       started_at: startedAt,
@@ -201,6 +205,7 @@ export function attachSshBridge(ws, ticket, options) {
           hostname: ticket.hostname,
           host: ticket.host,
           port: ticket.port,
+          jump_host: jumpHostLabel,
           started_at: startedAt,
         }) || transcript;
 
@@ -247,12 +252,95 @@ export function attachSshBridge(ws, ticket, options) {
         cleanup();
       });
 
-      try {
-        ssh.connect(connectCfg);
-      } catch (err) {
-        status = 'ssh_error';
-        sendJson(ws, { type: 'error', message: `Connection error: ${err.message}` });
-        cleanup();
+      if (ticket.jump) {
+        const jAuth = (msg.jumpAuth && typeof msg.jumpAuth === 'object') ? msg.jumpAuth : {};
+        const reuse = jAuth.sameAsTarget !== false;
+        const jUser = reuse ? username : (typeof jAuth.username === 'string' ? jAuth.username.trim() : '');
+        const jPass = reuse ? password : (typeof jAuth.password === 'string' ? jAuth.password : '');
+        let jKey = reuse ? privateKey : (typeof jAuth.privateKey === 'string' ? jAuth.privateKey.trim() : '');
+        const jSealed = reuse ? '' : (typeof jAuth.sealedKey === 'string' ? jAuth.sealedKey.trim() : '');
+        const jPassphrase = reuse ? passphrase : (typeof jAuth.passphrase === 'string' ? jAuth.passphrase : undefined);
+
+        if (!jKey && jSealed) {
+          try {
+            jKey = unsealKey(jSealed, options.secret, ticket.jti);
+          } catch {
+            status = 'jump_error';
+            sendJson(ws, { type: 'error', message: 'Saved jump host SSH key could not be decrypted.' });
+            cleanup();
+            return;
+          }
+        }
+        if (!jUser || (!jPass && !jKey)) {
+          status = 'jump_error';
+          sendJson(ws, { type: 'error', message: 'Jump host credentials are required.' });
+          cleanup();
+          return;
+        }
+
+        jumpSsh = new SshClient();
+        const jumpCfg = {
+          host: ticket.jump.host,
+          port: ticket.jump.port,
+          username: jUser,
+          readyTimeout: connectTimeoutMs,
+          keepaliveInterval: 15000,
+          keepaliveCountMax: 3,
+          tryKeyboard: !jKey,
+        };
+        if (jKey) {
+          jumpCfg.privateKey = jKey;
+          if (jPassphrase) jumpCfg.passphrase = jPassphrase;
+        } else {
+          jumpCfg.password = jPass;
+        }
+        if (ticket.legacy && options.allowLegacyCrypto !== false) {
+          jumpCfg.algorithms = MODERN_AND_LEGACY_ALGORITHMS;
+        }
+
+        jumpSsh.on('keyboard-interactive', (_n, _i, _l, prompts, finish) => {
+          finish(prompts.map(() => jPass));
+        });
+        jumpSsh.on('ready', () => {
+          jumpSsh.forwardOut('127.0.0.1', 0, ticket.host, ticket.port, (err, channel) => {
+            if (err) {
+              status = 'jump_error';
+              sendJson(ws, { type: 'error', message: `Jump host tunnel failed: ${err.message}` });
+              cleanup();
+              return;
+            }
+            const tunneledCfg = { ...connectCfg, sock: channel };
+            delete tunneledCfg.host;
+            delete tunneledCfg.port;
+            try {
+              ssh.connect(tunneledCfg);
+            } catch (e) {
+              status = 'ssh_error';
+              sendJson(ws, { type: 'error', message: `Target connection error: ${e.message}` });
+              cleanup();
+            }
+          });
+        });
+        jumpSsh.on('error', (err) => {
+          status = 'jump_error';
+          sendJson(ws, { type: 'error', message: `Jump host error: ${err.message}` });
+          cleanup();
+        });
+        try {
+          jumpSsh.connect(jumpCfg);
+        } catch (err) {
+          status = 'jump_error';
+          sendJson(ws, { type: 'error', message: `Jump host error: ${err.message}` });
+          cleanup();
+        }
+      } else {
+        try {
+          ssh.connect(connectCfg);
+        } catch (err) {
+          status = 'ssh_error';
+          sendJson(ws, { type: 'error', message: `Connection error: ${err.message}` });
+          cleanup();
+        }
       }
       return;
     }

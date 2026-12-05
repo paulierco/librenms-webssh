@@ -11,6 +11,7 @@ use LibreNMS\Interfaces\UI\DeviceTab;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\AuditLogReader;
 use LibreNMS\Plugins\WebSsh\Services\CommandSnippets;
+use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
 use LibreNMS\Plugins\WebSsh\Services\KeyVault;
 use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
 use LibreNMS\Plugins\WebSsh\Services\UserPreferences;
@@ -52,6 +53,10 @@ final class WebSshTab implements DeviceTab
 
         $allowSavedKeys = (bool) config('webssh.allow_saved_keys', true);
         $savedKeys = $allowSavedKeys ? app(KeyVault::class)->listForUser($user) : [];
+        $allowUserJumps = (bool) config('webssh.allow_user_jump_hosts', true);
+        $jumpStore = app(JumpHostStore::class);
+        $jumpHosts = $jumpStore->allForUser($user);
+        $userJumpHosts = $jumpStore->userHosts($user);
 
         return [
             'target' => $target,
@@ -60,6 +65,9 @@ final class WebSshTab implements DeviceTab
             'allUserSnippets' => $allUserSnippets,
             'savedKeys' => $savedKeys,
             'allowSavedKeys' => $allowSavedKeys,
+            'jumpHosts' => $jumpHosts,
+            'userJumpHosts' => $userJumpHosts,
+            'allowUserJumps' => $allowUserJumps,
             'userSettings' => $userSettings,
             'themes' => UserPreferences::THEMES,
             'osGroups' => UserPreferences::OS_GROUPS,

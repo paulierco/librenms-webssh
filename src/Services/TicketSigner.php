@@ -44,6 +44,14 @@ final class TicketSigner
             'iat' => $now,
             'exp' => $exp,
         ];
+        if (! empty($claims['jump']) && is_array($claims['jump'])) {
+            $jHost = trim((string) ($claims['jump']['host'] ?? ''));
+            $jPort = (int) ($claims['jump']['port'] ?? 22);
+            if (! TargetResolver::validHost($jHost) || $jPort < 1 || $jPort > 65535) {
+                throw new InvalidArgumentException('Invalid jump host');
+            }
+            $payload['jump'] = ['host' => $jHost, 'port' => $jPort];
+        }
 
         $encoded = self::base64UrlEncode((string) json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
         $sig = self::base64UrlEncode(hash_hmac('sha256', $encoded, $secret, true));

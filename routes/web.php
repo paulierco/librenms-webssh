@@ -39,6 +39,13 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->where('id', '[a-f0-9]{12,24}')
         ->name('webssh.keys.destroy');
 
+    Route::post('/plugin/webssh/jumps', [WebSshPreferencesController::class, 'storeJump'])
+        ->name('webssh.jumps.store');
+
+    Route::delete('/plugin/webssh/jumps/{id}', [WebSshPreferencesController::class, 'destroyJump'])
+        ->where('id', 'user:[a-f0-9]{12,24}')
+        ->name('webssh.jumps.destroy');
+
     Route::get('/plugin/webssh/history', [WebSshAuditController::class, 'index'])
         ->name('webssh.history');
 

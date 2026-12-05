@@ -9,10 +9,12 @@ require_once __DIR__.'/../src/Services/CommandSnippets.php';
 require_once __DIR__.'/../src/Services/AuditLogReader.php';
 require_once __DIR__.'/../src/Services/UserPreferences.php';
 require_once __DIR__.'/../src/Services/KeyVault.php';
+require_once __DIR__.'/../src/Services/JumpHostStore.php';
 
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\AuditLogReader;
 use LibreNMS\Plugins\WebSsh\Services\CommandSnippets;
+use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
 use LibreNMS\Plugins\WebSsh\Services\KeyVault;
 use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
 use LibreNMS\Plugins\WebSsh\Services\TicketSigner;
@@ -24,7 +26,8 @@ $GLOBALS['wssh_cfg'] = [
     'webssh.allowed_users' => 'netops',
     'webssh.default_port' => 22,
     'webssh.allow_legacy_crypto' => true,
-    'webssh.device_map' => '{"12":{"host":"198.51.100.12","port":2222,"legacy":false}}',
+    'webssh.device_map' => '{"12":{"host":"198.51.100.12","port":2222,"legacy":false,"jump":"dc1"}}',
+    'webssh.jump_hosts' => '{"dc1":{"name":"DC1 Bastion","host":"10.0.0.1","port":2222,"username":"bastion"}}',
 ];
 
 function config(string $key, mixed $default = null): mixed
@@ -202,5 +205,35 @@ try {
 }
 ok(str_contains($blade, 'wssh-vault-form') && str_contains($blade, 'wssh-saved-key') && str_contains($blade, 'wssh-save-key-check'),
     'v0.4.0 Saved SSH Key UI and encrypted key manager present');
+
+// 10. v0.5.0: JumpHostStore validation, global jump hosts, ticket jump claim, and TargetResolver default jump.
+$vJump = JumpHostStore::validate(['name' => 'Core Bastion', 'host' => '10.10.0.1', 'port' => 2222, 'username' => 'netops']);
+ok($vJump['name'] === 'Core Bastion' && $vJump['host'] === '10.10.0.1' && $vJump['port'] === 2222 && $vJump['username'] === 'netops',
+    'JumpHostStore::validate normalizes valid jump host');
+try {
+    JumpHostStore::validate(['name' => 'Bad', 'host' => 'bad host!!', 'port' => 22]);
+    ok(false, 'JumpHostStore rejects invalid hostname');
+} catch (InvalidArgumentException) {
+    ok(true, 'JumpHostStore rejects invalid hostname');
+}
+$gJumps = (new JumpHostStore())->globalHosts();
+ok(count($gJumps) === 1 && $gJumps[0]['id'] === 'global:dc1' && $gJumps[0]['port'] === 2222,
+    'JumpHostStore::globalHosts parses WEBSSH_JUMP_HOSTS');
+$jumpTicket = TicketSigner::issue([
+    'uid' => 1, 'user' => 'admin', 'device_id' => 12, 'hostname' => 'sw1',
+    'host' => '198.51.100.12', 'port' => 2222, 'legacy' => false,
+    'jump' => ['host' => '10.0.0.1', 'port' => 2222],
+], $GLOBALS['wssh_cfg']['webssh.secret'], 30);
+$verifiedJump = TicketSigner::verify($jumpTicket['ticket'], $GLOBALS['wssh_cfg']['webssh.secret']);
+ok(is_array($verifiedJump) && ($verifiedJump['jump']['host'] ?? '') === '10.0.0.1' && ($verifiedJump['jump']['port'] ?? 0) === 2222,
+    'TicketSigner signs and verifies optional jump host claim');
+$mappedDev = new stdClass();
+$mappedDev->device_id = 12;
+$mappedDev->hostname = 'sw12';
+$mappedDev->os = 'ios';
+$resolvedMapped = (new TargetResolver())->resolve($mappedDev);
+ok(($resolvedMapped['jump'] ?? '') === 'global:dc1', 'TargetResolver picks up default jump host from WEBSSH_DEVICE_MAP');
+ok(str_contains($blade, 'wssh-jump') && str_contains($blade, 'wssh-jump-form') && str_contains($blade, 'wssh-jump-same'),
+    'v0.5.0 Jump Host selector, credentials panel, and My jump hosts manager present');
 
 echo "All librenms-webssh PHP unit tests passed.\n";

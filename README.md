@@ -7,7 +7,7 @@ A native LibreNMS device-tab SSH terminal plugin (`xterm.js`) paired with a ligh
 - **Native LibreNMS Device Tab (`SSH`):** Sits right alongside `Overview`, `Ports`, `Akvorado`, and `Notes`—matches LibreNMS light and dark mode, with zero iframe chrome and zero external CDNs (`xterm.js` is bundled locally).
 - **Single Login (Local or LDAP/AD):** Inherits your LibreNMS authentication, restricts access to admins by default (`WEBSSH_ALLOWED_ROLES` / `WEBSSH_ALLOWED_USERS`), and prefills your LibreNMS/LDAP username.
 - **Server-Side Target Binding:** The browser never chooses the target IP. Laravel resolves the device's management IP (or `WEBSSH_DEVICE_MAP` override) and mints a 30-second, single-use HMAC-SHA256 signed ticket.
-- **Built for Network Gear:** Supports password, keyboard-interactive (RADIUS/TACACS+/PAM), and per-session SSH private keys, plus opt-in legacy SSH KEX/ciphers for older switches (MikroTik RouterOS, Alcatel-Lucent OmniSwitch, Cisco IOS/NX-OS, Junos, Linux).
+- **Built for Network Gear:** Supports password, keyboard-interactive (RADIUS/TACACS+/PAM), per-session and AES-256-GCM saved SSH private keys, **Jump Servers (`ProxyJump`)** (shared admin bastions or per-user saved jump hosts), and opt-in legacy SSH KEX/ciphers for older switches (MikroTik RouterOS, Alcatel-Lucent OmniSwitch, Cisco IOS/NX-OS, Junos, Linux).
 - **OS-Aware Quick Commands:** One-click read-only diagnostic snippets tailored to the device's LibreNMS OS.
 - **Audit Log & Sanitized Transcripts:** Records who connected, which device, duration, and optional ANSI-stripped session logs—browsable per device and from **Plugins → WebSSH — Session History**.
 
@@ -25,7 +25,7 @@ Run as the `librenms` user from `/opt/librenms` (`"no-api": true` uses plain git
 
 ```bash
 composer config --global repositories.librenms-webssh '{"type":"vcs","url":"https://github.com/paulierco/librenms-webssh.git","no-api":true}'
-./lnms plugin:add community/librenms-webssh 0.4.0
+./lnms plugin:add community/librenms-webssh 0.5.0
 ```
 
 Enable **webssh** in LibreNMS **Plugins → Plugin Admin**.
@@ -46,6 +46,9 @@ WEBSSH_ALLOWED_ROLES=admin
 # WEBSSH_ALLOWED_USERS=netops,paul
 # WEBSSH_DEFAULT_PORT=22
 # WEBSSH_ALLOW_LEGACY_CRYPTO=true
+# WEBSSH_ALLOW_SAVED_KEYS=true
+# WEBSSH_ALLOW_USER_JUMP_HOSTS=true
+# WEBSSH_JUMP_HOSTS='{"dc1":{"name":"DC1 Bastion","host":"10.0.0.1","port":22,"username":"netops"}}'
 # WEBSSH_AUDIT_DIR=/var/log/librenms-webssh
 ```
 

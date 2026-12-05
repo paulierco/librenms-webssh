@@ -8,6 +8,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use InvalidArgumentException;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
+use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
 use LibreNMS\Plugins\WebSsh\Services\KeyVault;
 use LibreNMS\Plugins\WebSsh\Services\UserPreferences;
 use LibreNMS\Plugins\WebSsh\WebSshServiceProvider;
@@ -89,6 +90,36 @@ final class WebSshPreferencesController
         );
 
         $deleted = $vault->delete($request->user(), $id);
+
+        return response()->json(['ok' => $deleted], $deleted ? 200 : 404);
+    }
+
+    public function storeJump(Request $request, JumpHostStore $jumps): JsonResponse
+    {
+        abort_unless(
+            WebSshServiceProvider::isEnabled()
+            && config('webssh.allow_user_jump_hosts', true)
+            && AccessGuard::canUse($request->user()),
+            403
+        );
+
+        try {
+            $jump = $jumps->store($request->user(), $request->only(['name', 'host', 'port', 'username']));
+        } catch (InvalidArgumentException $e) {
+            return response()->json(['error' => $e->getMessage()], 422);
+        }
+
+        return response()->json(['ok' => true, 'jump' => $jump]);
+    }
+
+    public function destroyJump(string $id, Request $request, JumpHostStore $jumps): JsonResponse
+    {
+        abort_unless(
+            WebSshServiceProvider::isEnabled() && AccessGuard::canUse($request->user()),
+            403
+        );
+
+        $deleted = $jumps->delete($request->user(), $id);
 
         return response()->json(['ok' => $deleted], $deleted ? 200 : 404);
     }

@@ -16,6 +16,10 @@
     $allowLegacy = !empty($data['allowLegacyCrypto']);
     $allowSavedKeys = !empty($data['allowSavedKeys']);
     $savedKeys = $data['savedKeys'] ?? [];
+    $jumpHosts = $data['jumpHosts'] ?? [];
+    $userJumpHosts = $data['userJumpHosts'] ?? [];
+    $allowUserJumps = !empty($data['allowUserJumps']);
+    $defaultJump = is_array($target) ? ($target['jump'] ?? '') : '';
     $auditEnabled = !empty($data['auditEnabled']);
     $isAdmin = !empty($data['isAdmin']);
 @endphp
@@ -128,6 +132,19 @@
                                     <label for="wssh-port">Port</label>
                                     <input id="wssh-port" type="number" class="form-control input-sm" min="1" max="65535" value="{{ $target['port'] }}" style="width:80px">
                                 </div>
+                                @if(count($jumpHosts) > 0 || $allowUserJumps)
+                                    <div>
+                                        <label for="wssh-jump">Jump host</label>
+                                        <select id="wssh-jump" class="form-control input-sm" style="min-width:155px">
+                                            <option value="">Direct (no jump)</option>
+                                            @foreach($jumpHosts as $jh)
+                                                <option value="{{ $jh['id'] }}" data-default-user="{{ $jh['username'] ?? '' }}" @selected($defaultJump === $jh['id'])>
+                                                    {{ $jh['name'] }} ({{ $jh['host'] }}:{{ $jh['port'] }})
+                                                </option>
+                                            @endforeach
+                                        </select>
+                                    </div>
+                                @endif
                                 @if($allowLegacy)
                                     <div class="checkbox" style="margin-bottom:5px">
                                         <label style="display:inline;font-size:12px" title="Enable legacy SSH KEX/ciphers for older network switches">
@@ -138,6 +155,61 @@
                                 <div>
                                     <button type="submit" id="wssh-btn-connect" class="btn btn-primary btn-sm"><i class="fa fa-plug"></i> Connect</button>
                                     <button type="button" id="wssh-btn-disconnect" class="btn btn-danger btn-sm" hidden><i class="fa fa-power-off"></i> Disconnect</button>
+                                </div>
+                            </div>
+                            <div class="wssh-key-box" data-wssh-jump-auth-wrap @if($defaultJump === '') hidden @endif>
+                                <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px">
+                                    <strong style="font-size:12px"><i class="fa fa-random"></i> Jump host authentication</strong>
+                                    <label style="font-size:12px;margin:0;font-weight:normal;cursor:pointer">
+                                        <input id="wssh-jump-same" type="checkbox" checked> Reuse target credentials for jump host
+                                    </label>
+                                </div>
+                                <div data-wssh-jump-creds hidden style="margin-top:8px">
+                                    <div class="wssh-connect-bar" style="margin-bottom:6px">
+                                        <div>
+                                            <label for="wssh-jump-auth-mode">Jump Auth</label>
+                                            <select id="wssh-jump-auth-mode" class="form-control input-sm">
+                                                <option value="password" selected>Password</option>
+                                                @if($allowSavedKeys)
+                                                    <option value="saved_key">Saved SSH Key</option>
+                                                @endif
+                                                <option value="key">SSH Private Key (paste)</option>
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label for="wssh-jump-user">Jump Username</label>
+                                            <input id="wssh-jump-user" type="text" class="form-control input-sm" value="{{ $defaultUser }}" placeholder="bastion-user" maxlength="128" style="width:155px">
+                                        </div>
+                                        <div data-wssh-jump-pw-wrap>
+                                            <label for="wssh-jump-pass">Jump Password</label>
+                                            <input id="wssh-jump-pass" type="password" class="form-control input-sm" placeholder="Jump password" style="width:175px">
+                                        </div>
+                                        @if($allowSavedKeys)
+                                            <div data-wssh-jump-saved-key-wrap hidden>
+                                                <label for="wssh-jump-saved-key">Jump Saved key</label>
+                                                <select id="wssh-jump-saved-key" class="form-control input-sm" style="min-width:170px">
+                                                    <option value="">Select saved key…</option>
+                                                    @foreach($savedKeys as $sk)
+                                                        <option value="{{ $sk['id'] }}">{{ $sk['name'] }} ({{ $sk['fingerprint'] }})</option>
+                                                    @endforeach
+                                                </select>
+                                            </div>
+                                            <div data-wssh-jump-saved-pass-wrap hidden>
+                                                <label for="wssh-jump-saved-passphrase">Key passphrase</label>
+                                                <input id="wssh-jump-saved-passphrase" type="password" class="form-control input-sm" placeholder="Optional" style="width:135px">
+                                            </div>
+                                        @endif
+                                    </div>
+                                    <div data-wssh-jump-key-wrap hidden class="row">
+                                        <div class="col-md-8">
+                                            <label for="wssh-jump-key" style="font-size:11px">Jump Private key (PEM / OpenSSH)</label>
+                                            <textarea id="wssh-jump-key" class="form-control input-sm" rows="3" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
+                                        </div>
+                                        <div class="col-md-4">
+                                            <label for="wssh-jump-passphrase" style="font-size:11px">Jump Key passphrase (optional)</label>
+                                            <input id="wssh-jump-passphrase" type="password" class="form-control input-sm" placeholder="Passphrase">
+                                        </div>
+                                    </div>
                                 </div>
                             </div>
                             <div class="wssh-key-box" data-wssh-key-wrap hidden>
@@ -250,7 +322,12 @@
                                                 <td class="text-nowrap">{{ isset($row['started_at']) ? str_replace(['T', 'Z'], [' ', ''], substr((string) $row['started_at'], 0, 19)) : '—' }}</td>
                                                 <td>{{ $row['user'] ?? '—' }}</td>
                                                 <td><code>{{ $row['ssh_user'] ?? '—' }}</code></td>
-                                                <td><code>{{ ($row['host'] ?? '').':'.($row['port'] ?? 22) }}</code></td>
+                                                <td>
+                                                    <code>{{ ($row['host'] ?? '').':'.($row['port'] ?? 22) }}</code>
+                                                    @if(!empty($row['jump_host']))
+                                                        <br><small class="text-muted">via {{ $row['jump_host'] }}</small>
+                                                    @endif
+                                                </td>
                                                 <td>{{ $row['auth_method'] ?? '—' }}</td>
                                                 <td class="text-nowrap">{{ $durLabel }}</td>
                                                 <td>{{ $row['status'] ?? '—' }}</td>
@@ -397,6 +474,54 @@
                         </div>
                     </div>
                     @endif
+
+                    @if($allowUserJumps)
+                    <div class="wssh-settings-card">
+                        <h4>My jump hosts (bastions)</h4>
+                        <p class="text-muted" style="font-size:12px;margin-bottom:10px">Configure personal SSH jump servers (ProxyJump) to reach devices on isolated management networks. Admins can also define shared jump hosts via <code>WEBSSH_JUMP_HOSTS</code>.</p>
+                        <form id="wssh-jump-form" class="form-inline" style="display:flex;flex-wrap:wrap;gap:8px 10px;align-items:flex-end;margin-bottom:12px">
+                            <div class="form-group">
+                                <label for="wssh-jh-name" style="display:block;font-size:11px">Name</label>
+                                <input id="wssh-jh-name" type="text" class="form-control input-sm" maxlength="64" placeholder="e.g. DC1 Bastion" required style="width:155px">
+                            </div>
+                            <div class="form-group">
+                                <label for="wssh-jh-host" style="display:block;font-size:11px">Host / IP</label>
+                                <input id="wssh-jh-host" type="text" class="form-control input-sm" maxlength="253" placeholder="10.0.0.1 or bastion.local" required style="width:200px">
+                            </div>
+                            <div class="form-group">
+                                <label for="wssh-jh-port" style="display:block;font-size:11px">Port</label>
+                                <input id="wssh-jh-port" type="number" class="form-control input-sm" min="1" max="65535" value="22" style="width:78px">
+                            </div>
+                            <div class="form-group">
+                                <label for="wssh-jh-user" style="display:block;font-size:11px">Default username (optional)</label>
+                                <input id="wssh-jh-user" type="text" class="form-control input-sm" maxlength="128" placeholder="bastion-user" style="width:145px">
+                            </div>
+                            <button type="submit" class="btn btn-primary btn-sm"><i class="fa fa-plus"></i> Add jump host</button>
+                            <span id="wssh-jh-msg" style="font-size:12px"></span>
+                        </form>
+                        <div class="table-responsive">
+                            <table class="wssh-table" id="wssh-jumps-table">
+                                <thead>
+                                    <tr><th>Name</th><th>Host</th><th>Default user</th><th class="text-right">Action</th></tr>
+                                </thead>
+                                <tbody>
+                                    @forelse($userJumpHosts as $jh)
+                                        <tr data-jump-row="{{ $jh['id'] }}">
+                                            <td><strong>{{ $jh['name'] }}</strong></td>
+                                            <td><code>{{ $jh['host'] }}:{{ $jh['port'] }}</code></td>
+                                            <td>{{ $jh['username'] !== '' ? $jh['username'] : '—' }}</td>
+                                            <td class="text-right">
+                                                <button type="button" class="btn btn-danger btn-xs" data-wssh-del-jump="{{ $jh['id'] }}">Delete</button>
+                                            </td>
+                                        </tr>
+                                    @empty
+                                        <tr data-jump-empty><td colspan="4" class="text-muted">No personal jump hosts saved yet.</td></tr>
+                                    @endforelse
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                    @endif
                 </div>
             </div>
         </div>
@@ -422,6 +547,8 @@
     const deleteSnippetBaseUrl = @json(url('/plugin/webssh/snippets'));
     const storeKeyUrl = @json(route('webssh.keys.store'));
     const deleteKeyBaseUrl = @json(url('/plugin/webssh/keys'));
+    const storeJumpUrl = @json(route('webssh.jumps.store'));
+    const deleteJumpBaseUrl = @json(url('/plugin/webssh/jumps'));
     const deviceName = @json((string) $device->hostname);
     const deviceId = @json((int) $device->device_id);
     const osGroupLabels = @json($osGroups);
@@ -485,7 +612,7 @@
                     <td class="text-nowrap">${escHtml(started)}</td>
                     <td>${escHtml(r.user || '—')}</td>
                     <td><code>${escHtml(r.ssh_user || '—')}</code></td>
-                    <td><code>${escHtml((r.host || '') + ':' + (r.port || 22))}</code></td>
+                    <td><code>${escHtml((r.host || '') + ':' + (r.port || 22))}</code>${r.jump_host ? '<br><small class="text-muted">via ' + escHtml(r.jump_host) + '</small>' : ''}</td>
                     <td>${escHtml(r.auth_method || '—')}</td>
                     <td class="text-nowrap">${escHtml(fmtDuration(r.duration_s))}</td>
                     <td>${escHtml(r.status || '—')}</td>
@@ -514,6 +641,16 @@
     const savedKeySelect = document.getElementById('wssh-saved-key');
     const saveKeyCheck = document.getElementById('wssh-save-key-check');
     const saveKeyName = document.getElementById('wssh-save-key-name');
+    const jumpSelect = document.getElementById('wssh-jump');
+    const jumpAuthWrap = root.querySelector('[data-wssh-jump-auth-wrap]');
+    const jumpSameCheck = document.getElementById('wssh-jump-same');
+    const jumpCredsWrap = root.querySelector('[data-wssh-jump-creds]');
+    const jumpAuthMode = document.getElementById('wssh-jump-auth-mode');
+    const jumpPwWrap = root.querySelector('[data-wssh-jump-pw-wrap]');
+    const jumpKeyWrap = root.querySelector('[data-wssh-jump-key-wrap]');
+    const jumpSavedKeyWrap = root.querySelector('[data-wssh-jump-saved-key-wrap]');
+    const jumpSavedPassWrap = root.querySelector('[data-wssh-jump-saved-pass-wrap]');
+    const jumpSavedKeySelect = document.getElementById('wssh-jump-saved-key');
     const snippetSelect = document.getElementById('wssh-snippet');
     const customOptGroup = document.getElementById('wssh-custom-optgroup');
     const shellEl = document.getElementById('wssh-shell');
@@ -674,12 +811,13 @@
             tr.innerHTML = `<td><strong>${escHtml(meta.name)}</strong></td><td><code>${escHtml(meta.fingerprint)}</code></td><td>${meta.encrypted ? 'Prompt on connect' : 'None'}</td><td class="text-nowrap">${escHtml(meta.created_at || '—')}</td><td class="text-right"><button type="button" class="btn btn-danger btn-xs" data-wssh-del-key="${escHtml(meta.id)}">Delete</button></td>`;
             tbody.appendChild(tr);
         }
-        if (savedKeySelect) {
+        [savedKeySelect, jumpSavedKeySelect].forEach((sel) => {
+            if (!sel) return;
             const opt = document.createElement('option');
             opt.value = meta.id;
             opt.textContent = meta.name + ' (' + meta.fingerprint + ')';
-            savedKeySelect.appendChild(opt);
-        }
+            sel.appendChild(opt);
+        });
     }
 
     document.getElementById('wssh-vault-form')?.addEventListener('submit', async (e) => {
@@ -721,6 +859,77 @@
             if (!resp.ok) return;
             document.querySelector('[data-key-row="' + id + '"]')?.remove();
             savedKeySelect?.querySelector('option[value="' + id + '"]')?.remove();
+            jumpSavedKeySelect?.querySelector('option[value="' + id + '"]')?.remove();
+        } catch (err) {}
+    });
+
+    // Personal jump hosts add/delete.
+    document.getElementById('wssh-jump-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const msgEl = document.getElementById('wssh-jh-msg');
+        msgEl.className = 'text-muted';
+        msgEl.textContent = 'Saving…';
+        const payload = {
+            name: document.getElementById('wssh-jh-name').value.trim(),
+            host: document.getElementById('wssh-jh-host').value.trim(),
+            port: Number(document.getElementById('wssh-jh-port').value) || 22,
+            username: document.getElementById('wssh-jh-user').value.trim(),
+        };
+        try {
+            const resp = await fetch(storeJumpUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                body: JSON.stringify(payload),
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.jump) throw new Error(data.error || 'Could not save jump host');
+            const jh = data.jump;
+            document.getElementById('wssh-jh-name').value = '';
+            document.getElementById('wssh-jh-host').value = '';
+            document.getElementById('wssh-jh-port').value = '22';
+            document.getElementById('wssh-jh-user').value = '';
+
+            const tbody = document.querySelector('#wssh-jumps-table tbody');
+            tbody?.querySelector('[data-jump-empty]')?.remove();
+            if (tbody) {
+                const tr = document.createElement('tr');
+                tr.dataset.jumpRow = jh.id;
+                tr.innerHTML = `<td><strong>${escHtml(jh.name)}</strong></td><td><code>${escHtml(jh.host + ':' + jh.port)}</code></td><td>${jh.username ? escHtml(jh.username) : '—'}</td><td class="text-right"><button type="button" class="btn btn-danger btn-xs" data-wssh-del-jump="${escHtml(jh.id)}">Delete</button></td>`;
+                tbody.appendChild(tr);
+            }
+            if (jumpSelect) {
+                const opt = document.createElement('option');
+                opt.value = jh.id;
+                opt.dataset.defaultUser = jh.username || '';
+                opt.textContent = jh.name + ' (' + jh.host + ':' + jh.port + ')';
+                jumpSelect.appendChild(opt);
+            }
+            msgEl.className = 'text-success';
+            msgEl.textContent = 'Jump host saved.';
+            setTimeout(() => { msgEl.textContent = ''; }, 2500);
+        } catch (err) {
+            msgEl.className = 'text-danger';
+            msgEl.textContent = err.message || 'Failed to save jump host';
+        }
+    });
+
+    document.getElementById('wssh-jumps-table')?.addEventListener('click', async (e) => {
+        const btn = e.target.closest ? e.target.closest('[data-wssh-del-jump]') : null;
+        if (!btn) return;
+        const id = btn.dataset.wsshDelJump;
+        try {
+            const resp = await fetch(deleteJumpBaseUrl + '/' + encodeURIComponent(id), {
+                method: 'DELETE',
+                headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+            });
+            if (!resp.ok) return;
+            document.querySelector('[data-jump-row="' + id + '"]')?.remove();
+            if (jumpSelect) {
+                jumpSelect.querySelector('option[value="' + id + '"]')?.remove();
+                if (jumpSelect.value === '') {
+                    if (jumpAuthWrap) jumpAuthWrap.hidden = true;
+                }
+            }
         } catch (err) {}
     });
 
@@ -803,6 +1012,27 @@
         keyWrap.hidden = mode !== 'key';
         if (savedKeyWrap) savedKeyWrap.hidden = mode !== 'saved_key';
         if (savedPassWrap) savedPassWrap.hidden = mode !== 'saved_key';
+    });
+
+    jumpSelect?.addEventListener('change', () => {
+        const selected = jumpSelect.value !== '';
+        if (jumpAuthWrap) jumpAuthWrap.hidden = !selected;
+        if (selected) {
+            const opt = jumpSelect.options[jumpSelect.selectedIndex];
+            const defUser = opt?.dataset?.defaultUser || '';
+            const jUserEl = document.getElementById('wssh-jump-user');
+            if (defUser && jUserEl) jUserEl.value = defUser;
+        }
+    });
+    jumpSameCheck?.addEventListener('change', () => {
+        if (jumpCredsWrap) jumpCredsWrap.hidden = jumpSameCheck.checked;
+    });
+    jumpAuthMode?.addEventListener('change', () => {
+        const jm = jumpAuthMode.value;
+        if (jumpPwWrap) jumpPwWrap.hidden = jm !== 'password';
+        if (jumpKeyWrap) jumpKeyWrap.hidden = jm !== 'key';
+        if (jumpSavedKeyWrap) jumpSavedKeyWrap.hidden = jm !== 'saved_key';
+        if (jumpSavedPassWrap) jumpSavedPassWrap.hidden = jm !== 'saved_key';
     });
 
     term.onData((data) => {
@@ -938,6 +1168,18 @@
         const port = Number(document.getElementById('wssh-port').value) || 22;
         const legacyEl = document.getElementById('wssh-legacy');
         const legacy = legacyEl ? legacyEl.checked : false;
+        const jumpId = jumpSelect ? jumpSelect.value : '';
+        const jumpSame = !jumpSameCheck || jumpSameCheck.checked;
+        const jumpMode = jumpAuthMode ? jumpAuthMode.value : 'password';
+        const jumpUser = (document.getElementById('wssh-jump-user')?.value || '').trim();
+        const jumpPass = document.getElementById('wssh-jump-pass')?.value || '';
+        const jumpPrivateKey = (document.getElementById('wssh-jump-key')?.value || '').trim();
+        const jumpPassphrase = jumpMode === 'saved_key'
+            ? (document.getElementById('wssh-jump-saved-passphrase')?.value || '')
+            : (document.getElementById('wssh-jump-passphrase')?.value || '');
+        const savedJumpKeyId = (jumpId && !jumpSame && jumpMode === 'saved_key')
+            ? (jumpSavedKeySelect?.value || '')
+            : '';
 
         if (!username) {
             showError('Enter an SSH username.');
@@ -954,6 +1196,24 @@
         if (mode === 'saved_key' && !savedKeyId) {
             showError('Select a saved SSH key (or add one under My settings).');
             return;
+        }
+        if (jumpId && !jumpSame) {
+            if (!jumpUser) {
+                showError('Enter a jump host SSH username.');
+                return;
+            }
+            if (jumpMode === 'password' && !jumpPass) {
+                showError('Enter a jump host password.');
+                return;
+            }
+            if (jumpMode === 'key' && !jumpPrivateKey) {
+                showError('Paste a jump host SSH private key.');
+                return;
+            }
+            if (jumpMode === 'saved_key' && !savedJumpKeyId) {
+                showError('Select a saved SSH key for the jump host.');
+                return;
+            }
         }
 
         if (ws) { ws.close(); ws = null; }
@@ -984,7 +1244,13 @@
                     'Accept': 'application/json',
                     'X-CSRF-TOKEN': csrfToken,
                 },
-                body: JSON.stringify({ port, legacy, saved_key_id: savedKeyId || null }),
+                body: JSON.stringify({
+                    port,
+                    legacy,
+                    saved_key_id: savedKeyId || null,
+                    jump_id: jumpId || null,
+                    saved_jump_key_id: savedJumpKeyId || null,
+                }),
             });
             const data = await resp.json().catch(() => ({}));
             if (!resp.ok || !data.ticket) {
@@ -998,7 +1264,7 @@
                 let msg;
                 try { msg = JSON.parse(ev.data); } catch { return; }
                 if (msg.type === 'ready') {
-                    ws.send(JSON.stringify({
+                    const authPayload = {
                         type: 'auth',
                         username,
                         password: mode === 'password' ? password : '',
@@ -1007,12 +1273,29 @@
                         passphrase: mode === 'password' ? '' : passphrase,
                         cols: term.cols,
                         rows: term.rows,
-                    }));
+                    };
+                    if (jumpId) {
+                        authPayload.jumpAuth = jumpSame
+                            ? { sameAsTarget: true }
+                            : {
+                                sameAsTarget: false,
+                                username: jumpUser,
+                                password: jumpMode === 'password' ? jumpPass : '',
+                                privateKey: jumpMode === 'key' ? jumpPrivateKey : '',
+                                sealedKey: jumpMode === 'saved_key' ? (data.sealed_jump_key || '') : '',
+                                passphrase: jumpMode === 'password' ? '' : jumpPassphrase,
+                            };
+                    }
+                    ws.send(JSON.stringify(authPayload));
                     document.getElementById('wssh-pass').value = '';
                     if (document.getElementById('wssh-passphrase')) document.getElementById('wssh-passphrase').value = '';
                     if (document.getElementById('wssh-saved-passphrase')) document.getElementById('wssh-saved-passphrase').value = '';
+                    if (document.getElementById('wssh-jump-pass')) document.getElementById('wssh-jump-pass').value = '';
+                    if (document.getElementById('wssh-jump-passphrase')) document.getElementById('wssh-jump-passphrase').value = '';
+                    if (document.getElementById('wssh-jump-saved-passphrase')) document.getElementById('wssh-jump-saved-passphrase').value = '';
                 } else if (msg.type === 'connected') {
-                    setStatus('connected', 'Connected (' + data.host + ':' + data.port + ')');
+                    const via = data.jump ? (' via ' + data.jump.host + ':' + data.jump.port) : '';
+                    setStatus('connected', 'Connected (' + data.host + ':' + data.port + via + ')');
                     term.reset();
                     term.focus();
                 } else if (msg.type === 'output' && typeof msg.data === 'string') {

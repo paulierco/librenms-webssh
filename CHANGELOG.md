@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.5.0
+
+- Add full **Jump Server (`ProxyJump`)** 2-hop SSH tunneling support via `ssh2` `forwardOut`:
+  - Admin-configured shared jump hosts via `WEBSSH_JUMP_HOSTS` (and optional per-device default `"jump"` key in `WEBSSH_DEVICE_MAP`).
+  - Per-user personal jump hosts managed under **My settings → My jump hosts (bastions)** (stored in LibreNMS `users_prefs`; disable with `WEBSSH_ALLOW_USER_JUMP_HOSTS=false`).
+  - Jump host selector in the terminal connect bar with **Reuse target credentials for jump host** (default) or separate jump credentials (password, saved encrypted SSH key, or pasted private key).
+  - Server-side ticket binding (`jump` claim signed in HMAC-SHA256 ticket) and `jump_host` recorded in audit logs, transcripts, and session history tables (`via <jump_host>`).
+
 ## v0.4.0
 
 - Add optional per-user encrypted SSH private key storage (`KeyVault`, stored in LibreNMS `users_prefs` using AES-256-GCM bound to the owning user ID via AAD; configurable via `WEBSSH_ALLOW_SAVED_KEYS=true|false`).

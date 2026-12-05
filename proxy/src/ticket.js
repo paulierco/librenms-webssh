@@ -127,6 +127,15 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
     throw new Error('Ticket already used');
   }
 
+  let jump = null;
+  if (payload.jump && typeof payload.jump === 'object') {
+    const jPort = Number(payload.jump.port ?? 22);
+    if (!isValidTargetHost(payload.jump.host) || !Number.isInteger(jPort) || jPort < 1 || jPort > 65535) {
+      throw new Error('Invalid jump host');
+    }
+    jump = { host: payload.jump.host, port: jPort };
+  }
+
   return {
     jti: payload.jti,
     uid: Number(payload.uid ?? 0),
@@ -136,6 +145,7 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
     host: payload.host,
     port,
     legacy: Boolean(payload.legacy),
+    jump,
     exp,
   };
 }

@@ -63,7 +63,12 @@
                                         {{ $row['hostname'] ?? '—' }}
                                     @endif
                                 </td>
-                                <td><code>{{ ($row['host'] ?? '').':'.($row['port'] ?? 22) }}</code></td>
+                                <td>
+                                    <code>{{ ($row['host'] ?? '').':'.($row['port'] ?? 22) }}</code>
+                                    @if(!empty($row['jump_host']))
+                                        <br><small class="text-muted">via {{ $row['jump_host'] }}</small>
+                                    @endif
+                                </td>
                                 <td>{{ $row['auth_method'] ?? '—' }}</td>
                                 <td class="text-nowrap">{{ $durLabel }}</td>
                                 <td><span class="label {{ $statusInfo[1] }}">{{ $statusInfo[0] }}</span></td>
