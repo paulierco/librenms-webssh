@@ -128,9 +128,16 @@ ok($reader->readTranscript('../../etc/passwd') === null && $reader->readTranscri
 @rmdir($tmp);
 
 // 6. Bundled xterm assets present.
-foreach (['xterm.min.js', 'xterm-addon-fit.min.js', 'xterm.css'] as $asset) {
+foreach (['xterm.min.js', 'xterm-addon-fit.min.js', 'xterm-addon-search.min.js', 'xterm.css'] as $asset) {
     ok(is_file(__DIR__.'/../resources/assets/'.$asset) && filesize(__DIR__.'/../resources/assets/'.$asset) > 500,
         "bundled asset {$asset} exists");
 }
+
+// 7. v0.2.0 UI structural checks.
+$blade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/webssh.blade.php');
+ok(str_contains($blade, 'wssh-bar-disconnect') && str_contains($blade, 'wssh-search-bar')
+    && str_contains($blade, 'wssh-copy-toggle') && str_contains($blade, 'wssh-paste')
+    && str_contains($blade, 'beforeunload') && str_contains($blade, 'wssh_font_size'),
+    'v0.2.0 terminal UX controls present (auto-collapse disconnect, search, copy-on-select, paste, leave guard, preferences)');
 
 echo "All librenms-webssh PHP unit tests passed.\n";

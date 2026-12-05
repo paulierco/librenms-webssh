@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.2.0
+
+- Auto-collapse the login bar while connected (moving Disconnect into the terminal header bar) to maximize terminal viewport height, expanding automatically on disconnect.
+- Bundle `@xterm/addon-search` locally and add an in-terminal search bar (`Ctrl+F` or magnifying glass button) with Prev/Next navigation.
+- Add **Copy-on-select** toggle (with subtle `Copied` toast) and a one-click **Paste** button.
+- Add a browser `beforeunload` confirmation prompt while an SSH session is active to prevent accidental tab closure.
+- Remember non-sensitive preferences (`wssh_font_size`, `wssh_copy_on_select`, and last SSH username per device) in `localStorage` (passwords and keys are never saved).
+
 ## v0.1.0
 
 - Initial release of `community/librenms-webssh`:

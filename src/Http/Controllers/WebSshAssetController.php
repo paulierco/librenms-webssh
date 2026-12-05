@@ -15,6 +15,7 @@ final class WebSshAssetController
     private const FILES = [
         'xterm.min.js' => 'application/javascript; charset=UTF-8',
         'xterm-addon-fit.min.js' => 'application/javascript; charset=UTF-8',
+        'xterm-addon-search.min.js' => 'application/javascript; charset=UTF-8',
         'xterm.css' => 'text/css; charset=UTF-8',
     ];
 
