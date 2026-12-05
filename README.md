@@ -1,15 +1,40 @@
 # LibreNMS WebSSH
 
-A native LibreNMS device-tab SSH terminal plugin (`xterm.js`) paired with a lightweight WebSocket-to-SSH bridge (`proxy/`).
+A native LibreNMS device-tab SSH & SFTP terminal plugin (`xterm.js`) paired with a lightweight Node.js WebSocket-to-SSH bridge (`proxy/`).
 
-## Features
+![LibreNMS WebSSH Terminal](docs/screenshots/webssh-terminal.jpg)
 
-- **Native LibreNMS Device Tab (`SSH`):** Sits right alongside `Overview`, `Ports`, `Akvorado`, and `Notes`—matches LibreNMS light and dark mode, with zero iframe chrome and zero external CDNs (`xterm.js` is bundled locally).
-- **Single Login (Local or LDAP/AD):** Inherits your LibreNMS authentication, restricts access to admins by default (`WEBSSH_ALLOWED_ROLES` / `WEBSSH_ALLOWED_USERS`), and prefills your LibreNMS/LDAP username.
-- **Server-Side Target Binding:** The browser never chooses the target IP. Laravel resolves the device's management IP (or `WEBSSH_DEVICE_MAP` override) and mints a 30-second, single-use HMAC-SHA256 signed ticket.
-- **Built for Network Gear:** Supports password, keyboard-interactive (RADIUS/TACACS+/PAM), per-session and AES-256-GCM saved SSH private keys, **Jump Servers (`ProxyJump`)** (shared admin bastions or per-user saved jump hosts), and opt-in legacy SSH KEX/ciphers for older switches (MikroTik RouterOS, Alcatel-Lucent OmniSwitch, Cisco IOS/NX-OS, Junos, Linux).
-- **OS-Aware Quick Commands:** One-click read-only diagnostic snippets tailored to the device's LibreNMS OS.
-- **Audit Log & Sanitized Transcripts:** Records who connected, which device, duration, and optional ANSI-stripped session logs—browsable per device and from **Plugins → WebSSH — Session History**.
+![Native LibreNMS SSH Device Tab](docs/screenshots/device-tab.jpg)
+
+## Main Features
+
+### Native Terminal & NOC Workflow
+- **Native LibreNMS Device Tab (`SSH`):** Sits right alongside `Overview`, `Ports`, `Akvorado`, and `Notes`—matches LibreNMS light and dark mode with zero iframe chrome and zero external CDNs (`xterm.js` + Fit & Search addons are bundled locally).
+- **Multi-Device Tabs, Split-Screen & Broadcast Input:** Open up to 4 concurrent terminal tabs, search and open *different* LibreNMS devices in adjacent tabs via **`+ Search device…`** (fast server-backed search across thousands of devices), switch to side-by-side **Split** view, and optionally toggle **Broadcast input** to type the same command into all connected panes simultaneously.
+- **SFTP File Transfer (`Files`):** Browse remote directories, download files, and upload files (up to 10 MB) over the active SSH or `ProxyJump` tunnel directly from the terminal bar.
+- **Bulk Command Runner (`Overview → Plugins → WebSSH — Bulk Runner`):** Select devices by LibreNMS **Device Group** or filter, authenticate once, run diagnostic commands across up to 25 devices, inspect collapsible outputs, and export results to `.txt`.
+- **Full-Featured Terminal UX:** Edge-to-edge **Fullscreen** mode, `Ctrl+F` in-terminal search, **Copy-on-select** + one-click **Paste**, live session timer, **Reconnect** button, configurable **Scrollback** (default `20,000` lines, up to `50,000`), and **Dangerous Command Safety Guard** (confirmation prompt before `reload`, `reboot`, `write erase`, `rm -rf`, etc.).
+
+### Authentication, Keys & Jump Servers
+- **Single Login & RBAC:** Inherits LibreNMS local, LDAP, or RADIUS authentication, restricts access to admins by default (`WEBSSH_ALLOWED_ROLES` / `WEBSSH_ALLOWED_USERS`), and remembers your last-used SSH username per device (never stores passwords).
+- **Per-OS Username Rules:** Configure per-OS SSH usernames (e.g., use your LibreNMS/RADIUS username on switches and `root` on Linux servers) across all registered LibreNMS device OSes.
+- **Encrypted SSH Key Vault (`KeyVault`):** Optional per-user AES-256-GCM encrypted SSH private key storage bound to the owning LibreNMS account (`users_prefs`). Stored keys are never returned to the browser in plaintext—Laravel seals them into a single-use `jti`-bound envelope for the proxy; passphrases are never stored.
+- **Jump Servers (`ProxyJump`):** 2-hop SSH tunneling (`forwardOut`) using shared admin bastions (`WEBSSH_JUMP_HOSTS`) or personal jump hosts under **My settings**, with linked **Default Saved SSH Keys**, **Auto-Jump Subnets (CIDR)** (e.g. `10.50.0.0/16`), and reuse-or-separate jump credentials.
+- **Built for Network Gear:** Supports password, keyboard-interactive (RADIUS/TACACS+/PAM), pasted & saved SSH keys, and opt-in legacy SSH KEX/ciphers for older switches (MikroTik RouterOS, Alcatel-Lucent OmniSwitch, Cisco IOS/NX-OS, Juniper Junos, FortiGate, Linux, etc.).
+
+### Personalization, Quick Commands & Team Templates
+- **Per-User Settings (`Overview → Plugins → WebSSH — My Settings`):** Terminal color themes (*Tokyo Night*, *iTerm2 Dark*, *Classic Black*, *Solarized Dark*, *Light*), font size, scrollback, copy-on-select, and safety guard stored server-side in LibreNMS `users_prefs`.
+- **Custom iTerm2 Theme Importer:** Upload any exported iTerm2 `.json` profile to import its full 16-color ANSI palette as your custom terminal theme.
+- **OS-Aware & Parameterized Quick Commands:** Built-in read-only OS snippets plus personal multi-line Quick Commands filtered by your registered LibreNMS device OSes, with `{{variable}}` prompt placeholders.
+- **Settings Backup, Import & Shared Team Templates:** Export/import settings as JSON (secrets excluded) and let admins publish one-click **Shared Team Templates** for the whole NOC team.
+
+### Security, Auditing & Live Monitoring
+- **Server-Side Target Binding:** The browser never chooses the target IP or jump host. Laravel resolves the device's IP (or `WEBSSH_DEVICE_MAP` override) and mints a 30-second, single-use HMAC-SHA256 signed ticket (`jti` replay cache).
+- **SSH Host Key Verification (TOFU):** Stores SHA-256 host key fingerprints in `known_hosts.json`, shows a verified fingerprint badge in the terminal bar, and warns loudly (or blocks with `WEBSSH_STRICT_HOSTKEY=true`) if a device's host key ever changes.
+- **Live Active Sessions, Admin Force-Disconnect & Read-Only Watch:**
+  - Opening a device's **SSH** tab shows a live banner if another engineer is currently connected to that device.
+  - Admins can **Watch live (Read-only)** or **Disconnect** any active session from the device banner or **Overview → Plugins → WebSSH — Session History**—and the connected user sees a live **`👁 Watched by: <user>`** badge whenever someone is watching.
+- **Audit Log, Eventlog, Transcripts & CSV Export:** Logs session starts into LibreNMS's native device **Eventlog** (with optional **Reason / Ticket** tags like `CHG-1245`), records append-only JSONL audit logs + ANSI-stripped transcripts with inline search modal, supports **Export CSV**, and automatically prunes old transcripts via `WEBSSH_AUDIT_RETENTION_DAYS`.
 
 ## Security Model
 
