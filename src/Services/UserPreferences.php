@@ -19,9 +19,11 @@ final class UserPreferences
     public const SETTINGS_KEY = 'webssh.settings';
     public const SNIPPETS_KEY = 'webssh.snippets';
     public const OS_USERNAMES_KEY = 'webssh.os_usernames';
+    public const DEVICE_USERNAMES_KEY = 'webssh.device_usernames';
     public const CUSTOM_THEME_KEY = 'webssh.custom_theme';
     public const MAX_SNIPPETS = 40;
     public const MAX_OS_USERNAMES = 30;
+    public const MAX_DEVICE_USERNAMES = 200;
 
     public const THEMES = [
         'tokyo-night' => 'Tokyo Night (Dark)',
@@ -317,10 +319,10 @@ final class UserPreferences
 
     /**
      * Resolve the default SSH username for a specific device.
-     * Priority: exact OS rule -> OS family rule -> WEBSSH_DEVICE_MAP username -> user default -> LibreNMS username.
+     * Priority: remembered per-device username -> exact OS rule -> OS family rule -> WEBSSH_DEVICE_MAP username -> user default -> LibreNMS username.
      *
      * @param list<array{os:string,mode:string,username:string}> $osRules
-     * @param array{default_username:string,font_size:int,theme:string,copy_on_select:bool} $settings
+     * @param array{default_username:string,font_size:int,scrollback?:int,theme:string,copy_on_select:bool,danger_guard?:bool} $settings
      */
     public static function resolveUsernameForDevice(
         array $osRules,
@@ -328,7 +330,12 @@ final class UserPreferences
         ?string $deviceOs,
         string $librenmsUser,
         ?string $deviceMapUser = null,
+        ?string $rememberedDeviceUser = null,
     ): string {
+        if ($rememberedDeviceUser !== null && trim($rememberedDeviceUser) !== '') {
+            return trim($rememberedDeviceUser);
+        }
+
         $os = strtolower(trim((string) $deviceOs));
 
         if ($os !== '') {
@@ -550,5 +557,54 @@ final class UserPreferences
         UserPref::setPref($user, self::OS_USERNAMES_KEY, $filtered);
 
         return true;
+    }
+
+    /** @return array<string, string> */
+    public function getDeviceUsernames(?User $user): array
+    {
+        if ($user === null || ! class_exists(UserPref::class)) {
+            return [];
+        }
+        $stored = UserPref::getPref($user, self::DEVICE_USERNAMES_KEY);
+        if (! is_array($stored)) {
+            return [];
+        }
+        $out = [];
+        foreach ($stored as $devId => $uname) {
+            $k = (string) $devId;
+            $u = is_string($uname) ? trim($uname) : '';
+            if (ctype_digit($k) && $u !== '' && strlen($u) <= 128 && ! preg_match('/[\x00-\x1f\x7f]/', $u)) {
+                $out[$k] = $u;
+            }
+        }
+
+        return $out;
+    }
+
+    public function getDeviceUsername(?User $user, int $deviceId): ?string
+    {
+        if ($deviceId <= 0) {
+            return null;
+        }
+        $map = $this->getDeviceUsernames($user);
+
+        return $map[(string) $deviceId] ?? null;
+    }
+
+    public function rememberDeviceUsername(User $user, int $deviceId, string $username): void
+    {
+        $u = trim($username);
+        if ($deviceId <= 0 || $u === '' || strlen($u) > 128 || preg_match('/[\x00-\x1f\x7f]/', $u) || ! class_exists(UserPref::class)) {
+            return;
+        }
+        $map = $this->getDeviceUsernames($user);
+        $key = (string) $deviceId;
+        // Move to end (most recently used) and cap size.
+        unset($map[$key]);
+        $map[$key] = $u;
+        if (count($map) > self::MAX_DEVICE_USERNAMES) {
+            $map = array_slice($map, -self::MAX_DEVICE_USERNAMES, null, true);
+        }
+        UserPref::setPref($user, self::DEVICE_USERNAMES_KEY, $map);
     }
 }

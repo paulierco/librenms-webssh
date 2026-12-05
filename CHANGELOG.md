@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.8.10
+
+- Automatically remember the last-used SSH username per device per user in LibreNMS `users_prefs` (`webssh.device_usernames`, up to 200 most-recent devices; never stores passwords), prefilling it automatically on future visits (and when opening another device via **+ Search device…**) so you only need to enter the password.
+
 ## v0.8.9
 
 - Fix SFTP **Files** drawer overlapping behind terminal panes in fullscreen / split-screen mode (`flex-shrink: 0; position: relative; z-index: 20` on `.wssh-sftp-drawer`, `min-height: 0` on `.wssh-term-viewport`, and refit terminals on drawer toggle).

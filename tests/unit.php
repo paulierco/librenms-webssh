@@ -358,5 +358,7 @@ ok(str_contains($blade, 'wssh-split-toggle') && str_contains($blade, 'updateSpli
 $sbSettings = UserPreferences::normalizeSettings(['scrollback' => 999999]);
 ok($sbSettings['scrollback'] === 50000 && UserPreferences::defaults()['scrollback'] === 20000,
     'v0.8.6 configurable scrollback defaults to 20000 and clamps to 1000..50000');
+ok(UserPreferences::resolveUsernameForDevice([$rAos], $baseSettings, 'aos6', 'paul.radius', null, 'custom-sw-user') === 'custom-sw-user',
+    'v0.8.10 remembered per-device username takes top priority over OS/default rules');
 
 echo "All librenms-webssh PHP unit tests passed.\n";

@@ -1528,6 +1528,7 @@
         createSessionTab(dev);
         const portEl = document.getElementById('wssh-port');
         if (portEl) portEl.value = String(dev.port || 22);
+        if (dev.username && userInput) userInput.value = dev.username;
     }
 
     async function runDeviceSearch(q) {
@@ -1923,6 +1924,7 @@
                     port,
                     legacy,
                     reason,
+                    ssh_user: username,
                     saved_key_id: savedKeyId || null,
                     jump_id: jumpId || null,
                     saved_jump_key_id: savedJumpKeyId || null,

@@ -54,7 +54,8 @@ final class WebSshTab implements DeviceTab
             $userSettings,
             $device->os ?? null,
             $librenmsUser,
-            is_array($target) ? ($target['username'] ?? null) : null
+            is_array($target) ? ($target['username'] ?? null) : null,
+            $prefs->getDeviceUsername($user, (int) $device->device_id)
         );
 
         $allowSavedKeys = (bool) config('webssh.allow_saved_keys', true);

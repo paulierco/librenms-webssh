@@ -15,6 +15,7 @@ use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
 use LibreNMS\Plugins\WebSsh\Services\KeyVault;
 use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
 use LibreNMS\Plugins\WebSsh\Services\TicketSigner;
+use LibreNMS\Plugins\WebSsh\Services\UserPreferences;
 use LibreNMS\Plugins\WebSsh\Tabs\WebSshTab;
 use LibreNMS\Plugins\WebSsh\WebSshServiceProvider;
 use Throwable;
@@ -78,6 +79,12 @@ final class WebSshDeviceController
         $reason = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', (string) $request->input('reason', '')));
         if (strlen($reason) > 120) {
             $reason = substr($reason, 0, 120);
+        }
+
+        // Remember the SSH username used for this device per user (never stores passwords).
+        $reqSshUser = trim((string) $request->input('ssh_user', ''));
+        if ($reqSshUser !== '' && $user !== null) {
+            app(UserPreferences::class)->rememberDeviceUsername($user, (int) $device->device_id, $reqSshUser);
         }
 
         $issued = TicketSigner::issue(
@@ -191,6 +198,8 @@ final class WebSshDeviceController
             });
         }
 
+        $prefs = app(UserPreferences::class);
+        $devUsers = $prefs->getDeviceUsernames($request->user());
         $out = [];
         foreach ($query->get() as $dev) {
             if (! Gate::allows('view', $dev)) {
@@ -206,6 +215,7 @@ final class WebSshDeviceController
                 'host' => $t['host'],
                 'port' => $t['port'],
                 'os' => (string) ($dev->os ?? ''),
+                'username' => $devUsers[(string) $dev->device_id] ?? '',
                 'ticket_url' => route('device.webssh.ticket', ['device' => $dev->device_id]),
             ];
         }
