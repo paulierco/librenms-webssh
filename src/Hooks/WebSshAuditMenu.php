@@ -14,9 +14,13 @@ final class WebSshAuditMenu extends \App\Plugins\Hooks\MenuEntryHook
 
     public function authorize(User $user): bool
     {
+        // LibreNMS MenuComposer invokes MenuEntryHook::authorize() without passing the
+        // authenticated user, so Laravel injects an empty User model. Read auth()->user().
+        $current = auth()->user();
+
         return WebSshServiceProvider::isEnabled()
             && config('webssh.audit_enabled', true)
-            && AccessGuard::canUse($user);
+            && AccessGuard::canUse($current);
     }
 
     public function data(): array

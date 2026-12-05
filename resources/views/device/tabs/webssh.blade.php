@@ -463,8 +463,11 @@
         syncResize();
     });
     document.getElementById('wssh-clear')?.addEventListener('click', () => term.clear());
-    document.getElementById('wssh-fullscreen')?.addEventListener('click', () => {
-        shellEl.classList.toggle('is-fullscreen');
+    const fsBtn = document.getElementById('wssh-fullscreen');
+    fsBtn?.addEventListener('click', () => {
+        const isFs = shellEl.classList.toggle('is-fullscreen');
+        fsBtn.innerHTML = isFs ? '<i class="fa fa-compress"></i> Exit fullscreen' : '<i class="fa fa-arrows-alt"></i>';
+        fsBtn.title = isFs ? 'Exit fullscreen' : 'Toggle fullscreen';
         setTimeout(syncResize, 40);
     });
     document.getElementById('wssh-download')?.addEventListener('click', () => {

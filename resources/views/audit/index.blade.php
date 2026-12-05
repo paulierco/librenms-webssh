@@ -30,6 +30,23 @@
                     </thead>
                     <tbody>
                         @forelse($rows as $row)
+                            @php
+                                $dur = (int) ($row['duration_s'] ?? 0);
+                                $durLabel = $dur >= 3600
+                                    ? sprintf('%dh %dm', intdiv($dur, 3600), intdiv($dur % 3600, 60))
+                                    : ($dur >= 60 ? sprintf('%dm %ds', intdiv($dur, 60), $dur % 60) : $dur.'s');
+                                $rawStatus = (string) ($row['status'] ?? '');
+                                $statusMap = [
+                                    'client_closed' => ['Closed', 'label-default'],
+                                    'closed' => ['Closed', 'label-default'],
+                                    'connected' => ['Active', 'label-success'],
+                                    'idle_timeout' => ['Idle timeout', 'label-warning'],
+                                    'auth_timeout' => ['Auth timeout', 'label-warning'],
+                                    'ssh_error' => ['SSH error', 'label-danger'],
+                                    'shell_error' => ['Shell error', 'label-danger'],
+                                ];
+                                $statusInfo = $statusMap[$rawStatus] ?? [$rawStatus !== '' ? $rawStatus : '—', 'label-default'];
+                            @endphp
                             <tr>
                                 <td class="text-nowrap">{{ isset($row['started_at']) ? str_replace(['T', 'Z'], [' ', ''], substr((string) $row['started_at'], 0, 19)) : '—' }}</td>
                                 <td>{{ $row['user'] ?? '—' }}</td>
@@ -43,8 +60,8 @@
                                 </td>
                                 <td><code>{{ ($row['host'] ?? '').':'.($row['port'] ?? 22) }}</code></td>
                                 <td>{{ $row['auth_method'] ?? '—' }}</td>
-                                <td class="text-nowrap">{{ (int) ($row['duration_s'] ?? 0) }}s</td>
-                                <td>{{ $row['status'] ?? '—' }}</td>
+                                <td class="text-nowrap">{{ $durLabel }}</td>
+                                <td><span class="label {{ $statusInfo[1] }}">{{ $statusInfo[0] }}</span></td>
                                 <td class="text-right text-nowrap">
                                     @if(!empty($row['has_transcript']) && !empty($row['session_id']))
                                         <a class="btn btn-default btn-xs" target="_blank" rel="noopener noreferrer" href="{{ route('webssh.transcript', ['session' => $row['session_id']]) }}">View</a>
