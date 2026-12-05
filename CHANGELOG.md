@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.8.3
+
+- Fix bottom terminal line clipping in the **Live Read-Only Watch** modal on both the device SSH tab and Session History page (move padding to an outer wrapper so `FitAddon` measures the exact inner terminal height, refit after modal layout, and auto-scroll to the bottom on new output).
+
 ## v0.8.2
 
 - Fix `DeviceGroup` eager-load query in **WebSSH — Bulk Runner** (`devices.device_id` qualified column name to prevent MySQL `Column 'device_id' in field list is ambiguous` error on `device_group_device` join).

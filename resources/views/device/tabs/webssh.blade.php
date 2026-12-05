@@ -683,12 +683,14 @@
 
 @include('webssh::partials.transcript-modal')
 <div id="wssh-watch-modal" style="position:fixed;inset:0;z-index:100000;background:rgba(15,20,30,.72);display:none;align-items:center;justify-content:center;padding:20px">
-    <div style="width:min(1000px,96vw);background:#15191f;color:#dce4f0;border:1px solid #3a4457;border-radius:8px;overflow:hidden;display:flex;flex-direction:column">
-        <div style="padding:10px 14px;background:#1e2430;border-bottom:1px solid #2b3240;display:flex;justify-content:space-between;align-items:center;gap:8px">
+    <div style="width:min(1040px,96vw);background:#15191f;color:#dce4f0;border:1px solid #3a4457;border-radius:8px;overflow:hidden;display:flex;flex-direction:column">
+        <div style="padding:10px 14px;background:#1e2430;border-bottom:1px solid #2b3240;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-shrink:0">
             <span><i class="fa fa-eye"></i> <strong id="wssh-watch-title">Live Read-Only Monitor</strong> <span class="label label-info" style="margin-left:6px">Read-only</span></span>
             <button type="button" id="wssh-watch-close" class="btn btn-default btn-xs">Close</button>
         </div>
-        <div id="wssh-watch-term" style="height:480px;padding:8px"></div>
+        <div style="height:min(540px,76vh);padding:10px 12px 14px;box-sizing:border-box;background:#15191f">
+            <div id="wssh-watch-term" style="width:100%;height:100%"></div>
+        </div>
     </div>
 </div>
 <script src="{{ route('webssh.asset', ['file' => 'xterm.min.js']) }}"></script>
@@ -1994,7 +1996,11 @@
         const fit = typeof FitCtor === 'function' ? new FitCtor() : null;
         if (fit) watchTerm.loadAddon(fit);
         watchTerm.open(watchTermEl);
-        if (fit) fit.fit();
+        if (fit) {
+            fit.fit();
+            requestAnimationFrame(() => { try { fit.fit(); watchTerm?.scrollToBottom(); } catch {} });
+            setTimeout(() => { try { fit.fit(); watchTerm?.scrollToBottom(); } catch {} }, 80);
+        }
         try {
             const resp = await fetch(watchBaseUrl + '/' + encodeURIComponent(sid) + '/watch', {
                 method: 'POST',
@@ -2006,8 +2012,11 @@
             watchWs.onmessage = (ev) => {
                 try {
                     const m = JSON.parse(ev.data);
-                    if (m.type === 'output' && typeof m.data === 'string') watchTerm.write(m.data);
-                    else if (m.type === 'closed' || m.type === 'error') watchTerm.writeln('\r\n\x1b[90m[' + (m.message || 'Session ended') + ']\x1b[0m');
+                    if (m.type === 'output' && typeof m.data === 'string') {
+                        watchTerm.write(m.data, () => watchTerm?.scrollToBottom());
+                    } else if (m.type === 'closed' || m.type === 'error') {
+                        watchTerm.writeln('\r\n\x1b[90m[' + (m.message || 'Session ended') + ']\x1b[0m');
+                    }
                 } catch {}
             };
         } catch (err) {
