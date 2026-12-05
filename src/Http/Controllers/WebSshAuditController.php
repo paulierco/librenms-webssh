@@ -89,6 +89,35 @@ final class WebSshAuditController
                 return response()->json(['sessions' => [], 'error' => 'Proxy unavailable'], 200);
             }
             $sessions = is_array($resp->json('sessions')) ? $resp->json('sessions') : [];
+            $deviceIdFilter = $request->query('device_id');
+            if ($deviceIdFilter !== null && is_numeric($deviceIdFilter) && (int) $deviceIdFilter > 0) {
+                $targetDevId = (int) $deviceIdFilter;
+                $sessions = array_values(array_filter(
+                    $sessions,
+                    static fn (array $s): bool => (int) ($s['device_id'] ?? 0) === $targetDevId
+                ));
+                if (! AccessGuard::isAdmin($user)) {
+                    // Non-admins can see who is connected to avoid conflicting edits, without exposing other users' watch/kill IDs.
+                    $sessions = array_map(static function (array $s) use ($user): array {
+                        if (! AccessGuard::canViewSession($user, $s)) {
+                            $s['can_watch'] = false;
+                            $s['session_id'] = null;
+                        } else {
+                            $s['can_watch'] = false;
+                        }
+
+                        return $s;
+                    }, $sessions);
+                } else {
+                    $sessions = array_map(static function (array $s): array {
+                        $s['can_watch'] = true;
+
+                        return $s;
+                    }, $sessions);
+                }
+
+                return response()->json(['sessions' => $sessions]);
+            }
             if (! AccessGuard::isAdmin($user)) {
                 $sessions = array_values(array_filter(
                     $sessions,

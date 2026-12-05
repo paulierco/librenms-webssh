@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.8.1
+
+- Show a live **Active SSH session on this device** banner right on the device's **SSH** tab whenever another user is connected to that device (excludes your own tab's sessions, auto-refreshes every 10s), with a one-click **Watch live (Read-only)** monitor modal for admins.
+
 ## v0.8.0
 
 - **Multi-Device Terminal Tabs + Broadcast Input:** Open *different* LibreNMS devices in adjacent tabs (`+ Open device…`) inside the same terminal window, with an optional **Broadcast input** toggle to send keystrokes to all connected tabs simultaneously.

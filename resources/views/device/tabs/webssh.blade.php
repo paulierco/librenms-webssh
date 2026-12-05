@@ -111,6 +111,7 @@
                     @if($target === null)
                         <div class="alert alert-warning">No resolvable management IP or hostname is configured for this device.</div>
                     @else
+                        <div id="wssh-device-active-banner" class="alert alert-info" style="padding:8px 12px;margin-bottom:10px;font-size:12px" hidden></div>
                         <form id="wssh-connect-form" autocomplete="off">
                             <div class="wssh-connect-bar">
                                 <div>
@@ -681,6 +682,15 @@
 </div>
 
 @include('webssh::partials.transcript-modal')
+<div id="wssh-watch-modal" style="position:fixed;inset:0;z-index:100000;background:rgba(15,20,30,.72);display:none;align-items:center;justify-content:center;padding:20px">
+    <div style="width:min(1000px,96vw);background:#15191f;color:#dce4f0;border:1px solid #3a4457;border-radius:8px;overflow:hidden;display:flex;flex-direction:column">
+        <div style="padding:10px 14px;background:#1e2430;border-bottom:1px solid #2b3240;display:flex;justify-content:space-between;align-items:center;gap:8px">
+            <span><i class="fa fa-eye"></i> <strong id="wssh-watch-title">Live Read-Only Monitor</strong> <span class="label label-info" style="margin-left:6px">Read-only</span></span>
+            <button type="button" id="wssh-watch-close" class="btn btn-default btn-xs">Close</button>
+        </div>
+        <div id="wssh-watch-term" style="height:480px;padding:8px"></div>
+    </div>
+</div>
 <script src="{{ route('webssh.asset', ['file' => 'xterm.min.js']) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'xterm-addon-fit.min.js']) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'xterm-addon-search.min.js']) }}"></script>
@@ -704,6 +714,9 @@
     const storeOsUserUrl = @json(route('webssh.os_usernames.store'));
     const deleteOsUserBaseUrl = @json(url('/plugin/webssh/os-usernames'));
     const searchDevicesUrl = @json(route('webssh.devices.search'));
+    const activeSessionsUrl = @json(route('webssh.active_sessions'));
+    const watchBaseUrl = @json(url('/plugin/webssh/active-sessions'));
+    const isAdminUser = @json($isAdmin);
     const librenmsUser = @json($librenmsUser);
     const deviceName = @json((string) $device->hostname);
     const defaultHost = @json(is_array($target) ? (string) ($target['host'] ?? '') : '');
@@ -1278,6 +1291,7 @@
             searchAddon: search,
             ws: null,
             log: [],
+            remoteSessionId: null,
             state: 'idle',
             statusText: 'Disconnected',
             hostKeyText: '',
@@ -1804,6 +1818,7 @@
                 let msg;
                 try { msg = JSON.parse(ev.data); } catch { return; }
                 if (msg.type === 'ready') {
+                    s.remoteSessionId = msg.session_id || null;
                     const authPayload = {
                         type: 'auth',
                         username,
@@ -1904,6 +1919,7 @@
             sock.onclose = () => {
                 if (s.state !== 'error') setSessionStatus(s, 'idle', 'Disconnected');
                 s.ws = null;
+                s.remoteSessionId = null;
                 if (s === activeSession) ws = null;
                 setTimeout(refreshHistory, 400);
             };
@@ -1912,6 +1928,95 @@
             setSessionStatus(s, 'error', 'Error');
         }
     });
+
+    // Live indicator of other active SSH sessions on this device + Read-only Watch monitor.
+    const activeBanner = document.getElementById('wssh-device-active-banner');
+    const watchModal = document.getElementById('wssh-watch-modal');
+    const watchTermEl = document.getElementById('wssh-watch-term');
+    const watchTitleEl = document.getElementById('wssh-watch-title');
+    let watchWs = null;
+    let watchTerm = null;
+
+    function closeWatchModal() {
+        if (watchWs) { try { watchWs.close(); } catch {} watchWs = null; }
+        if (watchTerm) { try { watchTerm.dispose(); } catch {} watchTerm = null; }
+        if (watchTermEl) watchTermEl.innerHTML = '';
+        if (watchModal) watchModal.style.display = 'none';
+    }
+    document.getElementById('wssh-watch-close')?.addEventListener('click', closeWatchModal);
+
+    async function pollDeviceActiveSessions() {
+        if (!activeBanner) return;
+        try {
+            const resp = await fetch(activeSessionsUrl + '?device_id=' + encodeURIComponent(String(deviceId)), {
+                headers: { 'Accept': 'application/json' },
+            });
+            if (!resp.ok) return;
+            const data = await resp.json();
+            const myIds = new Set(sessions.map((x) => x.remoteSessionId).filter(Boolean));
+            const others = (Array.isArray(data.sessions) ? data.sessions : [])
+                .filter((item) => !item.session_id || !myIds.has(item.session_id));
+            if (!others.length) {
+                activeBanner.hidden = true;
+                activeBanner.innerHTML = '';
+                return;
+            }
+            const lines = others.map((item) => {
+                const dur = fmtDuration(item.duration_s);
+                const reason = item.reason ? ' · <em>' + escHtml(item.reason) + '</em>' : '';
+                const watchBtn = (isAdminUser && item.can_watch && item.session_id)
+                    ? ` <button type="button" class="btn btn-info btn-xs" style="margin-left:8px" data-wssh-watch-live="${escHtml(item.session_id)}" data-label="${escHtml((item.user || '') + ' @ ' + deviceName)}"><i class="fa fa-eye"></i> Watch live (Read-only)</button>`
+                    : '';
+                return `<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;margin:2px 0">
+                    <span><i class="fa fa-user-circle"></i> <strong>${escHtml(item.user || 'Another user')}</strong> is currently connected (<code>${escHtml(item.ssh_user || 'ssh')}</code> · ${escHtml(dur)})${reason}</span>
+                    <span>${watchBtn}</span>
+                </div>`;
+            }).join('');
+            activeBanner.innerHTML = lines;
+            activeBanner.hidden = false;
+        } catch (e) {}
+    }
+
+    activeBanner?.addEventListener('click', async (e) => {
+        const btn = e.target.closest ? e.target.closest('[data-wssh-watch-live]') : null;
+        if (!btn || typeof window.Terminal !== 'function') return;
+        closeWatchModal();
+        const sid = btn.dataset.wsshWatchLive;
+        if (watchTitleEl) watchTitleEl.textContent = 'Monitoring: ' + (btn.dataset.label || deviceName);
+        if (watchModal) watchModal.style.display = 'flex';
+        watchTerm = new window.Terminal({
+            disableStdin: true,
+            cursorBlink: false,
+            fontSize,
+            theme: THEME_PALETTES[currentTheme] || THEME_PALETTES['iterm2-dark'],
+            scrollback: 3000,
+        });
+        const fit = typeof FitCtor === 'function' ? new FitCtor() : null;
+        if (fit) watchTerm.loadAddon(fit);
+        watchTerm.open(watchTermEl);
+        if (fit) fit.fit();
+        try {
+            const resp = await fetch(watchBaseUrl + '/' + encodeURIComponent(sid) + '/watch', {
+                method: 'POST',
+                headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.ticket) throw new Error('Unable to start watch session');
+            watchWs = new WebSocket(buildWsUrl(data.ws_path || @json($wsPath), data.ticket));
+            watchWs.onmessage = (ev) => {
+                try {
+                    const m = JSON.parse(ev.data);
+                    if (m.type === 'output' && typeof m.data === 'string') watchTerm.write(m.data);
+                    else if (m.type === 'closed' || m.type === 'error') watchTerm.writeln('\r\n\x1b[90m[' + (m.message || 'Session ended') + ']\x1b[0m');
+                } catch {}
+            };
+        } catch (err) {
+            watchTerm.writeln('\x1b[31mFailed to attach read-only monitor stream.\x1b[0m');
+        }
+    });
+
+    pollDeviceActiveSessions();
+    setInterval(pollDeviceActiveSessions, 10000);
 })();
 </script>
 </x-device.page>

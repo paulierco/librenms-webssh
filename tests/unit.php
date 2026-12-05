@@ -351,4 +351,7 @@ ok(str_contains($blade, 'wssh-add-device') && str_contains($blade, 'wssh-broadca
     && str_contains($bulkBlade, 'wssh-bulk-form'),
     'v0.8.0 UI controls present (multi-device tabs, broadcast, danger guard, iTerm2 importer, live watch, CSV export, bulk runner)');
 
+ok(str_contains($blade, 'wssh-device-active-banner') && str_contains($blade, 'wssh-watch-modal') && str_contains($blade, 'Watch live (Read-only)'),
+    'v0.8.1 device SSH tab active-session banner and read-only Watch monitor present');
+
 echo "All librenms-webssh PHP unit tests passed.\n";
