@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.8.9
+
+- Fix SFTP **Files** drawer overlapping behind terminal panes in fullscreen / split-screen mode (`flex-shrink: 0; position: relative; z-index: 20` on `.wssh-sftp-drawer`, `min-height: 0` on `.wssh-term-viewport`, and refit terminals on drawer toggle).
+
 ## v0.8.8
 
 - Fix Split-Screen layout jump & resize flicker when switching focus between a connected left pane and a disconnected right pane (keeps viewport height steady in split mode, keeps the connect bar visible until all visible panes are connected, and avoids redundant `FitAddon` resizes when focusing an already-visible pane).

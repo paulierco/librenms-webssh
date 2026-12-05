@@ -61,7 +61,7 @@
             .wssh-term-viewport { height:540px; padding:8px; }
             .wssh-term-shell.is-connected .wssh-term-viewport { height:575px; }
             .wssh-term-shell.is-split-active .wssh-term-viewport { height:540px; }
-            .wssh-term-shell.is-fullscreen .wssh-term-viewport { flex:1; height:auto; }
+            .wssh-term-shell.is-fullscreen .wssh-term-viewport { flex:1; height:auto; min-height:0; }
             .wssh-term-viewport.is-split { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
             .wssh-term-pane { width:100%; height:100%; min-width:0; min-height:0; overflow:hidden; }
             .wssh-term-viewport.is-split .wssh-term-pane { border:1px solid #2b3240; border-radius:4px; padding:4px; box-sizing:border-box; }
@@ -73,7 +73,7 @@
             .wssh-session-tab[data-state="connected"] .wssh-dot { background:#22c55e; }
             .wssh-session-tab[data-state="connecting"] .wssh-dot { background:#f59e0b; }
             .wssh-session-tab[data-state="error"] .wssh-dot { background:#ef4444; }
-            .wssh-sftp-drawer { padding:10px 12px; background:#1a202c; border-bottom:1px solid #2b3240; color:#dce4f0; font-size:12px; max-height:260px; overflow-y:auto; }
+            .wssh-sftp-drawer { padding:10px 12px; background:#1a202c; border-bottom:1px solid #2b3240; color:#dce4f0; font-size:12px; max-height:260px; overflow-y:auto; flex-shrink:0; position:relative; z-index:20; }
             .wssh-sftp-drawer[hidden] { display:none!important; }
             .wssh-sftp-drawer table { width:100%; font-size:11px; border-collapse:collapse; margin-top:6px; }
             .wssh-sftp-drawer th, .wssh-sftp-drawer td { padding:4px 6px; border-bottom:1px solid #2b3240; text-align:left; }
@@ -1691,8 +1691,12 @@
         if (!sftpDrawer) return;
         sftpDrawer.hidden = !sftpDrawer.hidden;
         if (!sftpDrawer.hidden) requestSftpList(sftpPathInput?.value || '.');
+        setTimeout(syncResize, 30);
     });
-    document.getElementById('wssh-sftp-close')?.addEventListener('click', () => { if (sftpDrawer) sftpDrawer.hidden = true; });
+    document.getElementById('wssh-sftp-close')?.addEventListener('click', () => {
+        if (sftpDrawer) sftpDrawer.hidden = true;
+        setTimeout(syncResize, 30);
+    });
     document.getElementById('wssh-sftp-go')?.addEventListener('click', () => requestSftpList(sftpPathInput?.value || '.'));
     document.getElementById('wssh-sftp-up')?.addEventListener('click', () => {
         const cur = (sftpPathInput?.value || '/').replace(/\/+$/, '');
