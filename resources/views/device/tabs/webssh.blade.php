@@ -86,6 +86,7 @@
             .wssh-dev-results button:hover { background:#2c3649; }
             .wssh-table { width:100%; font-size:12px; border-collapse:separate; border-spacing:0; }
             .wssh-table th { padding:7px 10px; border-bottom:1px solid var(--wssh-border); color:var(--wssh-muted); font-size:11px; text-align:left; }
+            .wssh-table th.text-right { text-align:right; }
             .wssh-table td { padding:7px 10px; border:0; }
             .wssh-table tbody tr:nth-child(even) td { background:var(--wssh-stripe); }
             .wssh-table tbody tr:hover td { background:var(--wssh-hover); }
@@ -434,8 +435,11 @@
                 {{-- Per-user settings & custom quick commands pane --}}
                 <div data-wssh-pane="settings" hidden>
                     <div class="wssh-settings-card">
-                        <h4>My terminal preferences</h4>
-                        <p class="text-muted" style="font-size:12px;margin-bottom:10px">Saved to your LibreNMS account so they follow you across browsers. Passwords and SSH keys are never stored.</p>
+                        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:4px">
+                            <h4 style="margin:0">My terminal preferences</h4>
+                            <a href="{{ route('webssh.settings.index') }}" class="btn btn-default btn-xs"><i class="fa fa-external-link"></i> Full settings (Backup, Templates &amp; iTerm2 import)</a>
+                        </div>
+                        <p class="text-muted" style="font-size:12px;margin-bottom:10px">Saved to your LibreNMS account so they follow you across browsers. Passwords and key passphrases are never stored.</p>
                         <form id="wssh-prefs-form" class="form-inline" style="display:flex;flex-wrap:wrap;gap:10px 14px;align-items:flex-end">
                             <div class="form-group">
                                 <label for="wssh-pref-user" style="display:block;font-size:11px">Default SSH username</label>
@@ -547,7 +551,7 @@
                             </div>
                             <div class="form-group">
                                 <label for="wssh-snip-cmd" style="display:block;font-size:11px">Command (multi-line &amp; <code>@{{var}}</code> supported)</label>
-                                <textarea id="wssh-snip-cmd" class="form-control input-sm" rows="2" maxlength="1024" placeholder="e.g. show interface @{{port}}" required style="width:320px"></textarea>
+                                <textarea id="wssh-snip-cmd" class="form-control input-sm" rows="1" maxlength="1024" placeholder="e.g. show interface @{{port}}" required style="width:320px;height:30px;min-height:30px;resize:vertical"></textarea>
                             </div>
                             <div class="form-group">
                                 <label for="wssh-snip-os" style="display:block;font-size:11px">Applies to OS</label>
@@ -683,21 +687,22 @@
                         <div class="table-responsive">
                             <table class="wssh-table" id="wssh-jumps-table">
                                 <thead>
-                                    <tr><th>Name</th><th>Host</th><th>Default user</th><th class="text-right">Action</th></tr>
+                                    <tr><th>Name</th><th>Host</th><th>Default user</th><th>Auto-jump subnets</th><th class="text-right">Action</th></tr>
                                 </thead>
                                 <tbody>
                                     @forelse($userJumpHosts as $jh)
                                         <tr data-jump-row="{{ $jh['id'] }}">
                                             <td><strong>{{ $jh['name'] }}</strong></td>
                                             <td><code>{{ $jh['host'] }}:{{ $jh['port'] }}</code></td>
-                                            <td>{{ $jh['username'] !== '' ? $jh['username'] : '—' }}</td>
+                                            <td>{{ $jh['username'] !== '' ? $jh['username'] : '—' }}@if(!empty($jh['saved_key_id'])) <span class="label label-default">Saved key</span>@endif</td>
+                                            <td>@if(!empty($jh['auto_subnets']))<code>{{ $jh['auto_subnets'] }}</code>@else<span class="text-muted">—</span>@endif</td>
                                             <td class="text-right text-nowrap">
                                                 <button type="button" class="btn btn-default btn-xs" data-wssh-edit-jump='@json($jh)'>Edit</button>
                                                 <button type="button" class="btn btn-danger btn-xs" data-wssh-del-jump="{{ $jh['id'] }}">Delete</button>
                                             </td>
                                         </tr>
                                     @empty
-                                        <tr data-jump-empty><td colspan="4" class="text-muted">No personal jump hosts saved yet.</td></tr>
+                                        <tr data-jump-empty><td colspan="5" class="text-muted">No personal jump hosts saved yet.</td></tr>
                                     @endforelse
                                 </tbody>
                             </table>
@@ -1252,7 +1257,9 @@
             if (tbody) {
                 const tr = document.createElement('tr');
                 tr.dataset.jumpRow = jh.id;
-                tr.innerHTML = `<td><strong>${escHtml(jh.name)}</strong></td><td><code>${escHtml(jh.host + ':' + jh.port)}</code></td><td>${jh.username ? escHtml(jh.username) : '—'}</td><td class="text-right text-nowrap"><button type="button" class="btn btn-default btn-xs" data-wssh-edit-jump="${escHtml(JSON.stringify(jh))}">Edit</button> <button type="button" class="btn btn-danger btn-xs" data-wssh-del-jump="${escHtml(jh.id)}">Delete</button></td>`;
+                const keyBadge = jh.saved_key_id ? ' <span class="label label-default">Saved key</span>' : '';
+                const subHtml = jh.auto_subnets ? `<code>${escHtml(jh.auto_subnets)}</code>` : '<span class="text-muted">—</span>';
+                tr.innerHTML = `<td><strong>${escHtml(jh.name)}</strong></td><td><code>${escHtml(jh.host + ':' + jh.port)}</code></td><td>${jh.username ? escHtml(jh.username) : '—'}${keyBadge}</td><td>${subHtml}</td><td class="text-right text-nowrap"><button type="button" class="btn btn-default btn-xs" data-wssh-edit-jump="${escHtml(JSON.stringify(jh))}">Edit</button> <button type="button" class="btn btn-danger btn-xs" data-wssh-del-jump="${escHtml(jh.id)}">Delete</button></td>`;
                 tbody.appendChild(tr);
             }
             if (jumpSelect) {

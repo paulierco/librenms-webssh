@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.8.18
+
+- Polish **My settings** UI on both the device tab and standalone **WebSSH — My Settings** page: right-align `Action` table headers, show `Saved key` badge and `Auto-jump subnets` column in the device tab's jump hosts table, align the Quick Commands row on one clean baseline, update the terminal preferences subtitle, and add a shortcut to **Full settings (Backup, Templates & iTerm2 import)**.
+
 ## v0.8.17
 
 - Keep the terminal header bar on a single compact row: show compact `⇄ via <Name>` and `🔒 Verified` badges (with full jump `host:port` and `SHA256:...` fingerprint on hover) and hide the duplicate IP when hostname equals IP.

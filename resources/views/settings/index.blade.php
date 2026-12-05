@@ -12,6 +12,7 @@
         .wssh-settings-card h4 { margin:0 0 10px; font-size:14px; font-weight:650; }
         .wssh-table { width:100%; font-size:12px; border-collapse:separate; border-spacing:0; }
         .wssh-table th { padding:7px 10px; border-bottom:1px solid var(--wssh-border); color:var(--wssh-muted); font-size:11px; text-align:left; }
+        .wssh-table th.text-right { text-align:right; }
         .wssh-table td { padding:7px 10px; border:0; }
         .wssh-table tbody tr:nth-child(even) td { background:var(--wssh-stripe); }
         .wssh-table tbody tr:hover td { background:var(--wssh-hover); }
@@ -150,7 +151,7 @@
                     </div>
                     <div class="form-group">
                         <label for="wssh-snip-cmd" style="display:block;font-size:11px">Command (supports multi-line &amp; <code>@{{var}}</code> placeholders)</label>
-                        <textarea id="wssh-snip-cmd" class="form-control input-sm" rows="2" maxlength="1024" placeholder="e.g. show interface @{{port}}" required style="width:320px"></textarea>
+                        <textarea id="wssh-snip-cmd" class="form-control input-sm" rows="1" maxlength="1024" placeholder="e.g. show interface @{{port}}" required style="width:320px;height:30px;min-height:30px;resize:vertical"></textarea>
                     </div>
                     <div class="form-group">
                         <label for="wssh-snip-os" style="display:block;font-size:11px">Applies to OS</label>
