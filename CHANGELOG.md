@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.8.15
+
+- Add **Edit** support for saved personal jump hosts in both **Overview → Plugins → WebSSH — My Settings** and the device tab's **My settings** pane (click **Edit** to populate the form and update in place without deleting).
+
 ## v0.8.14
 
 - Add a prominent inline **Reconnect** banner inside the terminal shell whenever a session disconnects or times out (includes an inline password input for password auth so you can reconnect directly even in **Fullscreen** mode, and 1-click reconnect when using a Saved SSH Key).

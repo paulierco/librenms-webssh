@@ -144,7 +144,7 @@ final class WebSshPreferencesController
         );
 
         try {
-            $jump = $jumps->store($request->user(), $request->only(['name', 'host', 'port', 'username', 'saved_key_id', 'auto_subnets']));
+            $jump = $jumps->store($request->user(), $request->only(['id', 'name', 'host', 'port', 'username', 'saved_key_id', 'auto_subnets']));
         } catch (InvalidArgumentException $e) {
             return response()->json(['error' => $e->getMessage()], 422);
         }

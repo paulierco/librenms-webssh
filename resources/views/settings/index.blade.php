@@ -248,6 +248,7 @@
                 <h4>My jump hosts (bastions)</h4>
                 <p class="text-muted" style="font-size:12px;margin-bottom:10px">Configure personal SSH jump servers (ProxyJump) to reach devices on isolated management networks. Admins can also define shared jump hosts via <code>WEBSSH_JUMP_HOSTS</code>.</p>
                 <form id="wssh-jump-form" class="form-inline" style="display:flex;flex-wrap:wrap;gap:8px 10px;align-items:flex-end;margin-bottom:12px">
+                    <input id="wssh-jh-id" type="hidden" value="">
                     <div class="form-group">
                         <label for="wssh-jh-name" style="display:block;font-size:11px">Name</label>
                         <input id="wssh-jh-name" type="text" class="form-control input-sm" maxlength="64" placeholder="e.g. DC1 Bastion" required style="width:155px">
@@ -279,7 +280,8 @@
                         <label for="wssh-jh-subnets" style="display:block;font-size:11px">Auto-jump subnets (CIDR, optional)</label>
                         <input id="wssh-jh-subnets" type="text" class="form-control input-sm" maxlength="256" placeholder="10.50.0.0/16, 192.168.4.0/24" style="width:205px">
                     </div>
-                    <button type="submit" class="btn btn-primary btn-sm"><i class="fa fa-plus"></i> Add jump host</button>
+                    <button type="submit" id="wssh-jh-submit" class="btn btn-primary btn-sm"><i class="fa fa-plus"></i> Add jump host</button>
+                    <button type="button" id="wssh-jh-cancel" class="btn btn-default btn-sm" hidden>Cancel</button>
                     <span id="wssh-jh-msg" style="font-size:12px"></span>
                 </form>
                 <div class="table-responsive">
@@ -294,7 +296,8 @@
                                     <td><code>{{ $jh['host'] }}:{{ $jh['port'] }}</code></td>
                                     <td>{{ $jh['username'] !== '' ? $jh['username'] : '—' }}@if(!empty($jh['saved_key_id'])) <span class="label label-default">Saved key</span>@endif</td>
                                     <td>@if(!empty($jh['auto_subnets']))<code>{{ $jh['auto_subnets'] }}</code>@else<span class="text-muted">—</span>@endif</td>
-                                    <td class="text-right">
+                                    <td class="text-right text-nowrap">
+                                        <button type="button" class="btn btn-default btn-xs" data-wssh-edit-jump='@json($jh)'>Edit</button>
                                         <button type="button" class="btn btn-danger btn-xs" data-wssh-del-jump="{{ $jh['id'] }}">Delete</button>
                                     </td>
                                 </tr>
@@ -622,16 +625,33 @@
         } catch (err) {}
     });
 
+    function resetJumpForm() {
+        if (document.getElementById('wssh-jh-id')) document.getElementById('wssh-jh-id').value = '';
+        document.getElementById('wssh-jh-name').value = '';
+        document.getElementById('wssh-jh-host').value = '';
+        document.getElementById('wssh-jh-port').value = '22';
+        document.getElementById('wssh-jh-user').value = '';
+        if (document.getElementById('wssh-jh-key')) document.getElementById('wssh-jh-key').value = '';
+        if (document.getElementById('wssh-jh-subnets')) document.getElementById('wssh-jh-subnets').value = '';
+        const submitBtn = document.getElementById('wssh-jh-submit');
+        if (submitBtn) submitBtn.innerHTML = '<i class="fa fa-plus"></i> Add jump host';
+        const cancelBtn = document.getElementById('wssh-jh-cancel');
+        if (cancelBtn) cancelBtn.hidden = true;
+    }
+    document.getElementById('wssh-jh-cancel')?.addEventListener('click', resetJumpForm);
+
     document.getElementById('wssh-jump-form')?.addEventListener('submit', async (e) => {
         e.preventDefault();
         const msgEl = document.getElementById('wssh-jh-msg');
         msgEl.className = 'text-muted';
         msgEl.textContent = 'Saving…';
+        const editId = document.getElementById('wssh-jh-id')?.value || '';
         try {
             const resp = await fetch(storeJumpUrl, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
                 body: JSON.stringify({
+                    id: editId || undefined,
                     name: document.getElementById('wssh-jh-name').value.trim(),
                     host: document.getElementById('wssh-jh-host').value.trim(),
                     port: Number(document.getElementById('wssh-jh-port').value) || 22,
@@ -643,24 +663,20 @@
             const data = await resp.json();
             if (!resp.ok || !data.jump) throw new Error(data.error || 'Could not save jump host');
             const jh = data.jump;
-            document.getElementById('wssh-jh-name').value = '';
-            document.getElementById('wssh-jh-host').value = '';
-            document.getElementById('wssh-jh-port').value = '22';
-            document.getElementById('wssh-jh-user').value = '';
-            if (document.getElementById('wssh-jh-key')) document.getElementById('wssh-jh-key').value = '';
-            if (document.getElementById('wssh-jh-subnets')) document.getElementById('wssh-jh-subnets').value = '';
+            resetJumpForm();
             const tbody = document.querySelector('#wssh-jumps-table tbody');
             tbody?.querySelector('[data-jump-empty]')?.remove();
+            tbody?.querySelector('[data-jump-row="' + jh.id + '"]')?.remove();
             if (tbody) {
                 const tr = document.createElement('tr');
                 tr.dataset.jumpRow = jh.id;
                 const keyBadge = jh.saved_key_id ? ' <span class="label label-default">Saved key</span>' : '';
                 const subHtml = jh.auto_subnets ? `<code>${escHtml(jh.auto_subnets)}</code>` : '<span class="text-muted">—</span>';
-                tr.innerHTML = `<td><strong>${escHtml(jh.name)}</strong></td><td><code>${escHtml(jh.host + ':' + jh.port)}</code></td><td>${jh.username ? escHtml(jh.username) : '—'}${keyBadge}</td><td>${subHtml}</td><td class="text-right"><button type="button" class="btn btn-danger btn-xs" data-wssh-del-jump="${escHtml(jh.id)}">Delete</button></td>`;
+                tr.innerHTML = `<td><strong>${escHtml(jh.name)}</strong></td><td><code>${escHtml(jh.host + ':' + jh.port)}</code></td><td>${jh.username ? escHtml(jh.username) : '—'}${keyBadge}</td><td>${subHtml}</td><td class="text-right text-nowrap"><button type="button" class="btn btn-default btn-xs" data-wssh-edit-jump="${escHtml(JSON.stringify(jh))}">Edit</button> <button type="button" class="btn btn-danger btn-xs" data-wssh-del-jump="${escHtml(jh.id)}">Delete</button></td>`;
                 tbody.appendChild(tr);
             }
             msgEl.className = 'text-success';
-            msgEl.textContent = 'Jump host saved.';
+            msgEl.textContent = editId ? 'Jump host updated.' : 'Jump host saved.';
             setTimeout(() => { msgEl.textContent = ''; }, 2500);
         } catch (err) {
             msgEl.className = 'text-danger';
@@ -669,6 +685,25 @@
     });
 
     document.getElementById('wssh-jumps-table')?.addEventListener('click', async (e) => {
+        const editBtn = e.target.closest ? e.target.closest('[data-wssh-edit-jump]') : null;
+        if (editBtn) {
+            try {
+                const jh = JSON.parse(editBtn.dataset.wsshEditJump);
+                if (document.getElementById('wssh-jh-id')) document.getElementById('wssh-jh-id').value = jh.id || '';
+                document.getElementById('wssh-jh-name').value = jh.name || '';
+                document.getElementById('wssh-jh-host').value = jh.host || '';
+                document.getElementById('wssh-jh-port').value = String(jh.port || 22);
+                document.getElementById('wssh-jh-user').value = jh.username || '';
+                if (document.getElementById('wssh-jh-key')) document.getElementById('wssh-jh-key').value = jh.saved_key_id || '';
+                if (document.getElementById('wssh-jh-subnets')) document.getElementById('wssh-jh-subnets').value = jh.auto_subnets || '';
+                const submitBtn = document.getElementById('wssh-jh-submit');
+                if (submitBtn) submitBtn.innerHTML = '<i class="fa fa-check"></i> Update jump host';
+                const cancelBtn = document.getElementById('wssh-jh-cancel');
+                if (cancelBtn) cancelBtn.hidden = false;
+                document.getElementById('wssh-jh-name').focus();
+            } catch {}
+            return;
+        }
         const btn = e.target.closest ? e.target.closest('[data-wssh-del-jump]') : null;
         if (!btn) return;
         const id = btn.dataset.wsshDelJump;

@@ -235,18 +235,28 @@ final class JumpHostStore
         return null;
     }
 
-    /** @return array{id:string,name:string,host:string,port:int,username:string,scope:string} */
+    /** @return array{id:string,name:string,host:string,port:int,username:string,saved_key_id:string,auto_subnets:string,scope:string} */
     public function store(User $user, array $input): array
     {
         if (! config('webssh.allow_user_jump_hosts', true)) {
             throw new InvalidArgumentException('User-saved jump hosts are disabled by the administrator.');
         }
         $existing = $this->userHosts($user);
-        if (count($existing) >= self::MAX_USER_JUMPS) {
-            throw new InvalidArgumentException('Maximum of '.self::MAX_USER_JUMPS.' saved jump hosts reached.');
-        }
         $clean = self::validate($input, 'user');
-        $existing[] = $clean;
+        $updated = false;
+        foreach ($existing as $idx => $item) {
+            if ($item['id'] === $clean['id']) {
+                $existing[$idx] = $clean;
+                $updated = true;
+                break;
+            }
+        }
+        if (! $updated) {
+            if (count($existing) >= self::MAX_USER_JUMPS) {
+                throw new InvalidArgumentException('Maximum of '.self::MAX_USER_JUMPS.' saved jump hosts reached.');
+            }
+            $existing[] = $clean;
+        }
         UserPref::setPref($user, self::PREF_KEY, $existing);
 
         return $clean;
