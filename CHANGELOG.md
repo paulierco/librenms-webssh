@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.8.14
+
+- Add a prominent inline **Reconnect** banner inside the terminal shell whenever a session disconnects or times out (includes an inline password input for password auth so you can reconnect directly even in **Fullscreen** mode, and 1-click reconnect when using a Saved SSH Key).
+
 ## v0.8.13
 
 - Fix `SSH error: Keepalive timeout` on MikroTik RouterOS and other network switches that ignore OpenSSH `keepalive@openssh.com` global requests by setting `ssh2` `keepaliveInterval` to `0` by default (opt-in via `WEBSSH_SSH_KEEPALIVE_MS` in `/etc/librenms-webssh-proxy.env`). Sessions remain cleanly governed by the 25s WebSocket heartbeat and `WEBSSH_IDLE_TIMEOUT` (60 min default).

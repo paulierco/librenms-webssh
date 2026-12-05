@@ -78,6 +78,8 @@
             .wssh-sftp-drawer table { width:100%; font-size:11px; border-collapse:collapse; margin-top:6px; }
             .wssh-sftp-drawer th, .wssh-sftp-drawer td { padding:4px 6px; border-bottom:1px solid #2b3240; text-align:left; }
             .wssh-sftp-drawer a { color:#79b8ff; cursor:pointer; }
+            .wssh-reconnect-bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:7px 12px; background:#231e24; border-bottom:1px solid #5a343b; color:#f3d2d6; font-size:12px; flex-shrink:0; position:relative; z-index:20; }
+            .wssh-reconnect-bar[hidden] { display:none!important; }
             .wssh-dev-search-wrap { position:relative; display:inline-block; }
             .wssh-dev-results { position:absolute; top:100%; left:0; margin-top:3px; min-width:260px; max-height:240px; overflow-y:auto; background:#1e2430; border:1px solid #3a4457; border-radius:6px; box-shadow:0 8px 22px rgba(0,0,0,.45); z-index:100001; }
             .wssh-dev-results button { display:flex; width:100%; justify-content:space-between; align-items:center; gap:8px; padding:5px 9px; border:0; background:transparent; color:#dce4f0; font-size:11px; text-align:left; cursor:pointer; }
@@ -339,6 +341,13 @@
                                 </div>
                                 <div id="wssh-sftp-status" style="font-size:11px;margin-top:4px;color:#93c5fd"></div>
                                 <div id="wssh-sftp-list"></div>
+                            </div>
+                            <div class="wssh-reconnect-bar" id="wssh-reconnect-bar" hidden>
+                                <span><i class="fa fa-plug"></i> <strong id="wssh-reconnect-msg">Session disconnected.</strong></span>
+                                <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap">
+                                    <input type="password" id="wssh-reconnect-pass" class="form-control input-sm" placeholder="Password to reconnect…" style="height:24px;font-size:11px;width:170px;background:#151921;color:#dce4f0;border-color:#5a343b">
+                                    <button type="button" id="wssh-reconnect-go" class="btn btn-primary btn-xs"><i class="fa fa-refresh"></i> Reconnect</button>
+                                </span>
                             </div>
                             <div class="wssh-search-bar" id="wssh-search-bar" hidden>
                                 <input type="search" id="wssh-search-input" placeholder="Search terminal output…" aria-label="Search terminal output">
@@ -854,6 +863,10 @@
     const btnDisconnect = document.getElementById('wssh-btn-disconnect');
     const barDisconnect = document.getElementById('wssh-bar-disconnect');
     const barReconnect = document.getElementById('wssh-bar-reconnect');
+    const reconnectBar = document.getElementById('wssh-reconnect-bar');
+    const reconnectMsgEl = document.getElementById('wssh-reconnect-msg');
+    const reconnectPassEl = document.getElementById('wssh-reconnect-pass');
+    const reconnectGoBtn = document.getElementById('wssh-reconnect-go');
     const sftpToggleBtn = document.getElementById('wssh-sftp-toggle');
     const sftpDrawer = document.getElementById('wssh-sftp-drawer');
     const sftpPathInput = document.getElementById('wssh-sftp-path');
@@ -1476,7 +1489,15 @@
         btnConnect.hidden = active;
         btnDisconnect.hidden = !active;
         if (barDisconnect) barDisconnect.hidden = (state !== 'connected');
-        if (barReconnect) barReconnect.hidden = (active || !activeSession.everConnected);
+        const showReconnect = (!active && activeSession.everConnected);
+        if (barReconnect) barReconnect.hidden = !showReconnect;
+        if (reconnectBar) {
+            reconnectBar.hidden = !showReconnect;
+            if (showReconnect) {
+                if (reconnectMsgEl) reconnectMsgEl.textContent = state === 'error' ? 'Session disconnected (error).' : 'Session disconnected.';
+                if (reconnectPassEl) reconnectPassEl.hidden = (authMode.value !== 'password');
+            }
+        }
         if (sftpToggleBtn) sftpToggleBtn.hidden = (state !== 'connected');
         if (sftpDrawer && state !== 'connected') sftpDrawer.hidden = true;
         const visibleSessions = sessions.filter((x) => !x.pane.hidden);
@@ -1834,12 +1855,33 @@
     }
     btnDisconnect.addEventListener('click', doDisconnect);
     barDisconnect?.addEventListener('click', doDisconnect);
-    barReconnect?.addEventListener('click', () => {
-        form.hidden = false;
+    function triggerReconnect() {
         if (authMode.value === 'saved_key' && savedKeySelect?.value) {
             form.requestSubmit();
-        } else {
-            document.getElementById('wssh-pass')?.focus();
+            return;
+        }
+        if (authMode.value === 'password') {
+            const inlinePw = reconnectPassEl?.value || '';
+            if (inlinePw) {
+                document.getElementById('wssh-pass').value = inlinePw;
+                reconnectPassEl.value = '';
+                form.requestSubmit();
+                return;
+            }
+            if (reconnectBar && !reconnectBar.hidden && reconnectPassEl && !reconnectPassEl.hidden) {
+                reconnectPassEl.focus();
+                return;
+            }
+        }
+        form.hidden = false;
+        document.getElementById('wssh-pass')?.focus();
+    }
+    barReconnect?.addEventListener('click', triggerReconnect);
+    reconnectGoBtn?.addEventListener('click', triggerReconnect);
+    reconnectPassEl?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            triggerReconnect();
         }
     });
     document.getElementById('wssh-trust-new-key')?.addEventListener('click', () => {
