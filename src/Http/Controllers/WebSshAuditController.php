@@ -22,7 +22,7 @@ final class WebSshAuditController
         );
 
         $filter = trim((string) $request->query('q', ''));
-        $rows = $reader->recent(null, 150);
+        $rows = $reader->recent(null, 150, $request->user());
         if ($filter !== '') {
             $needle = strtolower($filter);
             $rows = array_values(array_filter($rows, static function (array $row) use ($needle): bool {
@@ -36,17 +36,24 @@ final class WebSshAuditController
         return view('webssh::audit.index', [
             'rows' => $rows,
             'search' => $filter,
+            'isAdmin' => AccessGuard::isAdmin($request->user()),
         ]);
     }
 
     public function transcript(string $session, Request $request, AuditLogReader $reader): Response
     {
+        $user = $request->user();
         abort_unless(
             WebSshServiceProvider::isEnabled()
             && config('webssh.audit_enabled', true)
-            && AccessGuard::canUse($request->user()),
+            && AccessGuard::canUse($user),
             403
         );
+
+        if (! AccessGuard::isAdmin($user)) {
+            $record = $reader->findSession($session);
+            abort_unless($record !== null && AccessGuard::canViewSession($user, $record), 403);
+        }
 
         $content = $reader->readTranscript($session);
         abort_if($content === null, 404);

@@ -3,7 +3,12 @@
 @section('content')
 <div class="container-fluid" style="max-width:1350px;margin:22px auto">
     <div class="panel panel-default">
-        <div class="panel-heading"><strong>WebSSH — Session History &amp; Audit Log</strong></div>
+        <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+            <strong>WebSSH — Session History &amp; Audit Log</strong>
+            <span class="label {{ !empty($isAdmin) ? 'label-info' : 'label-default' }}">
+                {{ !empty($isAdmin) ? 'Admin view · All users' : 'Your sessions only' }}
+            </span>
+        </div>
         <div class="panel-body">
             <form method="GET" action="{{ route('webssh.history') }}" class="form-inline" style="margin-bottom:14px;display:flex;flex-wrap:wrap;gap:8px;align-items:center">
                 <label class="sr-only" for="wssh-audit-q">Filter sessions</label>
@@ -64,7 +69,11 @@
                                 <td><span class="label {{ $statusInfo[1] }}">{{ $statusInfo[0] }}</span></td>
                                 <td class="text-right text-nowrap">
                                     @if(!empty($row['has_transcript']) && !empty($row['session_id']))
-                                        <a class="btn btn-default btn-xs" target="_blank" rel="noopener noreferrer" href="{{ route('webssh.transcript', ['session' => $row['session_id']]) }}">View</a>
+                                        <button type="button" class="btn btn-default btn-xs"
+                                                data-wssh-view-transcript
+                                                data-url="{{ route('webssh.transcript', ['session' => $row['session_id']]) }}"
+                                                data-download="{{ route('webssh.transcript', ['session' => $row['session_id'], 'download' => 1]) }}"
+                                                data-label="{{ ($row['hostname'] ?? 'Device').' · '.($row['user'] ?? '').' · '.substr((string) ($row['started_at'] ?? ''), 0, 19) }}">View</button>
                                         <a class="btn btn-default btn-xs" href="{{ route('webssh.transcript', ['session' => $row['session_id'], 'download' => 1]) }}">Download</a>
                                     @else
                                         <span class="text-muted">—</span>
@@ -80,4 +89,5 @@
         </div>
     </div>
 </div>
+@include('webssh::partials.transcript-modal')
 @endsection

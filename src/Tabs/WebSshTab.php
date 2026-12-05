@@ -12,6 +12,7 @@ use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\AuditLogReader;
 use LibreNMS\Plugins\WebSsh\Services\CommandSnippets;
 use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
+use LibreNMS\Plugins\WebSsh\Services\UserPreferences;
 use LibreNMS\Plugins\WebSsh\WebSshServiceProvider;
 
 final class WebSshTab implements DeviceTab
@@ -35,18 +36,33 @@ final class WebSshTab implements DeviceTab
 
         $resolver = app(TargetResolver::class);
         $target = $resolver->resolve($device);
+        $user = $request->user();
+        $prefs = app(UserPreferences::class);
+        $userSettings = $prefs->getSettings($user);
+        $allUserSnippets = $prefs->getSnippets($user);
+        $customSnippets = UserPreferences::snippetsForOs($allUserSnippets, $device->os ?? null);
         $history = config('webssh.audit_enabled', true)
-            ? app(AuditLogReader::class)->recent((int) $device->device_id, 30)
+            ? app(AuditLogReader::class)->recent((int) $device->device_id, 30, $user)
             : [];
+
+        $defaultUser = $userSettings['default_username'] !== ''
+            ? $userSettings['default_username']
+            : (string) ($user?->username ?? '');
 
         return [
             'target' => $target,
             'snippets' => CommandSnippets::forOs($device->os ?? null),
-            'defaultUser' => (string) ($request->user()?->username ?? ''),
+            'customSnippets' => $customSnippets,
+            'allUserSnippets' => $allUserSnippets,
+            'userSettings' => $userSettings,
+            'themes' => UserPreferences::THEMES,
+            'osGroups' => UserPreferences::OS_GROUPS,
+            'defaultUser' => $defaultUser,
             'wsPath' => (string) config('webssh.ws_path', '/plugin/webssh/ws'),
             'idleTimeout' => (int) config('webssh.idle_timeout_seconds', 900),
             'allowLegacyCrypto' => (bool) config('webssh.allow_legacy_crypto', true),
             'auditEnabled' => (bool) config('webssh.audit_enabled', true),
+            'isAdmin' => AccessGuard::isAdmin($user),
             'history' => $history,
         ];
     }

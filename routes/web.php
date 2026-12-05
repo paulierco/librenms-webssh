@@ -6,6 +6,7 @@ use Illuminate\Support\Facades\Route;
 use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshAssetController;
 use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshAuditController;
 use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshDeviceController;
+use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshPreferencesController;
 
 // Device tab view + short-lived signed WebSocket ticket endpoint.
 Route::middleware(['web', 'auth'])->group(function (): void {
@@ -16,6 +17,20 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::post('/device/{device}/webssh/ticket', [WebSshDeviceController::class, 'ticket'])
         ->whereNumber('device')
         ->name('device.webssh.ticket');
+
+    Route::get('/device/{device}/webssh/history', [WebSshDeviceController::class, 'history'])
+        ->whereNumber('device')
+        ->name('device.webssh.history');
+
+    Route::post('/plugin/webssh/settings', [WebSshPreferencesController::class, 'saveSettings'])
+        ->name('webssh.settings.save');
+
+    Route::post('/plugin/webssh/snippets', [WebSshPreferencesController::class, 'storeSnippet'])
+        ->name('webssh.snippets.store');
+
+    Route::delete('/plugin/webssh/snippets/{id}', [WebSshPreferencesController::class, 'destroySnippet'])
+        ->where('id', '[a-f0-9]{12,24}')
+        ->name('webssh.snippets.destroy');
 
     Route::get('/plugin/webssh/history', [WebSshAuditController::class, 'index'])
         ->name('webssh.history');

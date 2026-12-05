@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.3.0
+
+- Add **My settings** sub-tab stored server-side in LibreNMS's `users_prefs` table (default SSH username, terminal color theme, font size, copy-on-select) so preferences follow each user across browsers.
+- Add per-user **Custom Quick Commands** manager (label, command, OS filter: All / RouterOS / OmniSwitch / Cisco / Junos / Linux) shown at the top of the Quick Commands dropdown.
+- Add 4 terminal color themes (*Tokyo Night*, *Classic Black*, *Solarized Dark*, *Light*) applied live.
+- Enforce admin-sees-all / non-admin-sees-own session history and transcript access scoping (`AccessGuard::canViewSession()`).
+- Add live-refreshing device **Session history** tab (updates automatically on disconnect without page reload) and a live session duration timer (`00:00`) in the terminal bar.
+- Add an inline **Session Transcript Modal** with live line filtering across both the device tab and **Overview → Plugins → WebSSH — Session History**.
+
 ## v0.2.2
 
 - Fix fullscreen terminal sitting behind LibreNMS's sticky top navbar by raising `.wssh-term-shell.is-fullscreen` to `z-index: 99999`, edge-to-edge `inset: 0`, and locking background page scroll while fullscreen.

@@ -7,12 +7,14 @@ require_once __DIR__.'/../src/Services/TargetResolver.php';
 require_once __DIR__.'/../src/Services/TicketSigner.php';
 require_once __DIR__.'/../src/Services/CommandSnippets.php';
 require_once __DIR__.'/../src/Services/AuditLogReader.php';
+require_once __DIR__.'/../src/Services/UserPreferences.php';
 
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\AuditLogReader;
 use LibreNMS\Plugins\WebSsh\Services\CommandSnippets;
 use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
 use LibreNMS\Plugins\WebSsh\Services\TicketSigner;
+use LibreNMS\Plugins\WebSsh\Services\UserPreferences;
 
 $GLOBALS['wssh_cfg'] = [
     'webssh.secret' => str_repeat('s', 40),
@@ -133,11 +135,53 @@ foreach (['xterm.min.js', 'xterm-addon-fit.min.js', 'xterm-addon-search.min.js',
         "bundled asset {$asset} exists");
 }
 
-// 7. v0.2.0 UI structural checks.
+// 7. v0.3.0: Admin vs non-admin session visibility + UserPreferences validation & OS filtering.
+$nonAdmin = new class {
+    public int $user_id = 5;
+    public string $username = 'netops';
+    public function hasRole(string $r): bool { return false; }
+};
+$aliceSession = ['uid' => 1, 'user' => 'alice', 'session_id' => '11111111-2222-3333-4444-555555555555'];
+$netopsSession = ['uid' => 5, 'user' => 'netops', 'session_id' => '22222222-2222-3333-4444-555555555555'];
+ok(AccessGuard::isAdmin($admin) === true && AccessGuard::isAdmin($nonAdmin) === false,
+    'AccessGuard distinguishes admin vs non-admin WebSSH users');
+ok(AccessGuard::canViewSession($admin, $netopsSession) === true
+    && AccessGuard::canViewSession($nonAdmin, $netopsSession) === true
+    && AccessGuard::canViewSession($nonAdmin, $aliceSession) === false,
+    'admins see all sessions while non-admins see only their own');
+
+$normSettings = UserPreferences::normalizeSettings([
+    'default_username' => '  opsadmin ',
+    'font_size' => 99,
+    'theme' => 'solarized-dark',
+    'copy_on_select' => false,
+]);
+ok($normSettings['default_username'] === 'opsadmin' && $normSettings['font_size'] === 22
+    && $normSettings['theme'] === 'solarized-dark' && $normSettings['copy_on_select'] === false,
+    'UserPreferences::normalizeSettings clamps font size and validates theme/username');
+
+$sAll = UserPreferences::validateSnippet(['label' => 'Ping', 'command' => 'ping 1.1.1.1', 'os' => 'all']);
+$sRos = UserPreferences::validateSnippet(['label' => 'BGP', 'command' => '/routing bgp session print', 'os' => 'routeros']);
+$sAos = UserPreferences::validateSnippet(['label' => 'LAG', 'command' => 'show linkagg', 'os' => 'aos']);
+$forRos = UserPreferences::snippetsForOs([$sAll, $sRos, $sAos], 'routeros');
+ok(count($forRos) === 2 && $forRos[0]['label'] === 'Ping' && $forRos[1]['label'] === 'BGP',
+    'UserPreferences::snippetsForOs matches All + matching OS group only');
+
+try {
+    UserPreferences::validateSnippet(['label' => 'Bad', 'command' => "line1\nline2", 'os' => 'all']);
+    ok(false, 'multiline snippet rejected');
+} catch (InvalidArgumentException) {
+    ok(true, 'multiline snippet rejected');
+}
+
+// 8. v0.2.0 / v0.3.0 UI structural checks.
 $blade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/webssh.blade.php');
+$modalBlade = (string) file_get_contents(__DIR__.'/../resources/views/partials/transcript-modal.blade.php');
 ok(str_contains($blade, 'wssh-bar-disconnect') && str_contains($blade, 'wssh-search-bar')
     && str_contains($blade, 'wssh-copy-toggle') && str_contains($blade, 'wssh-paste')
-    && str_contains($blade, 'beforeunload') && str_contains($blade, 'wssh_font_size'),
-    'v0.2.0 terminal UX controls present (auto-collapse disconnect, search, copy-on-select, paste, leave guard, preferences)');
+    && str_contains($blade, 'beforeunload') && str_contains($blade, 'wssh-prefs-form')
+    && str_contains($blade, 'wssh-snippet-form') && str_contains($blade, 'wssh-timer')
+    && str_contains($modalBlade, 'wssh-transcript-modal'),
+    'v0.3.0 UI controls present (My settings, custom quick commands, themes, timer, live history, transcript modal)');
 
 echo "All librenms-webssh PHP unit tests passed.\n";

@@ -5,11 +5,17 @@
 @php
     $target = $data['target'] ?? null;
     $snippets = $data['snippets'] ?? [];
+    $customSnippets = $data['customSnippets'] ?? [];
+    $allUserSnippets = $data['allUserSnippets'] ?? [];
+    $userSettings = $data['userSettings'] ?? \LibreNMS\Plugins\WebSsh\Services\UserPreferences::defaults();
+    $themes = $data['themes'] ?? \LibreNMS\Plugins\WebSsh\Services\UserPreferences::THEMES;
+    $osGroups = $data['osGroups'] ?? \LibreNMS\Plugins\WebSsh\Services\UserPreferences::OS_GROUPS;
     $history = $data['history'] ?? [];
     $defaultUser = $data['defaultUser'] ?? '';
     $wsPath = $data['wsPath'] ?? '/plugin/webssh/ws';
     $allowLegacy = !empty($data['allowLegacyCrypto']);
     $auditEnabled = !empty($data['auditEnabled']);
+    $isAdmin = !empty($data['isAdmin']);
 @endphp
 <link rel="stylesheet" href="{{ route('webssh.asset', ['file' => 'xterm.css']) }}">
 <div class="row" data-webssh-root>
@@ -23,7 +29,7 @@
             .dark .wssh-status[data-state="connected"] { color:#62c462; }
             .wssh-status[data-state="connecting"] { background:rgba(217,130,43,.16); color:#b4690e; }
             .wssh-status[data-state="error"] { background:rgba(201,48,44,.15); color:#c9302c; }
-            .wssh-tabs { display:flex; gap:8px; margin-bottom:12px; border-bottom:1px solid var(--wssh-border); padding-bottom:8px; }
+            .wssh-tabs { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; border-bottom:1px solid var(--wssh-border); padding-bottom:8px; }
             .wssh-tabs button { padding:6px 13px; border:1px solid var(--wssh-border); background:var(--wssh-card); color:var(--wssh-ink); border-radius:6px; font-weight:600; font-size:12px; cursor:pointer; }
             .wssh-tabs button[aria-selected="true"] { background:#eaf4ff; border-color:#84baf2; color:#146bad; }
             .dark .wssh-tabs button[aria-selected="true"] { background:#3e444c; border-color:#4f565d; color:#f9fafb; }
@@ -37,8 +43,9 @@
             .wssh-search-bar { display:flex; flex-wrap:wrap; gap:6px; align-items:center; padding:6px 12px; background:#1a202c; border-bottom:1px solid #2b3240; color:#c8d3e3; font-size:12px; }
             .wssh-search-bar[hidden] { display:none!important; }
             .wssh-search-bar input { background:#151921; color:#dce4f0; border:1px solid #3a4457; border-radius:4px; padding:3px 8px; font-size:12px; width:220px; }
-            .wssh-toast { font-size:11px; color:#62c462; margin-left:4px; opacity:0; transition:opacity .2s ease; }
+            .wssh-toast { font-size:11px; color:#62c462; margin-left:6px; opacity:0; transition:opacity .2s ease; }
             .wssh-toast.is-visible { opacity:1; }
+            .wssh-timer { font-size:11px; opacity:.75; margin-left:8px; font-variant-numeric:tabular-nums; }
             .wssh-term-viewport { height:520px; padding:8px; }
             .wssh-term-shell.is-connected .wssh-term-viewport { height:575px; }
             .wssh-term-shell.is-fullscreen .wssh-term-viewport { flex:1; height:auto; }
@@ -49,6 +56,8 @@
             .wssh-table tbody tr:hover td { background:var(--wssh-hover); }
             .wssh-table tbody tr td:first-child { border-radius:5px 0 0 5px; }
             .wssh-table tbody tr td:last-child { border-radius:0 5px 5px 0; }
+            .wssh-settings-card { border:1px solid var(--wssh-border); border-radius:8px; padding:14px 16px; margin-bottom:14px; background:var(--wssh-card); }
+            .wssh-settings-card h4 { margin:0 0 10px; font-size:14px; font-weight:650; }
         </style>
 
         <div class="panel panel-default wssh-wrap">
@@ -68,8 +77,9 @@
                 <div class="wssh-tabs" role="tablist">
                     <button type="button" role="tab" aria-selected="true" data-wssh-tab="terminal"><i class="fa fa-terminal"></i> Terminal</button>
                     @if($auditEnabled)
-                        <button type="button" role="tab" aria-selected="false" data-wssh-tab="history"><i class="fa fa-history"></i> Session history ({{ count($history) }})</button>
+                        <button type="button" role="tab" aria-selected="false" data-wssh-tab="history"><i class="fa fa-history"></i> Session history (<span id="wssh-history-count">{{ count($history) }}</span>)</button>
                     @endif
+                    <button type="button" role="tab" aria-selected="false" data-wssh-tab="settings"><i class="fa fa-sliders"></i> My settings</button>
                 </div>
 
                 {{-- Terminal pane --}}
@@ -132,19 +142,27 @@
                                     <i class="fa fa-terminal"></i>
                                     <strong style="margin-left:4px">{{ $device->hostname }}</strong>
                                     <span style="opacity:.65;margin-left:6px">{{ $target['host'] }}</span>
+                                    <span class="wssh-timer" id="wssh-timer" hidden>00:00</span>
                                     <span class="wssh-toast" id="wssh-toast" aria-live="polite"></span>
                                 </span>
                                 <div class="wssh-term-bar-actions">
-                                    @if(count($snippets) > 0)
-                                        <select id="wssh-snippet" class="form-control input-sm" style="height:26px;padding:2px 6px;font-size:11px;width:auto;background:#151921;color:#d6e0f0;border-color:#3a4457" title="Send a quick diagnostic command">
-                                            <option value="">Quick commands…</option>
-                                            @foreach($snippets as $snip)
-                                                <option value="{{ $snip['command'] }}">{{ $snip['label'] }} — {{ $snip['command'] }}</option>
+                                    <select id="wssh-snippet" class="form-control input-sm" style="height:26px;padding:2px 6px;font-size:11px;width:auto;background:#151921;color:#d6e0f0;border-color:#3a4457" title="Send a quick diagnostic command">
+                                        <option value="">Quick commands…</option>
+                                        <optgroup id="wssh-custom-optgroup" label="My custom commands" @if(count($customSnippets) === 0) hidden @endif>
+                                            @foreach($customSnippets as $snip)
+                                                <option value="{{ $snip['command'] }}" data-custom-id="{{ $snip['id'] }}">{{ $snip['label'] }} — {{ $snip['command'] }}</option>
                                             @endforeach
-                                        </select>
-                                    @endif
+                                        </optgroup>
+                                        @if(count($snippets) > 0)
+                                            <optgroup label="Built-in OS commands">
+                                                @foreach($snippets as $snip)
+                                                    <option value="{{ $snip['command'] }}">{{ $snip['label'] }} — {{ $snip['command'] }}</option>
+                                                @endforeach
+                                            </optgroup>
+                                        @endif
+                                    </select>
                                     <button type="button" class="btn btn-default btn-xs" id="wssh-search-toggle" title="Find in terminal (Ctrl+F)"><i class="fa fa-search"></i></button>
-                                    <button type="button" class="btn btn-default btn-xs" id="wssh-copy-toggle" aria-pressed="true" title="Automatically copy highlighted terminal text">Copy-on-select: On</button>
+                                    <button type="button" class="btn btn-default btn-xs" id="wssh-copy-toggle" aria-pressed="{{ !empty($userSettings['copy_on_select']) ? 'true' : 'false' }}" title="Automatically copy highlighted terminal text">Copy-on-select: {{ !empty($userSettings['copy_on_select']) ? 'On' : 'Off' }}</button>
                                     <button type="button" class="btn btn-default btn-xs" id="wssh-paste" title="Paste clipboard into terminal"><i class="fa fa-clipboard"></i> Paste</button>
                                     <button type="button" class="btn btn-default btn-xs" id="wssh-font-dec" title="Decrease font size">A−</button>
                                     <button type="button" class="btn btn-default btn-xs" id="wssh-font-inc" title="Increase font size">A+</button>
@@ -171,54 +189,150 @@
                 {{-- Device session history pane --}}
                 @if($auditEnabled)
                 <div data-wssh-pane="history" hidden>
-                    @if(count($history) === 0)
-                        <p class="text-muted">No recorded SSH sessions for this device yet.</p>
-                    @else
+                    <p class="text-muted" style="font-size:12px;margin-bottom:10px">
+                        {{ $isAdmin ? 'Admin view: showing all users’ recorded sessions on this device.' : 'Showing your recorded sessions on this device.' }}
+                    </p>
+                    <div id="wssh-history-container">
+                        @if(count($history) === 0)
+                            <p class="text-muted">No recorded SSH sessions for this device yet.</p>
+                        @else
+                            <div class="table-responsive">
+                                <table class="wssh-table">
+                                    <thead>
+                                        <tr>
+                                            <th>Started (UTC)</th>
+                                            <th>LibreNMS user</th>
+                                            <th>SSH user</th>
+                                            <th>Target</th>
+                                            <th>Auth</th>
+                                            <th>Duration</th>
+                                            <th>Status</th>
+                                            <th class="text-right">Transcript</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach($history as $row)
+                                            @php
+                                                $dur = (int) ($row['duration_s'] ?? 0);
+                                                $durLabel = $dur >= 3600
+                                                    ? sprintf('%dh %dm', intdiv($dur, 3600), intdiv($dur % 3600, 60))
+                                                    : ($dur >= 60 ? sprintf('%dm %ds', intdiv($dur, 60), $dur % 60) : $dur.'s');
+                                            @endphp
+                                            <tr>
+                                                <td class="text-nowrap">{{ isset($row['started_at']) ? str_replace(['T', 'Z'], [' ', ''], substr((string) $row['started_at'], 0, 19)) : '—' }}</td>
+                                                <td>{{ $row['user'] ?? '—' }}</td>
+                                                <td><code>{{ $row['ssh_user'] ?? '—' }}</code></td>
+                                                <td><code>{{ ($row['host'] ?? '').':'.($row['port'] ?? 22) }}</code></td>
+                                                <td>{{ $row['auth_method'] ?? '—' }}</td>
+                                                <td class="text-nowrap">{{ $durLabel }}</td>
+                                                <td>{{ $row['status'] ?? '—' }}</td>
+                                                <td class="text-right text-nowrap">
+                                                    @if(!empty($row['has_transcript']) && !empty($row['session_id']))
+                                                        <button type="button" class="btn btn-default btn-xs"
+                                                                data-wssh-view-transcript
+                                                                data-url="{{ route('webssh.transcript', ['session' => $row['session_id']]) }}"
+                                                                data-download="{{ route('webssh.transcript', ['session' => $row['session_id'], 'download' => 1]) }}"
+                                                                data-label="{{ $device->hostname.' · '.($row['user'] ?? '').' · '.substr((string) ($row['started_at'] ?? ''), 0, 19) }}">View</button>
+                                                        <a class="btn btn-default btn-xs" href="{{ route('webssh.transcript', ['session' => $row['session_id'], 'download' => 1]) }}">Download</a>
+                                                    @else
+                                                        <span class="text-muted">—</span>
+                                                    @endif
+                                                </td>
+                                            </tr>
+                                        @endforeach
+                                    </tbody>
+                                </table>
+                            </div>
+                        @endif
+                    </div>
+                </div>
+                @endif
+
+                {{-- Per-user settings & custom quick commands pane --}}
+                <div data-wssh-pane="settings" hidden>
+                    <div class="wssh-settings-card">
+                        <h4>My terminal preferences</h4>
+                        <p class="text-muted" style="font-size:12px;margin-bottom:10px">Saved to your LibreNMS account so they follow you across browsers. Passwords and SSH keys are never stored.</p>
+                        <form id="wssh-prefs-form" class="form-inline" style="display:flex;flex-wrap:wrap;gap:10px 14px;align-items:flex-end">
+                            <div class="form-group">
+                                <label for="wssh-pref-user" style="display:block;font-size:11px">Default SSH username</label>
+                                <input id="wssh-pref-user" type="text" class="form-control input-sm" maxlength="128" value="{{ $userSettings['default_username'] }}" placeholder="Leave blank for LibreNMS username" style="width:210px">
+                            </div>
+                            <div class="form-group">
+                                <label for="wssh-pref-theme" style="display:block;font-size:11px">Terminal color theme</label>
+                                <select id="wssh-pref-theme" class="form-control input-sm">
+                                    @foreach($themes as $themeKey => $themeLabel)
+                                        <option value="{{ $themeKey }}" @selected(($userSettings['theme'] ?? 'tokyo-night') === $themeKey)>{{ $themeLabel }}</option>
+                                    @endforeach
+                                </select>
+                            </div>
+                            <div class="form-group">
+                                <label for="wssh-pref-font" style="display:block;font-size:11px">Font size (px)</label>
+                                <input id="wssh-pref-font" type="number" class="form-control input-sm" min="10" max="22" value="{{ (int) ($userSettings['font_size'] ?? 13) }}" style="width:85px">
+                            </div>
+                            <div class="checkbox" style="margin-bottom:5px">
+                                <label style="font-size:12px">
+                                    <input id="wssh-pref-copy" type="checkbox" @checked(!empty($userSettings['copy_on_select']))> Copy on select
+                                </label>
+                            </div>
+                            <button type="submit" class="btn btn-primary btn-sm">Save preferences</button>
+                            <span id="wssh-prefs-msg" class="text-success" style="font-size:12px"></span>
+                        </form>
+                    </div>
+
+                    <div class="wssh-settings-card">
+                        <h4>My custom quick commands</h4>
+                        <p class="text-muted" style="font-size:12px;margin-bottom:10px">Personal commands appear at the top of the <strong>Quick commands…</strong> dropdown for matching device OS types.</p>
+                        <form id="wssh-snippet-form" class="form-inline" style="display:flex;flex-wrap:wrap;gap:8px 10px;align-items:flex-end;margin-bottom:12px">
+                            <div class="form-group">
+                                <label for="wssh-snip-label" style="display:block;font-size:11px">Label</label>
+                                <input id="wssh-snip-label" type="text" class="form-control input-sm" maxlength="64" placeholder="e.g. Check BGP" required style="width:160px">
+                            </div>
+                            <div class="form-group">
+                                <label for="wssh-snip-cmd" style="display:block;font-size:11px">Command</label>
+                                <input id="wssh-snip-cmd" type="text" class="form-control input-sm" maxlength="512" placeholder="e.g. /routing bgp session print" required style="width:300px">
+                            </div>
+                            <div class="form-group">
+                                <label for="wssh-snip-os" style="display:block;font-size:11px">Applies to OS</label>
+                                <select id="wssh-snip-os" class="form-control input-sm">
+                                    @foreach($osGroups as $osKey => $osLabel)
+                                        <option value="{{ $osKey }}">{{ $osLabel }}</option>
+                                    @endforeach
+                                </select>
+                            </div>
+                            <button type="submit" class="btn btn-primary btn-sm"><i class="fa fa-plus"></i> Add command</button>
+                            <span id="wssh-snip-msg" class="text-danger" style="font-size:12px"></span>
+                        </form>
+
                         <div class="table-responsive">
-                            <table class="wssh-table">
+                            <table class="wssh-table" id="wssh-custom-snippets-table">
                                 <thead>
-                                    <tr>
-                                        <th>Started (UTC)</th>
-                                        <th>LibreNMS user</th>
-                                        <th>SSH user</th>
-                                        <th>Target</th>
-                                        <th>Auth</th>
-                                        <th>Duration</th>
-                                        <th>Status</th>
-                                        <th class="text-right">Transcript</th>
-                                    </tr>
+                                    <tr><th>Label</th><th>Command</th><th>OS group</th><th class="text-right">Action</th></tr>
                                 </thead>
                                 <tbody>
-                                    @foreach($history as $row)
-                                        <tr>
-                                            <td class="text-nowrap">{{ isset($row['started_at']) ? str_replace(['T', 'Z'], [' ', ''], substr((string) $row['started_at'], 0, 19)) : '—' }}</td>
-                                            <td>{{ $row['user'] ?? '—' }}</td>
-                                            <td><code>{{ $row['ssh_user'] ?? '—' }}</code></td>
-                                            <td><code>{{ ($row['host'] ?? '').':'.($row['port'] ?? 22) }}</code></td>
-                                            <td>{{ $row['auth_method'] ?? '—' }}</td>
-                                            <td class="text-nowrap">{{ (int) ($row['duration_s'] ?? 0) }}s</td>
-                                            <td>{{ $row['status'] ?? '—' }}</td>
-                                            <td class="text-right text-nowrap">
-                                                @if(!empty($row['has_transcript']) && !empty($row['session_id']))
-                                                    <a class="btn btn-default btn-xs" target="_blank" rel="noopener noreferrer" href="{{ route('webssh.transcript', ['session' => $row['session_id']]) }}">View</a>
-                                                    <a class="btn btn-default btn-xs" href="{{ route('webssh.transcript', ['session' => $row['session_id'], 'download' => 1]) }}">Download</a>
-                                                @else
-                                                    <span class="text-muted">—</span>
-                                                @endif
+                                    @forelse($allUserSnippets as $snip)
+                                        <tr data-snippet-row="{{ $snip['id'] }}">
+                                            <td>{{ $snip['label'] }}</td>
+                                            <td><code>{{ $snip['command'] }}</code></td>
+                                            <td>{{ $osGroups[$snip['os']] ?? $snip['os'] }}</td>
+                                            <td class="text-right">
+                                                <button type="button" class="btn btn-danger btn-xs" data-wssh-del-snippet="{{ $snip['id'] }}">Delete</button>
                                             </td>
                                         </tr>
-                                    @endforeach
+                                    @empty
+                                        <tr data-snippet-empty><td colspan="4" class="text-muted">No custom quick commands saved yet.</td></tr>
+                                    @endforelse
                                 </tbody>
                             </table>
                         </div>
-                    @endif
+                    </div>
                 </div>
-                @endif
             </div>
         </div>
     </div>
 </div>
 
+@include('webssh::partials.transcript-modal')
 <script src="{{ route('webssh.asset', ['file' => 'xterm.min.js']) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'xterm-addon-fit.min.js']) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'xterm-addon-search.min.js']) }}"></script>
@@ -227,6 +341,25 @@
     'use strict';
     const root = document.querySelector('[data-webssh-root]');
     if (!root) return;
+
+    const csrfToken = @json(csrf_token());
+    const ticketUrl = @json(route('device.webssh.ticket', ['device' => $device->device_id]));
+    const historyUrl = @json(route('device.webssh.history', ['device' => $device->device_id]));
+    const transcriptBaseUrl = @json(url('/plugin/webssh/history'));
+    const saveSettingsUrl = @json(route('webssh.settings.save'));
+    const storeSnippetUrl = @json(route('webssh.snippets.store'));
+    const deleteSnippetBaseUrl = @json(url('/plugin/webssh/snippets'));
+    const deviceName = @json((string) $device->hostname);
+    const deviceId = @json((int) $device->device_id);
+    const osGroupLabels = @json($osGroups);
+    const serverSettings = @json($userSettings);
+
+    const THEME_PALETTES = {
+        'tokyo-night': { background: '#151921', foreground: '#dce4f0', cursor: '#58a6ff', selectionBackground: 'rgba(88, 166, 255, 0.35)' },
+        'classic-black': { background: '#000000', foreground: '#e5e5e5', cursor: '#00ff00', selectionBackground: 'rgba(255, 255, 255, 0.25)' },
+        'solarized-dark': { background: '#002b36', foreground: '#93a1a1', cursor: '#268bd2', selectionBackground: 'rgba(38, 139, 210, 0.35)' },
+        'light': { background: '#ffffff', foreground: '#1f2d42', cursor: '#286fbc', selectionBackground: 'rgba(40, 111, 188, 0.22)' },
+    };
 
     // Sub-tab switching.
     const tabBtns = Array.from(root.querySelectorAll('[data-wssh-tab]'));
@@ -238,18 +371,63 @@
             panes.forEach((p) => { p.hidden = p.dataset.wsshPane !== target; });
             if (target === 'terminal' && fitAddon) {
                 setTimeout(() => fitAddon.fit(), 30);
+            } else if (target === 'history') {
+                refreshHistory();
             }
         });
     });
 
+    // Live device session history refresh.
+    function fmtDuration(sec) {
+        const s = Math.max(0, Number(sec) || 0);
+        if (s >= 3600) return Math.floor(s / 3600) + 'h ' + Math.floor((s % 3600) / 60) + 'm';
+        if (s >= 60) return Math.floor(s / 60) + 'm ' + (s % 60) + 's';
+        return s + 's';
+    }
+    function escHtml(v) {
+        return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+    async function refreshHistory() {
+        const container = document.getElementById('wssh-history-container');
+        const countEl = document.getElementById('wssh-history-count');
+        if (!container) return;
+        try {
+            const resp = await fetch(historyUrl, { headers: { 'Accept': 'application/json' } });
+            if (!resp.ok) return;
+            const json = await resp.json();
+            const rows = Array.isArray(json.rows) ? json.rows : [];
+            if (countEl) countEl.textContent = String(rows.length);
+            if (!rows.length) {
+                container.innerHTML = '<p class="text-muted">No recorded SSH sessions for this device yet.</p>';
+                return;
+            }
+            const body = rows.map((r) => {
+                const started = r.started_at ? String(r.started_at).slice(0, 19).replace('T', ' ') : '—';
+                const sid = r.session_id ? encodeURIComponent(r.session_id) : '';
+                const txUrl = transcriptBaseUrl + '/' + sid + '/transcript';
+                const txHtml = (r.has_transcript && sid)
+                    ? `<button type="button" class="btn btn-default btn-xs" data-wssh-view-transcript data-url="${escHtml(txUrl)}" data-download="${escHtml(txUrl + '?download=1')}" data-label="${escHtml(deviceName + ' · ' + (r.user || '') + ' · ' + started)}">View</button> <a class="btn btn-default btn-xs" href="${escHtml(txUrl + '?download=1')}">Download</a>`
+                    : '<span class="text-muted">—</span>';
+                return `<tr>
+                    <td class="text-nowrap">${escHtml(started)}</td>
+                    <td>${escHtml(r.user || '—')}</td>
+                    <td><code>${escHtml(r.ssh_user || '—')}</code></td>
+                    <td><code>${escHtml((r.host || '') + ':' + (r.port || 22))}</code></td>
+                    <td>${escHtml(r.auth_method || '—')}</td>
+                    <td class="text-nowrap">${escHtml(fmtDuration(r.duration_s))}</td>
+                    <td>${escHtml(r.status || '—')}</td>
+                    <td class="text-right text-nowrap">${txHtml}</td>
+                </tr>`;
+            }).join('');
+            container.innerHTML = `<div class="table-responsive"><table class="wssh-table">
+                <thead><tr><th>Started (UTC)</th><th>LibreNMS user</th><th>SSH user</th><th>Target</th><th>Auth</th><th>Duration</th><th>Status</th><th class="text-right">Transcript</th></tr></thead>
+                <tbody>${body}</tbody>
+            </table></div>`;
+        } catch (e) {}
+    }
+
     const termEl = document.getElementById('wssh-terminal');
     const form = document.getElementById('wssh-connect-form');
-    if (!termEl || !form || typeof window.Terminal !== 'function') return;
-
-    const ticketUrl = @json(route('device.webssh.ticket', ['device' => $device->device_id]));
-    const csrfToken = @json(csrf_token());
-    const deviceName = @json((string) $device->hostname);
-    const deviceId = @json((int) $device->device_id);
     const statusEl = root.querySelector('[data-wssh-status]');
     const errEl = document.getElementById('wssh-error');
     const btnConnect = document.getElementById('wssh-btn-connect');
@@ -259,23 +437,26 @@
     const pwWrap = root.querySelector('[data-wssh-pw-wrap]');
     const keyWrap = root.querySelector('[data-wssh-key-wrap]');
     const snippetSelect = document.getElementById('wssh-snippet');
+    const customOptGroup = document.getElementById('wssh-custom-optgroup');
     const shellEl = document.getElementById('wssh-shell');
     const userInput = document.getElementById('wssh-user');
     const toastEl = document.getElementById('wssh-toast');
+    const timerEl = document.getElementById('wssh-timer');
     const copyToggleBtn = document.getElementById('wssh-copy-toggle');
     const searchBar = document.getElementById('wssh-search-bar');
     const searchInput = document.getElementById('wssh-search-input');
 
-    // Restore non-sensitive UI preferences from localStorage (never passwords/keys).
-    let fontSize = 13;
-    let copyOnSelect = true;
-    try {
-        const savedSize = Number(localStorage.getItem('wssh_font_size'));
-        if (Number.isInteger(savedSize) && savedSize >= 10 && savedSize <= 22) fontSize = savedSize;
-        if (localStorage.getItem('wssh_copy_on_select') === '0') copyOnSelect = false;
-        const savedUser = localStorage.getItem('wssh_user_' + deviceId) || localStorage.getItem('wssh_last_user');
-        if (savedUser && userInput) userInput.value = savedUser;
-    } catch (e) {}
+    let fontSize = Number(serverSettings.font_size) || 13;
+    let copyOnSelect = serverSettings.copy_on_select !== false;
+    let currentTheme = THEME_PALETTES[serverSettings.theme] ? serverSettings.theme : 'tokyo-night';
+
+    let term = null;
+    let fitAddon = null;
+    let searchAddon = null;
+    let ws = null;
+    let sessionLog = [];
+    let sessionTimerId = null;
+    let sessionStartedMs = 0;
 
     let toastTimer = null;
     function flashToast(text) {
@@ -293,30 +474,146 @@
     }
     syncCopyToggle();
 
-    const term = new window.Terminal({
+    function applyTheme(name) {
+        const pal = THEME_PALETTES[name] || THEME_PALETTES['tokyo-night'];
+        currentTheme = THEME_PALETTES[name] ? name : 'tokyo-night';
+        if (term) term.options.theme = pal;
+        if (shellEl) shellEl.style.background = pal.background;
+    }
+
+    function startTimer() {
+        stopTimer();
+        sessionStartedMs = Date.now();
+        if (timerEl) { timerEl.hidden = false; timerEl.textContent = '00:00'; }
+        sessionTimerId = setInterval(() => {
+            if (!timerEl) return;
+            const sec = Math.floor((Date.now() - sessionStartedMs) / 1000);
+            const m = String(Math.floor(sec / 60)).padStart(2, '0');
+            const s = String(sec % 60).padStart(2, '0');
+            timerEl.textContent = m + ':' + s;
+        }, 1000);
+    }
+    function stopTimer() {
+        if (sessionTimerId) { clearInterval(sessionTimerId); sessionTimerId = null; }
+        if (timerEl) timerEl.hidden = true;
+    }
+
+    // Per-user settings form (saves to LibreNMS users_prefs).
+    document.getElementById('wssh-prefs-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const msgEl = document.getElementById('wssh-prefs-msg');
+        msgEl.textContent = 'Saving…';
+        const payload = {
+            default_username: document.getElementById('wssh-pref-user').value.trim(),
+            theme: document.getElementById('wssh-pref-theme').value,
+            font_size: Number(document.getElementById('wssh-pref-font').value) || 13,
+            copy_on_select: document.getElementById('wssh-pref-copy').checked,
+        };
+        try {
+            const resp = await fetch(saveSettingsUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                body: JSON.stringify(payload),
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.ok) throw new Error(data.error || 'Save failed');
+            const s = data.settings;
+            fontSize = s.font_size;
+            copyOnSelect = s.copy_on_select;
+            if (term) term.options.fontSize = fontSize;
+            applyTheme(s.theme);
+            syncCopyToggle();
+            if (s.default_username && userInput) userInput.value = s.default_username;
+            msgEl.textContent = 'Saved!';
+            setTimeout(() => { msgEl.textContent = ''; }, 2500);
+        } catch (err) {
+            msgEl.textContent = 'Error: ' + (err.message || 'unable to save');
+        }
+    });
+
+    // Custom quick commands add/delete.
+    document.getElementById('wssh-snippet-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const msgEl = document.getElementById('wssh-snip-msg');
+        msgEl.textContent = '';
+        const label = document.getElementById('wssh-snip-label').value.trim();
+        const command = document.getElementById('wssh-snip-cmd').value.trim();
+        const os = document.getElementById('wssh-snip-os').value;
+        try {
+            const resp = await fetch(storeSnippetUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                body: JSON.stringify({ label, command, os }),
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.snippet) throw new Error(data.error || 'Could not save command');
+            const snip = data.snippet;
+            document.getElementById('wssh-snip-label').value = '';
+            document.getElementById('wssh-snip-cmd').value = '';
+
+            const tbody = document.querySelector('#wssh-custom-snippets-table tbody');
+            tbody?.querySelector('[data-snippet-empty]')?.remove();
+            const tr = document.createElement('tr');
+            tr.dataset.snippetRow = snip.id;
+            tr.innerHTML = `<td>${escHtml(snip.label)}</td><td><code>${escHtml(snip.command)}</code></td><td>${escHtml(osGroupLabels[snip.os] || snip.os)}</td><td class="text-right"><button type="button" class="btn btn-danger btn-xs" data-wssh-del-snippet="${escHtml(snip.id)}">Delete</button></td>`;
+            tbody?.appendChild(tr);
+
+            if (customOptGroup) {
+                customOptGroup.hidden = false;
+                const opt = document.createElement('option');
+                opt.value = snip.command;
+                opt.dataset.customId = snip.id;
+                opt.textContent = snip.label + ' — ' + snip.command;
+                customOptGroup.appendChild(opt);
+            }
+        } catch (err) {
+            msgEl.textContent = err.message || 'Failed to add command';
+        }
+    });
+
+    document.getElementById('wssh-custom-snippets-table')?.addEventListener('click', async (e) => {
+        const btn = e.target.closest ? e.target.closest('[data-wssh-del-snippet]') : null;
+        if (!btn) return;
+        const id = btn.dataset.wsshDelSnippet;
+        try {
+            const resp = await fetch(deleteSnippetBaseUrl + '/' + encodeURIComponent(id), {
+                method: 'DELETE',
+                headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+            });
+            if (!resp.ok) return;
+            document.querySelector('[data-snippet-row="' + id + '"]')?.remove();
+            customOptGroup?.querySelector('[data-custom-id="' + id + '"]')?.remove();
+            if (customOptGroup && customOptGroup.children.length === 0) customOptGroup.hidden = true;
+        } catch (err) {}
+    });
+
+    if (!termEl || !form || typeof window.Terminal !== 'function') return;
+
+    term = new window.Terminal({
         cursorBlink: true,
         fontSize,
         fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-        theme: {
-            background: '#151921',
-            foreground: '#dce4f0',
-            cursor: '#58a6ff',
-            selectionBackground: 'rgba(88, 166, 255, 0.35)',
-        },
+        theme: THEME_PALETTES[currentTheme],
         scrollback: 5000,
     });
     const FitCtor = window.FitAddon && window.FitAddon.FitAddon ? window.FitAddon.FitAddon : window.FitAddon;
-    const fitAddon = typeof FitCtor === 'function' ? new FitCtor() : null;
+    fitAddon = typeof FitCtor === 'function' ? new FitCtor() : null;
     if (fitAddon) term.loadAddon(fitAddon);
     const SearchCtor = window.SearchAddon && window.SearchAddon.SearchAddon ? window.SearchAddon.SearchAddon : window.SearchAddon;
-    const searchAddon = typeof SearchCtor === 'function' ? new SearchCtor() : null;
+    searchAddon = typeof SearchCtor === 'function' ? new SearchCtor() : null;
     if (searchAddon) term.loadAddon(searchAddon);
     term.open(termEl);
+    applyTheme(currentTheme);
     if (fitAddon) fitAddon.fit();
     term.writeln('\x1b[90mLibreNMS WebSSH ready. Enter credentials above and click Connect.\x1b[0m');
 
-    let ws = null;
-    let sessionLog = [];
+    function syncResize() {
+        if (fitAddon) fitAddon.fit();
+        if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+        }
+    }
+    window.addEventListener('resize', syncResize);
 
     function setStatus(state, text) {
         if (!statusEl) return;
@@ -328,10 +625,30 @@
         if (barDisconnect) barDisconnect.hidden = (state !== 'connected');
         form.hidden = (state === 'connected');
         shellEl.classList.toggle('is-connected', state === 'connected');
+        if (state === 'connected') startTimer();
+        else stopTimer();
         if (fitAddon) setTimeout(() => syncResize(), 30);
     }
 
-    // Warn before accidentally navigating away or closing an active SSH session.
+    function showError(msg) {
+        if (!errEl) return;
+        if (!msg) { errEl.hidden = true; errEl.textContent = ''; return; }
+        errEl.textContent = msg;
+        errEl.hidden = false;
+    }
+
+    function buildWsUrl(wsPath, ticket) {
+        if (/^wss?:\/\//i.test(wsPath)) {
+            const u = new URL(wsPath);
+            u.searchParams.set('ticket', ticket);
+            return u.toString();
+        }
+        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const u = new URL(wsPath, proto + '//' + window.location.host);
+        u.searchParams.set('ticket', ticket);
+        return u.toString();
+    }
+
     window.addEventListener('beforeunload', (e) => {
         if (ws && ws.readyState === WebSocket.OPEN) {
             e.preventDefault();
@@ -339,7 +656,18 @@
         }
     });
 
-    // Copy-on-select helper (since Ctrl+C sends SIGINT to the remote shell).
+    authMode.addEventListener('change', () => {
+        const isKey = authMode.value === 'key';
+        pwWrap.hidden = isKey;
+        keyWrap.hidden = !isKey;
+    });
+
+    term.onData((data) => {
+        if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'input', data }));
+        }
+    });
+
     term.onSelectionChange(() => {
         if (!copyOnSelect) return;
         const sel = term.getSelection();
@@ -349,7 +677,6 @@
     });
     copyToggleBtn?.addEventListener('click', () => {
         copyOnSelect = !copyOnSelect;
-        try { localStorage.setItem('wssh_copy_on_select', copyOnSelect ? '1' : '0'); } catch (e) {}
         syncCopyToggle();
     });
     document.getElementById('wssh-paste')?.addEventListener('click', async () => {
@@ -369,7 +696,6 @@
         }
     });
 
-    // In-terminal search bar (Ctrl+F).
     function openSearch() {
         if (!searchBar || !searchInput) return;
         searchBar.hidden = false;
@@ -411,55 +737,14 @@
         }
     });
 
-    function showError(msg) {
-        if (!errEl) return;
-        if (!msg) { errEl.hidden = true; errEl.textContent = ''; return; }
-        errEl.textContent = msg;
-        errEl.hidden = false;
-    }
-
-    function buildWsUrl(wsPath, ticket) {
-        if (/^wss?:\/\//i.test(wsPath)) {
-            const u = new URL(wsPath);
-            u.searchParams.set('ticket', ticket);
-            return u.toString();
-        }
-        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const u = new URL(wsPath, proto + '//' + window.location.host);
-        u.searchParams.set('ticket', ticket);
-        return u.toString();
-    }
-
-    authMode.addEventListener('change', () => {
-        const isKey = authMode.value === 'key';
-        pwWrap.hidden = isKey;
-        keyWrap.hidden = !isKey;
-    });
-
-    term.onData((data) => {
-        if (ws && ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: 'input', data }));
-        }
-    });
-
-    function syncResize() {
-        if (fitAddon) fitAddon.fit();
-        if (ws && ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
-        }
-    }
-    window.addEventListener('resize', syncResize);
-
     document.getElementById('wssh-font-dec')?.addEventListener('click', () => {
         fontSize = Math.max(10, fontSize - 1);
         term.options.fontSize = fontSize;
-        try { localStorage.setItem('wssh_font_size', String(fontSize)); } catch (e) {}
         syncResize();
     });
     document.getElementById('wssh-font-inc')?.addEventListener('click', () => {
         fontSize = Math.min(22, fontSize + 1);
         term.options.fontSize = fontSize;
-        try { localStorage.setItem('wssh_font_size', String(fontSize)); } catch (e) {}
         syncResize();
     });
     document.getElementById('wssh-clear')?.addEventListener('click', () => term.clear());
@@ -491,6 +776,7 @@
     function doDisconnect() {
         if (ws) { ws.close(); ws = null; }
         setStatus('idle', 'Disconnected');
+        setTimeout(refreshHistory, 400);
     }
     btnDisconnect.addEventListener('click', doDisconnect);
     barDisconnect?.addEventListener('click', doDisconnect);
@@ -499,12 +785,6 @@
         e.preventDefault();
         showError('');
         const username = document.getElementById('wssh-user').value.trim();
-        try {
-            if (username) {
-                localStorage.setItem('wssh_user_' + deviceId, username);
-                localStorage.setItem('wssh_last_user', username);
-            }
-        } catch (err) {}
         const isKey = authMode.value === 'key';
         const password = document.getElementById('wssh-pass').value;
         const privateKey = document.getElementById('wssh-key').value.trim();
@@ -553,7 +833,6 @@
                         cols: term.cols,
                         rows: term.rows,
                     }));
-                    // Clear sensitive fields from DOM after handing off to WSS.
                     document.getElementById('wssh-pass').value = '';
                     document.getElementById('wssh-passphrase').value = '';
                 } else if (msg.type === 'connected') {
@@ -569,6 +848,7 @@
                 } else if (msg.type === 'closed') {
                     term.writeln('\r\n\x1b[90m[' + (msg.message || 'Session closed') + ']\x1b[0m');
                     setStatus('idle', 'Disconnected');
+                    setTimeout(refreshHistory, 400);
                 }
             };
 
@@ -581,6 +861,7 @@
                     setStatus('idle', 'Disconnected');
                 }
                 ws = null;
+                setTimeout(refreshHistory, 400);
             };
         } catch (err) {
             showError(err.message || 'Unable to start SSH session.');

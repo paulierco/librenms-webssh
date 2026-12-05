@@ -39,20 +39,53 @@ final class AccessGuard
             if (method_exists($user, 'hasRole') && $user->hasRole($role)) {
                 return true;
             }
-            if ($role === 'admin') {
-                if (method_exists($user, 'isAdmin') && $user->isAdmin()) {
-                    return true;
-                }
-                if (method_exists($user, 'hasGlobalAdmin') && $user->hasGlobalAdmin()) {
-                    return true;
-                }
-                if (isset($user->level) && (int) $user->level >= 10) {
-                    return true;
-                }
+            if ($role === 'admin' && self::isAdmin($user)) {
+                return true;
             }
         }
 
         return false;
+    }
+
+    /** True when the LibreNMS user is an administrator (can view all users' SSH audit logs). */
+    public static function isAdmin(?object $user): bool
+    {
+        if ($user === null) {
+            return false;
+        }
+        if (method_exists($user, 'hasRole') && $user->hasRole('admin')) {
+            return true;
+        }
+        if (method_exists($user, 'isAdmin') && $user->isAdmin()) {
+            return true;
+        }
+        if (method_exists($user, 'hasGlobalAdmin') && $user->hasGlobalAdmin()) {
+            return true;
+        }
+
+        return isset($user->level) && (int) $user->level >= 10;
+    }
+
+    /** Admins may view any session/transcript; non-admin WebSSH users may view only their own. */
+    public static function canViewSession(?object $user, array $record): bool
+    {
+        if (! self::canUse($user)) {
+            return false;
+        }
+        if (self::isAdmin($user)) {
+            return true;
+        }
+
+        $userId = (int) ($user->user_id ?? $user->id ?? 0);
+        $recUid = (int) ($record['uid'] ?? 0);
+        if ($userId > 0 && $recUid > 0) {
+            return $userId === $recUid;
+        }
+
+        $username = strtolower(trim((string) ($user->username ?? '')));
+        $recUser = strtolower(trim((string) ($record['user'] ?? '')));
+
+        return $username !== '' && $username === $recUser;
     }
 
     /** @return list<string> */

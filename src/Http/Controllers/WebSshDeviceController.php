@@ -9,6 +9,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
+use LibreNMS\Plugins\WebSsh\Services\AuditLogReader;
 use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
 use LibreNMS\Plugins\WebSsh\Services\TicketSigner;
 use LibreNMS\Plugins\WebSsh\Tabs\WebSshTab;
@@ -80,5 +81,21 @@ final class WebSshDeviceController
             'host' => $target['host'],
             'port' => $port,
         ]);
+    }
+
+    /** Return recent sessions for this device scoped to viewer permissions (JSON). */
+    public function history(Device $device, Request $request, AuditLogReader $reader): JsonResponse
+    {
+        Gate::authorize('view', $device);
+        abort_unless(
+            WebSshServiceProvider::isEnabled()
+            && config('webssh.audit_enabled', true)
+            && AccessGuard::canUse($request->user()),
+            403
+        );
+
+        $rows = $reader->recent((int) $device->device_id, 30, $request->user());
+
+        return response()->json(['rows' => $rows]);
     }
 }
