@@ -110,6 +110,30 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
   if (!Number.isFinite(exp) || exp <= nowSec || (iat > 0 && iat > nowSec + 30)) {
     throw new Error('Ticket expired');
   }
+  if (payload.mode === 'watch') {
+    const watchSessionId = typeof payload.watch_session_id === 'string' ? payload.watch_session_id.trim() : '';
+    if (!/^[a-f0-9-]{16,64}$/i.test(watchSessionId)) {
+      throw new Error('Invalid watch session id');
+    }
+    if (typeof payload.jti !== 'string' || payload.jti.length < 8 || payload.jti.length > 128) {
+      throw new Error('Missing ticket nonce');
+    }
+    if (typeof payload.user !== 'string' || payload.user.trim() === '') {
+      throw new Error('Missing user');
+    }
+    if (replayGuard && !replayGuard.consume(payload.jti, exp, nowSec)) {
+      throw new Error('Ticket already used');
+    }
+    return {
+      mode: 'watch',
+      jti: payload.jti,
+      uid: Number(payload.uid ?? 0),
+      user: String(payload.user).slice(0, 128),
+      watch_session_id: watchSessionId,
+      exp,
+    };
+  }
+
   const port = Number(payload.port ?? 22);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error('Invalid target port');

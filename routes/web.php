@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Support\Facades\Route;
 use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshAssetController;
 use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshAuditController;
+use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshBulkController;
 use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshDeviceController;
 use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshPreferencesController;
 
@@ -33,6 +34,18 @@ Route::middleware(['web', 'auth'])->group(function (): void {
 
     Route::post('/plugin/webssh/settings/import', [WebSshPreferencesController::class, 'import'])
         ->name('webssh.settings.import');
+
+    Route::post('/plugin/webssh/theme/iterm2', [WebSshPreferencesController::class, 'importIterm2Theme'])
+        ->name('webssh.theme.iterm2');
+
+    Route::get('/plugin/webssh/devices', [WebSshDeviceController::class, 'searchDevices'])
+        ->name('webssh.devices.search');
+
+    Route::get('/plugin/webssh/bulk', [WebSshBulkController::class, 'index'])
+        ->name('webssh.bulk.index');
+
+    Route::post('/plugin/webssh/bulk/run', [WebSshBulkController::class, 'run'])
+        ->name('webssh.bulk.run');
 
     Route::post('/plugin/webssh/templates', [WebSshPreferencesController::class, 'storeTemplate'])
         ->name('webssh.templates.store');
@@ -76,12 +89,19 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::get('/plugin/webssh/history', [WebSshAuditController::class, 'index'])
         ->name('webssh.history');
 
+    Route::get('/plugin/webssh/history/export.csv', [WebSshAuditController::class, 'exportCsv'])
+        ->name('webssh.history.csv');
+
     Route::get('/plugin/webssh/active-sessions', [WebSshAuditController::class, 'activeSessions'])
         ->name('webssh.active_sessions');
 
     Route::post('/plugin/webssh/active-sessions/{session}/kill', [WebSshAuditController::class, 'killSession'])
         ->where('session', '[a-f0-9-]{16,64}')
         ->name('webssh.active_sessions.kill');
+
+    Route::post('/plugin/webssh/active-sessions/{session}/watch', [WebSshAuditController::class, 'watchTicket'])
+        ->where('session', '[a-f0-9-]{16,64}')
+        ->name('webssh.active_sessions.watch');
 
     Route::get('/plugin/webssh/history/{session}/transcript', [WebSshAuditController::class, 'transcript'])
         ->where('session', '[a-f0-9-]{16,64}')

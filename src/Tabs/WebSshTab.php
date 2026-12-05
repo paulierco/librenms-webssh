@@ -82,6 +82,7 @@ final class WebSshTab implements DeviceTab
             'userJumpHosts' => $userJumpHosts,
             'allowUserJumps' => $allowUserJumps,
             'userSettings' => $userSettings,
+            'customTheme' => $prefs->getCustomTheme($user),
             'osUsernames' => $osUsernames,
             'librenmsUser' => $librenmsUser,
             'themes' => UserPreferences::THEMES,

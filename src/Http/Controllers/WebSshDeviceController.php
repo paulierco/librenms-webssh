@@ -164,4 +164,46 @@ final class WebSshDeviceController
 
         return response()->json(['rows' => $rows]);
     }
+
+    /**
+     * List devices the user can access so they can open another device in a new terminal tab.
+     */
+    public function searchDevices(Request $request, TargetResolver $resolver): JsonResponse
+    {
+        abort_unless(
+            WebSshServiceProvider::isEnabled() && AccessGuard::canUse($request->user()),
+            403
+        );
+
+        $q = trim((string) $request->query('q', ''));
+        $query = Device::query()
+            ->select(['device_id', 'hostname', 'os', 'ip'])
+            ->where('disabled', 0)
+            ->orderBy('hostname')
+            ->limit(150);
+        if ($q !== '') {
+            $query->where('hostname', 'like', '%'.$q.'%');
+        }
+
+        $out = [];
+        foreach ($query->get() as $dev) {
+            if (! Gate::allows('view', $dev)) {
+                continue;
+            }
+            $t = $resolver->resolve($dev);
+            if ($t === null) {
+                continue;
+            }
+            $out[] = [
+                'device_id' => (int) $dev->device_id,
+                'hostname' => (string) $dev->hostname,
+                'host' => $t['host'],
+                'port' => $t['port'],
+                'os' => (string) ($dev->os ?? ''),
+                'ticket_url' => route('device.webssh.ticket', ['device' => $dev->device_id]),
+            ];
+        }
+
+        return response()->json(['devices' => $out]);
+    }
 }

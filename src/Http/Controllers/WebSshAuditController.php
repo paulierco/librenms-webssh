@@ -10,6 +10,7 @@ use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Http;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\AuditLogReader;
+use LibreNMS\Plugins\WebSsh\Services\TicketSigner;
 use LibreNMS\Plugins\WebSsh\WebSshServiceProvider;
 use Throwable;
 
@@ -119,5 +120,78 @@ final class WebSshAuditController
         } catch (Throwable) {
             return response()->json(['ok' => false, 'error' => 'Proxy unreachable'], 502);
         }
+    }
+
+    public function watchTicket(string $session, Request $request): JsonResponse
+    {
+        $user = $request->user();
+        abort_unless(
+            WebSshServiceProvider::isEnabled() && AccessGuard::isAdmin($user),
+            403
+        );
+
+        $secret = (string) config('webssh.secret', '');
+        $issued = TicketSigner::issueWatchTicket(
+            (int) ($user->user_id ?? $user->id ?? 0),
+            (string) ($user->username ?? 'admin'),
+            $session,
+            $secret,
+            (int) config('webssh.ticket_ttl_seconds', 30)
+        );
+
+        return response()->json([
+            'ticket' => $issued['ticket'],
+            'ws_path' => (string) config('webssh.ws_path', '/plugin/webssh/ws'),
+        ]);
+    }
+
+    public function exportCsv(Request $request, AuditLogReader $reader): Response
+    {
+        abort_unless(
+            WebSshServiceProvider::isEnabled()
+            && config('webssh.audit_enabled', true)
+            && AccessGuard::canUse($request->user()),
+            403
+        );
+
+        $filter = trim((string) $request->query('q', ''));
+        $rows = $reader->recent(null, 500, $request->user());
+        if ($filter !== '') {
+            $needle = strtolower($filter);
+            $rows = array_values(array_filter($rows, static function (array $row) use ($needle): bool {
+                return str_contains(strtolower((string) ($row['hostname'] ?? '')), $needle)
+                    || str_contains(strtolower((string) ($row['host'] ?? '')), $needle)
+                    || str_contains(strtolower((string) ($row['user'] ?? '')), $needle)
+                    || str_contains(strtolower((string) ($row['ssh_user'] ?? '')), $needle)
+                    || str_contains(strtolower((string) ($row['reason'] ?? '')), $needle);
+            }));
+        }
+
+        $fh = fopen('php://temp', 'r+');
+        fputcsv($fh, ['Started (UTC)', 'Ended (UTC)', 'LibreNMS User', 'SSH User', 'Device', 'Target', 'Jump Host', 'Reason', 'Auth', 'Duration (s)', 'Status', 'Session ID']);
+        foreach ($rows as $r) {
+            fputcsv($fh, [
+                (string) ($r['started_at'] ?? ''),
+                (string) ($r['ended_at'] ?? ''),
+                (string) ($r['user'] ?? ''),
+                (string) ($r['ssh_user'] ?? ''),
+                (string) ($r['hostname'] ?? ''),
+                ((string) ($r['host'] ?? '')).':'.((string) ($r['port'] ?? 22)),
+                (string) ($r['jump_host'] ?? ''),
+                (string) ($r['reason'] ?? ''),
+                (string) ($r['auth_method'] ?? ''),
+                (string) ($r['duration_s'] ?? 0),
+                (string) ($r['status'] ?? ''),
+                (string) ($r['session_id'] ?? ''),
+            ]);
+        }
+        rewind($fh);
+        $csv = (string) stream_get_contents($fh);
+        fclose($fh);
+
+        return response($csv, 200, [
+            'Content-Type' => 'text/csv; charset=utf-8',
+            'Content-Disposition' => 'attachment; filename="librenms-webssh-audit-'.gmdate('Y-m-d').'.csv"',
+        ]);
     }
 }

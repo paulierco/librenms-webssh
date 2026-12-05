@@ -19,6 +19,7 @@ final class UserPreferences
     public const SETTINGS_KEY = 'webssh.settings';
     public const SNIPPETS_KEY = 'webssh.snippets';
     public const OS_USERNAMES_KEY = 'webssh.os_usernames';
+    public const CUSTOM_THEME_KEY = 'webssh.custom_theme';
     public const MAX_SNIPPETS = 40;
     public const MAX_OS_USERNAMES = 30;
 
@@ -28,6 +29,7 @@ final class UserPreferences
         'classic-black' => 'Classic Black',
         'solarized-dark' => 'Solarized Dark',
         'light' => 'Light',
+        'custom' => 'Custom (Imported iTerm2)',
     ];
 
     public const OS_GROUPS = [
@@ -39,7 +41,7 @@ final class UserPreferences
         'linux' => 'Linux / Unix',
     ];
 
-    /** @return array{default_username:string,font_size:int,theme:string,copy_on_select:bool} */
+    /** @return array{default_username:string,font_size:int,theme:string,copy_on_select:bool,danger_guard:bool} */
     public static function defaults(): array
     {
         return [
@@ -47,10 +49,11 @@ final class UserPreferences
             'font_size' => 13,
             'theme' => 'tokyo-night',
             'copy_on_select' => true,
+            'danger_guard' => true,
         ];
     }
 
-    /** @return array{default_username:string,font_size:int,theme:string,copy_on_select:bool} */
+    /** @return array{default_username:string,font_size:int,theme:string,copy_on_select:bool,danger_guard:bool} */
     public static function normalizeSettings(array $input): array
     {
         $defaults = self::defaults();
@@ -70,12 +73,136 @@ final class UserPreferences
             ? filter_var($input['copy_on_select'], FILTER_VALIDATE_BOOLEAN)
             : $defaults['copy_on_select'];
 
+        $danger = array_key_exists('danger_guard', $input)
+            ? filter_var($input['danger_guard'], FILTER_VALIDATE_BOOLEAN)
+            : $defaults['danger_guard'];
+
         return [
             'default_username' => $user,
             'font_size' => $font,
             'theme' => $theme,
             'copy_on_select' => $copy,
+            'danger_guard' => $danger,
         ];
+    }
+
+    /**
+     * Convert an exported iTerm2 profile JSON into an xterm.js 16-color hex palette.
+     * Prefers "(Dark)" keys when present, falling back to unsuffixed keys.
+     *
+     * @return array<string, string>
+     */
+    public static function parseIterm2Json(array $json): array
+    {
+        $pick = static function (string $base) use ($json): ?string {
+            $entry = $json[$base.' (Dark)'] ?? $json[$base] ?? null;
+            if (! is_array($entry)) {
+                return null;
+            }
+            if (! isset($entry['Red Component'], $entry['Green Component'], $entry['Blue Component'])) {
+                return null;
+            }
+            $r = max(0, min(255, (int) round(((float) $entry['Red Component']) * 255)));
+            $g = max(0, min(255, (int) round(((float) $entry['Green Component']) * 255)));
+            $b = max(0, min(255, (int) round(((float) $entry['Blue Component']) * 255)));
+
+            return sprintf('#%02x%02x%02x', $r, $g, $b);
+        };
+
+        $map = [
+            'background' => 'Background Color',
+            'foreground' => 'Foreground Color',
+            'cursor' => 'Cursor Color',
+            'cursorAccent' => 'Cursor Text Color',
+            'selectionBackground' => 'Selection Color',
+            'selectionForeground' => 'Selected Text Color',
+            'black' => 'Ansi 0 Color',
+            'red' => 'Ansi 1 Color',
+            'green' => 'Ansi 2 Color',
+            'yellow' => 'Ansi 3 Color',
+            'blue' => 'Ansi 4 Color',
+            'magenta' => 'Ansi 5 Color',
+            'cyan' => 'Ansi 6 Color',
+            'white' => 'Ansi 7 Color',
+            'brightBlack' => 'Ansi 8 Color',
+            'brightRed' => 'Ansi 9 Color',
+            'brightGreen' => 'Ansi 10 Color',
+            'brightYellow' => 'Ansi 11 Color',
+            'brightBlue' => 'Ansi 12 Color',
+            'brightMagenta' => 'Ansi 13 Color',
+            'brightCyan' => 'Ansi 14 Color',
+            'brightWhite' => 'Ansi 15 Color',
+        ];
+
+        $palette = [];
+        foreach ($map as $xtermKey => $itermKey) {
+            $hex = $pick($itermKey);
+            if ($hex !== null) {
+                $palette[$xtermKey] = $hex;
+            }
+        }
+
+        if (! isset($palette['background'], $palette['foreground'])) {
+            throw new InvalidArgumentException('iTerm2 JSON must contain Background Color and Foreground Color.');
+        }
+
+        $name = trim((string) ($json['Name'] ?? 'Imported iTerm2'));
+        if ($name === '' || strlen($name) > 48 || preg_match('/[\x00-\x1f\x7f]/', $name)) {
+            $name = 'Imported iTerm2';
+        }
+        $palette['name'] = $name;
+
+        return $palette;
+    }
+
+    /** @return null|array<string, string> */
+    public static function validateCustomTheme(mixed $input): ?array
+    {
+        if (! is_array($input) || ! isset($input['background'], $input['foreground'])) {
+            return null;
+        }
+        $allowed = [
+            'background', 'foreground', 'cursor', 'cursorAccent', 'selectionBackground', 'selectionForeground',
+            'black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white',
+            'brightBlack', 'brightRed', 'brightGreen', 'brightYellow', 'brightBlue', 'brightMagenta', 'brightCyan', 'brightWhite',
+        ];
+        $out = [];
+        foreach ($allowed as $k) {
+            if (isset($input[$k]) && is_string($input[$k]) && preg_match('/\A#[0-9a-f]{6}\z/i', $input[$k])) {
+                $out[$k] = strtolower($input[$k]);
+            }
+        }
+        if (! isset($out['background'], $out['foreground'])) {
+            return null;
+        }
+        $name = trim((string) ($input['name'] ?? 'Imported iTerm2'));
+        $out['name'] = ($name !== '' && strlen($name) <= 48 && ! preg_match('/[\x00-\x1f\x7f]/', $name))
+            ? $name
+            : 'Imported iTerm2';
+
+        return $out;
+    }
+
+    /** @return null|array<string, string> */
+    public function getCustomTheme(?User $user): ?array
+    {
+        if ($user === null || ! class_exists(UserPref::class)) {
+            return null;
+        }
+
+        return self::validateCustomTheme(UserPref::getPref($user, self::CUSTOM_THEME_KEY));
+    }
+
+    /** @return array<string, string> */
+    public function saveCustomTheme(User $user, array $palette): array
+    {
+        $clean = self::validateCustomTheme($palette);
+        if ($clean === null) {
+            throw new InvalidArgumentException('Invalid custom theme palette.');
+        }
+        UserPref::setPref($user, self::CUSTOM_THEME_KEY, $clean);
+
+        return $clean;
     }
 
     /**

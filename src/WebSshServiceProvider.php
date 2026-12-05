@@ -9,6 +9,7 @@ use Illuminate\Support\ServiceProvider;
 use LibreNMS\Interfaces\Plugins\Hooks\MenuEntryHook;
 use LibreNMS\Interfaces\Plugins\PluginManagerInterface;
 use LibreNMS\Plugins\WebSsh\Hooks\WebSshAuditMenu;
+use LibreNMS\Plugins\WebSsh\Hooks\WebSshBulkMenu;
 use LibreNMS\Plugins\WebSsh\Hooks\WebSshSettingsMenu;
 use LibreNMS\Plugins\WebSsh\Tabs\WebSshTab;
 
@@ -34,6 +35,7 @@ final class WebSshServiceProvider extends ServiceProvider
 
         if (class_exists(\App\Plugins\Hooks\MenuEntryHook::class) && interface_exists(MenuEntryHook::class)) {
             $plugins->publishHook(self::NAME, MenuEntryHook::class, WebSshAuditMenu::class);
+            $plugins->publishHook(self::NAME, MenuEntryHook::class, WebSshBulkMenu::class);
             $plugins->publishHook(self::NAME, MenuEntryHook::class, WebSshSettingsMenu::class);
         }
     }

@@ -71,6 +71,46 @@ final class TicketSigner
     }
 
     /**
+     * Mint a short-lived, single-use admin read-only watch ticket for an active session.
+     *
+     * @return array{ticket:string,expires_at:int,jti:string}
+     */
+    public static function issueWatchTicket(
+        int $uid,
+        string $user,
+        string $watchSessionId,
+        string $secret,
+        int $ttlSeconds = 30,
+        ?int $now = null
+    ): array {
+        if (strlen($secret) < 32) {
+            throw new InvalidArgumentException('WEBSSH_SECRET must be at least 32 characters');
+        }
+        if (! preg_match('/\A[a-f0-9-]{16,64}\z/i', $watchSessionId)) {
+            throw new InvalidArgumentException('Invalid watch session id');
+        }
+        $now ??= time();
+        $exp = $now + max(10, min(120, $ttlSeconds));
+        $payload = [
+            'mode' => 'watch',
+            'jti' => bin2hex(random_bytes(16)),
+            'uid' => $uid,
+            'user' => substr(trim($user), 0, 128),
+            'watch_session_id' => $watchSessionId,
+            'iat' => $now,
+            'exp' => $exp,
+        ];
+        $encoded = self::base64UrlEncode((string) json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
+        $sig = self::base64UrlEncode(hash_hmac('sha256', $encoded, $secret, true));
+
+        return [
+            'ticket' => $encoded.'.'.$sig,
+            'expires_at' => $exp,
+            'jti' => $payload['jti'],
+        ];
+    }
+
+    /**
      * Verify a ticket (used in unit tests and diagnostics).
      *
      * @return array<string,mixed>

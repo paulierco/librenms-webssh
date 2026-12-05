@@ -26,11 +26,12 @@
         <div class="panel-body">
             <form method="GET" action="{{ route('webssh.history') }}" class="form-inline" style="margin-bottom:14px;display:flex;flex-wrap:wrap;gap:8px;align-items:center">
                 <label class="sr-only" for="wssh-audit-q">Filter sessions</label>
-                <input id="wssh-audit-q" type="search" name="q" value="{{ $search }}" maxlength="80" class="form-control" placeholder="Filter by device, IP, or username…" style="min-width:260px">
+                <input id="wssh-audit-q" type="search" name="q" value="{{ $search }}" maxlength="80" class="form-control" placeholder="Filter by device, IP, username, or ticket…" style="min-width:260px">
                 <button type="submit" class="btn btn-primary">Filter</button>
                 @if($search !== '')
                     <a href="{{ route('webssh.history') }}" class="btn btn-default">Reset</a>
                 @endif
+                <a href="{{ route('webssh.history.csv', $search !== '' ? ['q' => $search] : []) }}" class="btn btn-default"><i class="fa fa-file-excel-o"></i> Export CSV</a>
             </form>
             <div class="table-responsive">
                 <table class="table table-striped table-hover">
@@ -114,6 +115,18 @@
     </div>
 </div>
 @include('webssh::partials.transcript-modal')
+<link rel="stylesheet" href="{{ route('webssh.asset', ['file' => 'xterm.css']) }}">
+<div id="wssh-watch-modal" style="position:fixed;inset:0;z-index:100000;background:rgba(15,20,30,.72);display:none;align-items:center;justify-content:center;padding:20px">
+    <div style="width:min(1000px,96vw);background:#15191f;color:#dce4f0;border:1px solid #3a4457;border-radius:8px;overflow:hidden;display:flex;flex-direction:column">
+        <div style="padding:10px 14px;background:#1e2430;border-bottom:1px solid #2b3240;display:flex;justify-content:space-between;align-items:center;gap:8px">
+            <span><i class="fa fa-eye"></i> <strong id="wssh-watch-title">Live Read-Only Watch</strong> <span class="label label-info" style="margin-left:6px">Read-only</span></span>
+            <button type="button" id="wssh-watch-close" class="btn btn-default btn-xs">Close</button>
+        </div>
+        <div id="wssh-watch-term" style="height:480px;padding:8px"></div>
+    </div>
+</div>
+<script src="{{ route('webssh.asset', ['file' => 'xterm.min.js']) }}"></script>
+<script src="{{ route('webssh.asset', ['file' => 'xterm-addon-fit.min.js']) }}"></script>
 <script>
 (function () {
     'use strict';
@@ -123,6 +136,11 @@
     const isAdmin = @json(!empty($isAdmin));
     const bodyEl = document.getElementById('wssh-active-body');
     const countEl = document.getElementById('wssh-active-count');
+    const watchModal = document.getElementById('wssh-watch-modal');
+    const watchTermEl = document.getElementById('wssh-watch-term');
+    const watchTitleEl = document.getElementById('wssh-watch-title');
+    let watchWs = null;
+    let watchTerm = null;
     if (!bodyEl) return;
 
     function esc(v) {
@@ -132,6 +150,24 @@
         const s = Math.max(0, Number(sec) || 0);
         return s >= 60 ? Math.floor(s / 60) + 'm ' + (s % 60) + 's' : s + 's';
     }
+    function buildWsUrl(wsPath, ticket) {
+        if (/^wss?:\/\//i.test(wsPath)) {
+            const u = new URL(wsPath);
+            u.searchParams.set('ticket', ticket);
+            return u.toString();
+        }
+        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const u = new URL(wsPath, proto + '//' + window.location.host);
+        u.searchParams.set('ticket', ticket);
+        return u.toString();
+    }
+    function closeWatch() {
+        if (watchWs) { try { watchWs.close(); } catch {} watchWs = null; }
+        if (watchTerm) { try { watchTerm.dispose(); } catch {} watchTerm = null; }
+        if (watchTermEl) watchTermEl.innerHTML = '';
+        if (watchModal) watchModal.style.display = 'none';
+    }
+    document.getElementById('wssh-watch-close')?.addEventListener('click', closeWatch);
 
     async function loadActive() {
         try {
@@ -148,7 +184,7 @@
                 const via = s.jump_host ? '<br><small class="text-muted">via ' + esc(s.jump_host) + '</small>' : '';
                 const reason = s.reason ? '<br><small class="text-muted">' + esc(s.reason) + '</small>' : '';
                 const act = isAdmin
-                    ? `<button type="button" class="btn btn-danger btn-xs" data-wssh-kill="${esc(s.session_id)}"><i class="fa fa-power-off"></i> Disconnect</button>`
+                    ? `<button type="button" class="btn btn-info btn-xs" data-wssh-watch="${esc(s.session_id)}" data-label="${esc((s.user || '') + ' @ ' + (s.hostname || ''))}"><i class="fa fa-eye"></i> Watch</button> <button type="button" class="btn btn-danger btn-xs" data-wssh-kill="${esc(s.session_id)}"><i class="fa fa-power-off"></i> Disconnect</button>`
                     : '<span class="label label-success">Active</span>';
                 return `<tr>
                     <td>${esc(s.user || '—')}</td>
@@ -156,7 +192,7 @@
                     <td><strong>${esc(s.hostname || '—')}</strong>${reason}</td>
                     <td><code>${esc((s.host || '') + ':' + (s.port || 22))}</code>${via}</td>
                     <td class="text-nowrap">${esc(fmtDur(s.duration_s))}</td>
-                    <td class="text-right">${act}</td>
+                    <td class="text-right text-nowrap">${act}</td>
                 </tr>`;
             }).join('');
             bodyEl.innerHTML = `<div class="table-responsive"><table class="table table-condensed table-hover" style="margin:0;font-size:12px">
@@ -167,6 +203,45 @@
     }
 
     bodyEl.addEventListener('click', async (e) => {
+        const watchBtn = e.target.closest ? e.target.closest('[data-wssh-watch]') : null;
+        if (watchBtn && typeof window.Terminal === 'function') {
+            closeWatch();
+            const sid = watchBtn.dataset.wsshWatch;
+            if (watchTitleEl) watchTitleEl.textContent = 'Watching: ' + (watchBtn.dataset.label || sid);
+            if (watchModal) watchModal.style.display = 'flex';
+            watchTerm = new window.Terminal({
+                disableStdin: true,
+                cursorBlink: false,
+                fontSize: 13,
+                theme: { background: '#15191f', foreground: '#dcdcdc' },
+                scrollback: 3000,
+            });
+            const FitCtor = window.FitAddon && window.FitAddon.FitAddon ? window.FitAddon.FitAddon : window.FitAddon;
+            const fit = typeof FitCtor === 'function' ? new FitCtor() : null;
+            if (fit) watchTerm.loadAddon(fit);
+            watchTerm.open(watchTermEl);
+            if (fit) fit.fit();
+            try {
+                const resp = await fetch(killBaseUrl + '/' + encodeURIComponent(sid) + '/watch', {
+                    method: 'POST',
+                    headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                });
+                const data = await resp.json();
+                if (!resp.ok || !data.ticket) throw new Error('Unable to start watch session');
+                watchWs = new WebSocket(buildWsUrl(data.ws_path || '/plugin/webssh/ws', data.ticket));
+                watchWs.onmessage = (ev) => {
+                    try {
+                        const m = JSON.parse(ev.data);
+                        if (m.type === 'output' && typeof m.data === 'string') watchTerm.write(m.data);
+                        else if (m.type === 'closed' || m.type === 'error') watchTerm.writeln('\r\n\x1b[90m[' + (m.message || 'Ended') + ']\x1b[0m');
+                    } catch {}
+                };
+            } catch (err) {
+                watchTerm.writeln('\x1b[31mFailed to attach watch stream.\x1b[0m');
+            }
+            return;
+        }
+
         const btn = e.target.closest ? e.target.closest('[data-wssh-kill]') : null;
         if (!btn) return;
         const sid = btn.dataset.wsshKill;

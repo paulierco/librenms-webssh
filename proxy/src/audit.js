@@ -15,6 +15,7 @@ export class AuditLogger {
     this.auditDir = options.auditDir ? path.resolve(options.auditDir) : '';
     this.recordTranscripts = Boolean(options.recordTranscripts);
     this.maxTranscriptBytes = Number(options.maxTranscriptBytes || 5 * 1024 * 1024);
+    this.retentionDays = Math.max(0, Number(options.retentionDays ?? process.env.WEBSSH_AUDIT_RETENTION_DAYS ?? 0));
     this.enabled = this.auditDir !== '';
     if (this.enabled) {
       try {
@@ -22,11 +23,37 @@ export class AuditLogger {
         if (this.recordTranscripts) {
           fs.mkdirSync(path.join(this.auditDir, 'transcripts'), { recursive: true, mode: 0o750 });
         }
+        if (this.retentionDays > 0) {
+          this.pruneOldTranscripts(this.retentionDays);
+        }
       } catch (err) {
         console.error(`[webssh-proxy] Audit directory unavailable (${this.auditDir}): ${err.message}`);
         this.enabled = false;
       }
     }
+  }
+
+  /** Delete transcript .log files older than retentionDays. Returns deleted count. */
+  pruneOldTranscripts(retentionDays = this.retentionDays, nowMs = Date.now()) {
+    if (!this.enabled || retentionDays <= 0) return 0;
+    const dir = path.join(this.auditDir, 'transcripts');
+    if (!fs.existsSync(dir)) return 0;
+    const cutoff = nowMs - retentionDays * 86400 * 1000;
+    let deleted = 0;
+    try {
+      for (const name of fs.readdirSync(dir)) {
+        if (!name.endsWith('.log')) continue;
+        const full = path.join(dir, name);
+        try {
+          const st = fs.statSync(full);
+          if (st.isFile() && st.mtimeMs < cutoff) {
+            fs.unlinkSync(full);
+            deleted += 1;
+          }
+        } catch {}
+      }
+    } catch {}
+    return deleted;
   }
 
   /** Create a bounded sanitized transcript writer for one session. */

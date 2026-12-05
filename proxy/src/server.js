@@ -3,7 +3,7 @@ import http from 'node:http';
 import { WebSocketServer } from 'ws';
 import { AuditLogger } from './audit.js';
 import { HostKeyStore } from './hostkeys.js';
-import { attachSshBridge } from './ssh-bridge.js';
+import { attachSshBridge, execSshCommand } from './ssh-bridge.js';
 import { ReplayGuard, verifyTicket } from './ticket.js';
 
 function validInternalSecret(req, secret) {
@@ -69,6 +69,34 @@ export function createProxyServer(options = {}) {
       return;
     }
 
+    if (reqUrl.pathname === '/internal/exec' && req.method === 'POST') {
+      if (!validInternalSecret(req, secret)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Forbidden' }));
+        return;
+      }
+      const chunks = [];
+      let total = 0;
+      req.on('data', (c) => {
+        total += c.length;
+        if (total <= 256 * 1024) chunks.push(c);
+      });
+      req.on('end', async () => {
+        let body;
+        try {
+          body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        } catch {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Invalid JSON' }));
+          return;
+        }
+        const result = await execSshCommand(body, { secret, allowLegacyCrypto });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(result));
+      });
+      return;
+    }
+
     res.writeHead(404, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: 'Not found' }));
   });
@@ -109,6 +137,16 @@ export function createProxyServer(options = {}) {
     }
 
     wss.handleUpgrade(req, socket, head, (ws) => {
+      if (ticket.mode === 'watch') {
+        const target = activeSessions.get(ticket.watch_session_id);
+        if (!target) {
+          ws.send(JSON.stringify({ type: 'error', message: 'Target session is no longer active.' }));
+          ws.close();
+          return;
+        }
+        target.addWatcher(ws);
+        return;
+      }
       attachSshBridge(ws, ticket, {
         secret,
         idleTimeoutSeconds,

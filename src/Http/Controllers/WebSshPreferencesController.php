@@ -36,6 +36,7 @@ final class WebSshPreferencesController
 
         return view('webssh::settings.index', [
             'userSettings' => $prefs->getSettings($user),
+            'customTheme' => $prefs->getCustomTheme($user),
             'osUsernames' => $prefs->getOsUsernames($user),
             'librenmsUser' => (string) ($user?->username ?? ''),
             'themes' => UserPreferences::THEMES,
@@ -64,6 +65,7 @@ final class WebSshPreferencesController
             'font_size',
             'theme',
             'copy_on_select',
+            'danger_guard',
         ]));
 
         return response()->json(['ok' => true, 'settings' => $saved]);
@@ -301,5 +303,30 @@ final class WebSshPreferencesController
         $deleted = $templates->deleteTemplate($id);
 
         return response()->json(['ok' => $deleted], $deleted ? 200 : 404);
+    }
+
+    public function importIterm2Theme(Request $request, UserPreferences $prefs): JsonResponse
+    {
+        abort_unless(
+            WebSshServiceProvider::isEnabled() && AccessGuard::canUse($request->user()),
+            403
+        );
+
+        $profile = $request->input('profile');
+        if (! is_array($profile)) {
+            return response()->json(['error' => 'Invalid iTerm2 JSON profile.'], 422);
+        }
+
+        try {
+            $palette = UserPreferences::parseIterm2Json($profile);
+            $saved = $prefs->saveCustomTheme($request->user(), $palette);
+            $current = $prefs->getSettings($request->user());
+            $current['theme'] = 'custom';
+            $prefs->saveSettings($request->user(), $current);
+        } catch (InvalidArgumentException $e) {
+            return response()->json(['error' => $e->getMessage()], 422);
+        }
+
+        return response()->json(['ok' => true, 'theme' => $saved]);
     }
 }

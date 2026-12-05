@@ -8,6 +8,7 @@
     $customSnippets = $data['customSnippets'] ?? [];
     $allUserSnippets = $data['allUserSnippets'] ?? [];
     $userSettings = $data['userSettings'] ?? \LibreNMS\Plugins\WebSsh\Services\UserPreferences::defaults();
+    $customTheme = $data['customTheme'] ?? null;
     $osUsernames = $data['osUsernames'] ?? [];
     $librenmsUser = (string) ($data['librenmsUser'] ?? '');
     $themes = $data['themes'] ?? \LibreNMS\Plugins\WebSsh\Services\UserPreferences::THEMES;
@@ -264,13 +265,19 @@
                         <div class="wssh-term-shell" id="wssh-shell">
                             <div class="wssh-session-strip" id="wssh-session-strip">
                                 <span id="wssh-session-tabs" style="display:inline-flex;gap:4px;flex-wrap:wrap"></span>
-                                <button type="button" id="wssh-new-session" class="btn btn-default btn-xs" style="padding:1px 7px;font-size:11px" title="Open another SSH terminal tab on this device"><i class="fa fa-plus"></i> New tab</button>
+                                <button type="button" id="wssh-new-session" class="btn btn-default btn-xs" style="padding:1px 7px;font-size:11px" title="Open another terminal tab on this device"><i class="fa fa-plus"></i> New tab</button>
+                                <select id="wssh-add-device" class="form-control input-sm" style="height:22px;padding:0 6px;font-size:11px;width:auto;max-width:170px;background:#1e2430;color:#c8d3e3;border-color:#3a4457" title="Open a different LibreNMS device in a new tab">
+                                    <option value="">+ Open device…</option>
+                                </select>
+                                <label id="wssh-broadcast-wrap" style="margin:0 0 0 auto;font-size:11px;color:#93c5fd;cursor:pointer;font-weight:normal" hidden title="Send keystrokes to all connected terminal tabs simultaneously">
+                                    <input id="wssh-broadcast" type="checkbox" style="vertical-align:middle;margin:0 4px 0 0"> Broadcast input
+                                </label>
                             </div>
                             <div class="wssh-term-bar">
                                 <span>
                                     <i class="fa fa-terminal"></i>
-                                    <strong style="margin-left:4px">{{ $device->hostname }}</strong>
-                                    <span style="opacity:.65;margin-left:6px">{{ $target['host'] }}</span>
+                                    <strong id="wssh-bar-hostname" style="margin-left:4px">{{ $device->hostname }}</strong>
+                                    <span id="wssh-bar-host" style="opacity:.65;margin-left:6px">{{ $target['host'] }}</span>
                                     <span id="wssh-hk-badge" style="font-size:10px;opacity:.75;margin-left:6px" hidden></span>
                                     <span class="wssh-timer" id="wssh-timer" hidden>00:00</span>
                                     <span class="wssh-toast" id="wssh-toast" aria-live="polite"></span>
@@ -426,6 +433,11 @@
                             <div class="checkbox" style="margin-bottom:5px">
                                 <label style="font-size:12px">
                                     <input id="wssh-pref-copy" type="checkbox" @checked(!empty($userSettings['copy_on_select']))> Copy on select
+                                </label>
+                            </div>
+                            <div class="checkbox" style="margin-bottom:5px">
+                                <label style="font-size:12px" title="Ask for confirmation before sending destructive commands like reload, reboot, write erase, or rm -rf">
+                                    <input id="wssh-pref-danger" type="checkbox" @checked($userSettings['danger_guard'] ?? true)> Confirm dangerous commands
                                 </label>
                             </div>
                             <button type="submit" class="btn btn-primary btn-sm">Save preferences</button>
@@ -691,12 +703,16 @@
     const deleteJumpBaseUrl = @json(url('/plugin/webssh/jumps'));
     const storeOsUserUrl = @json(route('webssh.os_usernames.store'));
     const deleteOsUserBaseUrl = @json(url('/plugin/webssh/os-usernames'));
+    const searchDevicesUrl = @json(route('webssh.devices.search'));
     const librenmsUser = @json($librenmsUser);
     const deviceName = @json((string) $device->hostname);
+    const defaultHost = @json(is_array($target) ? (string) ($target['host'] ?? '') : '');
+    const defaultPort = @json(is_array($target) ? (int) ($target['port'] ?? 22) : 22);
     const deviceId = @json((int) $device->device_id);
     const deviceOs = @json($deviceOs);
     const osGroupLabels = @json($osLabels);
     const serverSettings = @json($userSettings);
+    const customThemeData = @json($customTheme);
 
     const THEME_PALETTES = {
         'tokyo-night': { background: '#151921', foreground: '#dce4f0', cursor: '#58a6ff', selectionBackground: 'rgba(88, 166, 255, 0.35)' },
@@ -728,6 +744,11 @@
         'solarized-dark': { background: '#002b36', foreground: '#93a1a1', cursor: '#268bd2', selectionBackground: 'rgba(38, 139, 210, 0.35)' },
         'light': { background: '#ffffff', foreground: '#1f2d42', cursor: '#286fbc', selectionBackground: 'rgba(40, 111, 188, 0.22)' },
     };
+    if (customThemeData && customThemeData.background && customThemeData.foreground) {
+        const pal = { ...customThemeData };
+        delete pal.name;
+        THEME_PALETTES['custom'] = pal;
+    }
 
     // Sub-tab switching.
     const tabBtns = Array.from(root.querySelectorAll('[data-wssh-tab]'));
@@ -842,7 +863,9 @@
 
     let fontSize = Number(serverSettings.font_size) || 13;
     let copyOnSelect = serverSettings.copy_on_select !== false;
+    let dangerGuard = serverSettings.danger_guard !== false;
     let currentTheme = THEME_PALETTES[serverSettings.theme] ? serverSettings.theme : 'tokyo-night';
+    const DANGER_CMD_RE = /\b(reload|reboot|shutdown|poweroff|halt|write\s+erase|erase\s+startup-config|rm\s+-rf|format\s+|delete\s+\/force|reset-configuration)\b/i;
 
     let term = null;
     let fitAddon = null;
@@ -902,6 +925,7 @@
             theme: document.getElementById('wssh-pref-theme').value,
             font_size: Number(document.getElementById('wssh-pref-font').value) || 13,
             copy_on_select: document.getElementById('wssh-pref-copy').checked,
+            danger_guard: document.getElementById('wssh-pref-danger')?.checked ?? true,
         };
         try {
             const resp = await fetch(saveSettingsUrl, {
@@ -914,6 +938,7 @@
             const s = data.settings;
             fontSize = s.font_size;
             copyOnSelect = s.copy_on_select;
+            dangerGuard = s.danger_guard !== false;
             if (term) term.options.fontSize = fontSize;
             applyTheme(s.theme);
             syncCopyToggle();
@@ -1208,12 +1233,17 @@
     let sessionSeq = 0;
     let pendingTrustNewHostKey = false;
 
-    function createSessionTab() {
+    function createSessionTab(devOverride) {
         if (sessions.length >= 4) {
-            flashToast('Max 4 tabs per device');
+            flashToast('Max 4 tabs per window');
             return activeSession;
         }
         sessionSeq += 1;
+        const tHostname = devOverride ? devOverride.hostname : deviceName;
+        const tHost = devOverride ? devOverride.host : defaultHost;
+        const tPort = devOverride ? (Number(devOverride.port) || 22) : defaultPort;
+        const tTicketUrl = devOverride ? devOverride.ticket_url : ticketUrl;
+
         const pane = document.createElement('div');
         pane.style.width = '100%';
         pane.style.height = '100%';
@@ -1232,11 +1262,16 @@
         const search = typeof SearchCtor === 'function' ? new SearchCtor() : null;
         if (search) t.loadAddon(search);
         t.open(pane);
-        t.writeln('\x1b[90mLibreNMS WebSSH ready (Tab #' + sessionSeq + '). Enter credentials above and click Connect.\x1b[0m');
+        t.writeln('\x1b[90mLibreNMS WebSSH ready (' + tHostname + ' · Tab #' + sessionSeq + '). Enter credentials above and click Connect.\x1b[0m');
 
         const s = {
             id: sessionSeq,
-            label: 'Terminal #' + sessionSeq,
+            label: devOverride ? tHostname : ('Terminal #' + sessionSeq),
+            hostname: tHostname,
+            host: tHost,
+            port: tPort,
+            ticketUrl: tTicketUrl,
+            lineBuf: '',
             pane,
             term: t,
             fitAddon: fit,
@@ -1250,7 +1285,40 @@
         };
 
         t.onData((data) => {
-            if (s.ws && s.ws.readyState === WebSocket.OPEN) {
+            if (dangerGuard && (data === '\r' || data === '\n')) {
+                const typed = s.lineBuf.trim();
+                s.lineBuf = '';
+                if (typed && DANGER_CMD_RE.test(typed)) {
+                    if (!window.confirm('SAFETY GUARD: Potentially destructive command detected:\n\n' + typed + '\n\nSend to ' + s.hostname + '?')) {
+                        if (s.ws && s.ws.readyState === WebSocket.OPEN) {
+                            s.ws.send(JSON.stringify({ type: 'input', data: '\x03' }));
+                        }
+                        return;
+                    }
+                }
+            } else if (data === '\x7f' || data === '\b') {
+                s.lineBuf = s.lineBuf.slice(0, -1);
+            } else if (data === '\x03' || data === '\x15') {
+                s.lineBuf = '';
+            } else if (data.length === 1 && data >= ' ') {
+                s.lineBuf = (s.lineBuf + data).slice(-256);
+            } else if (data.includes('\n') || data.includes('\r')) {
+                if (dangerGuard && DANGER_CMD_RE.test(data)) {
+                    if (!window.confirm('SAFETY GUARD: Pasted text contains a potentially destructive command. Send to ' + s.hostname + '?')) {
+                        return;
+                    }
+                }
+                s.lineBuf = '';
+            }
+
+            const broadcast = document.getElementById('wssh-broadcast')?.checked;
+            if (broadcast) {
+                sessions.forEach((item) => {
+                    if (item.ws && item.ws.readyState === WebSocket.OPEN) {
+                        item.ws.send(JSON.stringify({ type: 'input', data }));
+                    }
+                });
+            } else if (s.ws && s.ws.readyState === WebSocket.OPEN) {
                 s.ws.send(JSON.stringify({ type: 'input', data }));
             }
         });
@@ -1335,12 +1403,45 @@
             hkBadge.hidden = !activeSession.hostKeyText;
             hkBadge.textContent = activeSession.hostKeyText;
         }
+        const barHostName = document.getElementById('wssh-bar-hostname');
+        const barHostIp = document.getElementById('wssh-bar-host');
+        if (barHostName) barHostName.textContent = activeSession.hostname;
+        if (barHostIp) barHostIp.textContent = activeSession.host;
+        const bcWrap = document.getElementById('wssh-broadcast-wrap');
+        if (bcWrap) bcWrap.hidden = sessions.filter((x) => x.state === 'connected').length < 2;
         if (state === 'connected') startTimer();
         else stopTimer();
         if (fitAddon) setTimeout(() => syncResize(), 30);
     }
 
     newSessionBtn?.addEventListener('click', () => createSessionTab());
+    const addDeviceSel = document.getElementById('wssh-add-device');
+    let devicesLoaded = false;
+    addDeviceSel?.addEventListener('focus', async () => {
+        if (devicesLoaded) return;
+        devicesLoaded = true;
+        try {
+            const resp = await fetch(searchDevicesUrl, { headers: { 'Accept': 'application/json' } });
+            if (!resp.ok) return;
+            const data = await resp.json();
+            (data.devices || []).forEach((dev) => {
+                const opt = document.createElement('option');
+                opt.value = JSON.stringify(dev);
+                opt.textContent = dev.hostname + (dev.os ? ' (' + dev.os + ')' : '');
+                addDeviceSel.appendChild(opt);
+            });
+        } catch (e) {}
+    });
+    addDeviceSel?.addEventListener('change', () => {
+        const raw = addDeviceSel.value;
+        addDeviceSel.value = '';
+        if (!raw) return;
+        try {
+            const dev = JSON.parse(raw);
+            createSessionTab(dev);
+            document.getElementById('wssh-port').value = String(dev.port || 22);
+        } catch (e) {}
+    });
     createSessionTab();
 
     function syncResize() {
@@ -1574,7 +1675,13 @@
         }
         const lines = cmd.replace(/\r\n/g, '\n').split('\n').filter((l) => l.length > 0);
         if (!lines.length) return;
-        activeSession.ws.send(JSON.stringify({ type: 'input', data: lines.join('\n') + '\n' }));
+        const payloadCmd = lines.join('\n');
+        if (dangerGuard && DANGER_CMD_RE.test(payloadCmd)) {
+            if (!window.confirm('SAFETY GUARD: This Quick Command contains a potentially destructive command:\n\n' + payloadCmd + '\n\nSend to ' + activeSession.hostname + '?')) {
+                return;
+            }
+        }
+        activeSession.ws.send(JSON.stringify({ type: 'input', data: payloadCmd + '\n' }));
         activeSession.term.focus();
     });
 
@@ -1671,7 +1778,7 @@
                 }
             }
 
-            const resp = await fetch(ticketUrl, {
+            const resp = await fetch(s.ticketUrl || ticketUrl, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
                 body: JSON.stringify({

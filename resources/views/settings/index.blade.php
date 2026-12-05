@@ -51,8 +51,21 @@
                             <input id="wssh-pref-copy" type="checkbox" @checked(!empty($userSettings['copy_on_select']))> Copy on select
                         </label>
                     </div>
+                    <div class="checkbox" style="margin-bottom:5px">
+                        <label style="font-size:12px" title="Prompt for confirmation before sending destructive commands like reload, reboot, write erase, or rm -rf">
+                            <input id="wssh-pref-danger" type="checkbox" @checked($userSettings['danger_guard'] ?? true)> Confirm dangerous commands
+                        </label>
+                    </div>
                     <button type="submit" class="btn btn-primary btn-sm">Save preferences</button>
                     <span id="wssh-prefs-msg" class="text-success" style="font-size:12px"></span>
+                </form>
+                <form id="wssh-iterm-form" class="form-inline" style="display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;margin-top:12px;padding-top:10px;border-top:1px solid var(--wssh-border)">
+                    <div class="form-group">
+                        <label for="wssh-iterm-file" style="display:block;font-size:11px">Import custom iTerm2 theme (.json)@if(!empty($customTheme)) · Current: <strong>{{ $customTheme['name'] ?? 'Custom' }}</strong>@endif</label>
+                        <input id="wssh-iterm-file" type="file" accept=".json,application/json" class="form-control input-sm" required style="max-width:250px">
+                    </div>
+                    <button type="submit" class="btn btn-default btn-sm"><i class="fa fa-paint-brush"></i> Import iTerm2 theme</button>
+                    <span id="wssh-iterm-msg" style="font-size:12px"></span>
                 </form>
             </div>
 
@@ -392,6 +405,7 @@
     const storeJumpUrl = @json(route('webssh.jumps.store'));
     const deleteJumpBaseUrl = @json(url('/plugin/webssh/jumps'));
     const importSettingsUrl = @json(route('webssh.settings.import'));
+    const importItermUrl = @json(route('webssh.theme.iterm2'));
     const storeTemplateUrl = @json(route('webssh.templates.store'));
     const templateBaseUrl = @json(url('/plugin/webssh/templates'));
     const osLabels = @json($osLabels);
@@ -414,6 +428,7 @@
                     theme: document.getElementById('wssh-pref-theme').value,
                     font_size: Number(document.getElementById('wssh-pref-font').value) || 13,
                     copy_on_select: document.getElementById('wssh-pref-copy').checked,
+                    danger_guard: document.getElementById('wssh-pref-danger')?.checked ?? true,
                 }),
             });
             const data = await resp.json();
@@ -422,6 +437,31 @@
             setTimeout(() => { msgEl.textContent = ''; }, 2500);
         } catch (err) {
             msgEl.textContent = 'Error: ' + (err.message || 'unable to save');
+        }
+    });
+
+    document.getElementById('wssh-iterm-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const msgEl = document.getElementById('wssh-iterm-msg');
+        const file = document.getElementById('wssh-iterm-file')?.files?.[0];
+        if (!file) return;
+        msgEl.className = 'text-muted';
+        msgEl.textContent = 'Importing…';
+        try {
+            const profile = JSON.parse(await file.text());
+            const resp = await fetch(importItermUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                body: JSON.stringify({ profile }),
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.ok) throw new Error(data.error || 'Import failed');
+            document.getElementById('wssh-pref-theme').value = 'custom';
+            msgEl.className = 'text-success';
+            msgEl.textContent = 'Imported "' + (data.theme?.name || 'Custom') + '" & activated!';
+        } catch (err) {
+            msgEl.className = 'text-danger';
+            msgEl.textContent = err.message || 'Invalid iTerm2 JSON';
         }
     });
 

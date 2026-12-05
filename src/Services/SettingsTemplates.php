@@ -49,6 +49,7 @@ final class SettingsTemplates
             'schema' => self::SCHEMA,
             'exported_at' => gmdate('c'),
             'settings' => $prefs->getSettings($user),
+            'custom_theme' => $prefs->getCustomTheme($user),
             'os_usernames' => $prefs->getOsUsernames($user),
             'snippets' => $snipOut,
             'jump_hosts' => $jumpOut,
@@ -129,6 +130,7 @@ final class SettingsTemplates
         return [
             'schema' => self::SCHEMA,
             'settings' => $settings,
+            'custom_theme' => UserPreferences::validateCustomTheme($input['custom_theme'] ?? null),
             'os_usernames' => $osUsernames,
             'snippets' => $snippets,
             'jump_hosts' => $jumpHosts,
@@ -150,8 +152,11 @@ final class SettingsTemplates
         $bundle = self::validateBundle($rawBundle);
         $replace = strtolower(trim($mode)) === 'replace';
 
-        // 1. Terminal preferences.
+        // 1. Terminal preferences + optional custom theme.
         $prefs->saveSettings($user, $bundle['settings']);
+        if (! empty($bundle['custom_theme'])) {
+            $prefs->saveCustomTheme($user, $bundle['custom_theme']);
+        }
 
         // 2. Per-OS SSH username rules.
         if ($replace) {

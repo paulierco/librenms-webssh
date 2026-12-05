@@ -80,6 +80,17 @@ export function attachSshBridge(ws, ticket, options) {
   const jumpHostLabel = ticket.jump ? `${ticket.jump.host}:${ticket.jump.port}` : null;
   const reasonLabel = ticket.reason || null;
   const MAX_SFTP_BYTES = 10 * 1024 * 1024;
+  const watchers = new Set();
+  let recentOutput = '';
+
+  const broadcastOutput = (str) => {
+    recentOutput = (recentOutput + str).slice(-16384);
+    for (const w of watchers) {
+      if (w.readyState === 1) {
+        sendJson(w, { type: 'output', data: str });
+      }
+    }
+  };
 
   const resetIdle = () => {
     if (idleTimer) clearTimeout(idleTimer);
@@ -109,6 +120,13 @@ export function attachSshBridge(ws, ticket, options) {
     try { ssh?.end(); } catch {}
     try { jumpSsh?.end(); } catch {}
     try { transcript.close(); } catch {}
+    try {
+      for (const w of watchers) {
+        sendJson(w, { type: 'closed', message: 'Watched SSH session ended.' });
+        try { w.close(); } catch {}
+      }
+      watchers.clear();
+    } catch {}
     try {
       if (ws.readyState === 0 || ws.readyState === 1) {
         ws.close();
@@ -158,6 +176,22 @@ export function attachSshBridge(ws, ticket, options) {
       status = 'admin_killed';
       sendJson(ws, { type: 'closed', message: message || 'Disconnected by administrator.' });
       cleanup();
+    },
+    addWatcher: (watcherWs) => {
+      watchers.add(watcherWs);
+      sendJson(watcherWs, {
+        type: 'watching',
+        session_id: sessionId,
+        hostname: ticket.hostname,
+        host: ticket.host,
+        port: ticket.port,
+        user: ticket.user,
+      });
+      if (recentOutput) {
+        sendJson(watcherWs, { type: 'output', data: recentOutput });
+      }
+      watcherWs.on('close', () => watchers.delete(watcherWs));
+      watcherWs.on('error', () => watchers.delete(watcherWs));
     },
   });
 
@@ -290,6 +324,7 @@ export function attachSshBridge(ws, ticket, options) {
             bytesOut += chunk.length;
             transcript.write(str);
             sendJson(ws, { type: 'output', data: str });
+            broadcastOutput(str);
             resetIdle();
           });
           stream.stderr?.on('data', (chunk) => {
@@ -297,6 +332,7 @@ export function attachSshBridge(ws, ticket, options) {
             bytesOut += chunk.length;
             transcript.write(str);
             sendJson(ws, { type: 'output', data: str });
+            broadcastOutput(str);
           });
           stream.on('close', () => {
             status = 'closed';
@@ -524,5 +560,140 @@ export function attachSshBridge(ws, ticket, options) {
   ws.on('error', () => {
     if (status === 'connected') status = 'ws_error';
     cleanup();
+  });
+}
+
+/**
+ * Execute a single non-interactive SSH command (used by Bulk Command Runner).
+ */
+export function execSshCommand(params, options = {}) {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    const timeoutMs = Math.max(3000, Math.min(30000, Number(params.timeoutMs || 15000)));
+    let settled = false;
+    let ssh = null;
+    let jumpSsh = null;
+    let stdout = '';
+    let stderr = '';
+    const MAX_OUT = 256 * 1024;
+
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { ssh?.end(); } catch {}
+      try { jumpSsh?.end(); } catch {}
+      resolve({ ...result, duration_ms: Date.now() - started });
+    };
+
+    const timer = setTimeout(() => {
+      finish({ ok: false, exit_code: null, stdout, stderr: stderr || 'Command timed out.' });
+    }, timeoutMs);
+
+    const username = String(params.username || '').trim();
+    const password = String(params.password || '');
+    let privateKey = String(params.privateKey || '').trim();
+    const passphrase = params.passphrase ? String(params.passphrase) : undefined;
+    if (!privateKey && params.sealedKey && params.jti) {
+      try {
+        privateKey = unsealKey(String(params.sealedKey), options.secret, String(params.jti));
+      } catch {
+        finish({ ok: false, exit_code: null, stdout: '', stderr: 'Failed to decrypt saved SSH key.' });
+        return;
+      }
+    }
+    if (!username || (!password && !privateKey)) {
+      finish({ ok: false, exit_code: null, stdout: '', stderr: 'Missing credentials.' });
+      return;
+    }
+
+    ssh = new SshClient();
+    const cfg = {
+      host: params.host,
+      port: Number(params.port || 22),
+      username,
+      readyTimeout: timeoutMs,
+      tryKeyboard: !privateKey,
+    };
+    if (privateKey) {
+      cfg.privateKey = privateKey;
+      if (passphrase) cfg.passphrase = passphrase;
+    } else {
+      cfg.password = password;
+    }
+    if (params.legacy && options.allowLegacyCrypto !== false) {
+      cfg.algorithms = MODERN_AND_LEGACY_ALGORITHMS;
+    }
+
+    ssh.on('keyboard-interactive', (_n, _i, _l, prompts, done) => done(prompts.map(() => password)));
+    ssh.on('error', (err) => finish({ ok: false, exit_code: null, stdout, stderr: err.message }));
+    ssh.on('ready', () => {
+      ssh.exec(String(params.command || ''), (err, ch) => {
+        if (err) {
+          finish({ ok: false, exit_code: null, stdout, stderr: err.message });
+          return;
+        }
+        ch.on('data', (chunk) => {
+          if (stdout.length < MAX_OUT) stdout += chunk.toString('utf8').slice(0, MAX_OUT - stdout.length);
+        });
+        ch.stderr?.on('data', (chunk) => {
+          if (stderr.length < MAX_OUT) stderr += chunk.toString('utf8').slice(0, MAX_OUT - stderr.length);
+        });
+        ch.on('close', (code) => {
+          finish({ ok: true, exit_code: typeof code === 'number' ? code : 0, stdout, stderr });
+        });
+      });
+    });
+
+    if (params.jump && params.jump.host) {
+      const jAuth = params.jumpAuth || {};
+      const reuse = jAuth.sameAsTarget !== false;
+      const jUser = reuse ? username : String(jAuth.username || '').trim();
+      const jPass = reuse ? password : String(jAuth.password || '');
+      let jKey = reuse ? privateKey : String(jAuth.privateKey || '').trim();
+      const jPassphrase = reuse ? passphrase : (jAuth.passphrase ? String(jAuth.passphrase) : undefined);
+      if (!jKey && jAuth.sealedKey && params.jti) {
+        try {
+          jKey = unsealKey(String(jAuth.sealedKey), options.secret, String(params.jti));
+        } catch {
+          finish({ ok: false, exit_code: null, stdout: '', stderr: 'Failed to decrypt saved jump key.' });
+          return;
+        }
+      }
+      jumpSsh = new SshClient();
+      const jCfg = {
+        host: params.jump.host,
+        port: Number(params.jump.port || 22),
+        username: jUser,
+        readyTimeout: timeoutMs,
+        tryKeyboard: !jKey,
+      };
+      if (jKey) {
+        jCfg.privateKey = jKey;
+        if (jPassphrase) jCfg.passphrase = jPassphrase;
+      } else {
+        jCfg.password = jPass;
+      }
+      if (params.legacy && options.allowLegacyCrypto !== false) {
+        jCfg.algorithms = MODERN_AND_LEGACY_ALGORITHMS;
+      }
+      jumpSsh.on('keyboard-interactive', (_n, _i, _l, prompts, done) => done(prompts.map(() => jPass)));
+      jumpSsh.on('error', (err) => finish({ ok: false, exit_code: null, stdout, stderr: `Jump error: ${err.message}` }));
+      jumpSsh.on('ready', () => {
+        jumpSsh.forwardOut('127.0.0.1', 0, params.host, Number(params.port || 22), (fErr, chan) => {
+          if (fErr) {
+            finish({ ok: false, exit_code: null, stdout, stderr: `Jump tunnel failed: ${fErr.message}` });
+            return;
+          }
+          const tunneled = { ...cfg, sock: chan };
+          delete tunneled.host;
+          delete tunneled.port;
+          ssh.connect(tunneled);
+        });
+      });
+      try { jumpSsh.connect(jCfg); } catch (e) { finish({ ok: false, exit_code: null, stdout, stderr: e.message }); }
+    } else {
+      try { ssh.connect(cfg); } catch (e) { finish({ ok: false, exit_code: null, stdout, stderr: e.message }); }
+    }
   });
 }

@@ -385,3 +385,110 @@ test('internal active sessions API enforces secret and lists/kills live sessions
   const after = await afterResp.json();
   assert.equal(after.sessions.length, 0);
 });
+
+test('AuditLogger.pruneOldTranscripts deletes expired logs and keeps recent ones', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-ret-'));
+  try {
+    const audit = new AuditLogger({ auditDir: tmpDir, recordTranscripts: true });
+    const txDir = path.join(tmpDir, 'transcripts');
+    const oldFile = path.join(txDir, 'old-session.log');
+    const newFile = path.join(txDir, 'new-session.log');
+    fs.writeFileSync(oldFile, 'old');
+    fs.writeFileSync(newFile, 'new');
+    const past = new Date(Date.now() - 40 * 86400 * 1000);
+    fs.utimesSync(oldFile, past, past);
+
+    const removed = audit.pruneOldTranscripts(30);
+    assert.equal(removed, 1);
+    assert.equal(fs.existsSync(oldFile), false);
+    assert.equal(fs.existsSync(newFile), true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('/internal/exec runs non-interactive SSH command and returns stdout', async (t) => {
+  const { privateKey: hostKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  const sshServer = new SshServer({ hostKeys: [hostKey] }, (client) => {
+    client.on('authentication', (ctx) => ctx.accept());
+    client.on('ready', () => {
+      client.on('session', (accept) => {
+        const session = accept();
+        session.on('exec', (acceptExec, _reject, info) => {
+          const ch = acceptExec();
+          ch.write(`ran: ${info.command}\n`);
+          ch.exit(0);
+          ch.end();
+        });
+      });
+    });
+  });
+  await new Promise((r) => sshServer.listen(0, '127.0.0.1', r));
+  const sshPort = sshServer.address().port;
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-exec-'));
+  const { httpServer } = createProxyServer({ secret: SECRET, auditDir: tmpDir, recordTranscripts: false });
+  await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
+  const proxyPort = httpServer.address().port;
+  t.after(() => {
+    httpServer.close();
+    sshServer.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const resp = await fetch(`http://127.0.0.1:${proxyPort}/internal/exec`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-WebSSH-Secret': SECRET },
+    body: JSON.stringify({
+      host: '127.0.0.1',
+      port: sshPort,
+      username: 'netops',
+      password: 'secret',
+      command: 'show version',
+    }),
+  });
+  assert.equal(resp.status, 200);
+  const data = await resp.json();
+  assert.equal(data.ok, true);
+  assert.equal(data.exit_code, 0);
+  assert.match(data.stdout, /ran: show version/);
+});
+
+test('watch ticket verifies cleanly and attaches read-only watcher to live session', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-watch-'));
+  const { httpServer } = createProxyServer({ secret: SECRET, auditDir: tmpDir, recordTranscripts: false });
+  await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
+  const proxyPort = httpServer.address().port;
+  t.after(() => {
+    httpServer.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const sessToken = signTicket({
+    jti: 'jti-watched-01', uid: 2, user: 'netops', device_id: 9,
+    hostname: 'sw9', host: '127.0.0.1', port: 22, legacy: false,
+    iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 30,
+  }, SECRET);
+  const clientWs = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(sessToken)}`);
+  const ready = await new Promise((resolve) => {
+    clientWs.on('message', (raw) => resolve(JSON.parse(raw.toString('utf8'))));
+  });
+
+  const watchToken = signTicket({
+    mode: 'watch', jti: 'jti-watcher-01', uid: 1, user: 'admin',
+    watch_session_id: ready.session_id,
+    iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 30,
+  }, SECRET);
+  const watchWs = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(watchToken)}`);
+  const watchReady = await new Promise((resolve) => {
+    watchWs.on('message', (raw) => resolve(JSON.parse(raw.toString('utf8'))));
+  });
+  assert.equal(watchReady.type, 'watching');
+  assert.equal(watchReady.session_id, ready.session_id);
+  watchWs.close();
+  clientWs.close();
+});

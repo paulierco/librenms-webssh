@@ -1,0 +1,280 @@
+@extends('layouts.librenmsv1')
+
+@section('content')
+<div class="container-fluid" style="max-width:1300px;margin:22px auto" data-webssh-bulk-page>
+    <div class="panel panel-default">
+        <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+            <strong><i class="fa fa-tasks"></i> WebSSH — Bulk Command Runner</strong>
+            <div style="display:flex;gap:8px">
+                <a href="{{ route('webssh.history') }}" class="btn btn-default btn-xs"><i class="fa fa-history"></i> Session History</a>
+                <a href="{{ route('webssh.settings.index') }}" class="btn btn-default btn-xs"><i class="fa fa-sliders"></i> My Settings</a>
+            </div>
+        </div>
+        <div class="panel-body">
+            <form id="wssh-bulk-form" autocomplete="off">
+                <div class="row">
+                    <div class="col-md-5">
+                        <label style="font-size:12px">1. Select devices (max {{ $maxDevices }})</label>
+                        <div style="display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap">
+                            @if(count($groups) > 0)
+                                <select id="wssh-bulk-group" class="form-control input-sm" style="flex:1;min-width:140px">
+                                    <option value="">Select by Device Group…</option>
+                                    @foreach($groups as $grp)
+                                        <option value="{{ $grp['id'] }}">{{ $grp['name'] }} ({{ count($grp['device_ids']) }})</option>
+                                    @endforeach
+                                </select>
+                            @endif
+                            <input id="wssh-bulk-filter" type="search" class="form-control input-sm" placeholder="Filter hostname or OS…" style="flex:1;min-width:140px">
+                            <button type="button" id="wssh-bulk-clear-sel" class="btn btn-default btn-xs">Clear</button>
+                        </div>
+                        <div id="wssh-bulk-devices" style="max-height:270px;overflow-y:auto;border:1px solid #d7dde6;border-radius:6px;padding:6px 10px;font-size:12px">
+                            @forelse($devices as $dev)
+                                <label class="wssh-bulk-dev-row" data-hostname="{{ strtolower($dev['hostname']) }}" data-os="{{ strtolower($dev['os']) }}" style="display:flex;justify-content:space-between;align-items:center;font-weight:normal;margin:2px 0;cursor:pointer">
+                                    <span>
+                                        <input type="checkbox" class="wssh-bulk-cb" value="{{ $dev['device_id'] }}">
+                                        <strong>{{ $dev['hostname'] }}</strong>
+                                    </span>
+                                    <small class="text-muted">{{ $dev['os'] ?: 'unknown' }}</small>
+                                </label>
+                            @empty
+                                <span class="text-muted">No accessible devices found.</span>
+                            @endforelse
+                        </div>
+                        <p class="text-muted" style="font-size:11px;margin-top:4px">Selected: <strong id="wssh-bulk-sel-count">0</strong> / {{ $maxDevices }}</p>
+                    </div>
+
+                    <div class="col-md-7">
+                        <label style="font-size:12px">2. Credentials &amp; Command</label>
+                        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;margin-bottom:10px">
+                            <div>
+                                <label for="wssh-bulk-auth" style="display:block;font-size:11px">Auth</label>
+                                <select id="wssh-bulk-auth" class="form-control input-sm">
+                                    <option value="password" selected>Password</option>
+                                    @if($allowSavedKeys)
+                                        <option value="saved_key">Saved SSH Key</option>
+                                    @endif
+                                    <option value="key">Private Key (paste)</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label for="wssh-bulk-user" style="display:block;font-size:11px">SSH Username</label>
+                                <input id="wssh-bulk-user" type="text" class="form-control input-sm" value="{{ $defaultUser }}" required style="width:145px">
+                            </div>
+                            <div data-bulk-pw>
+                                <label for="wssh-bulk-pass" style="display:block;font-size:11px">Password</label>
+                                <input id="wssh-bulk-pass" type="password" class="form-control input-sm" placeholder="Session password" style="width:165px">
+                            </div>
+                            @if($allowSavedKeys)
+                                <div data-bulk-saved hidden>
+                                    <label for="wssh-bulk-saved-key" style="display:block;font-size:11px">Saved key</label>
+                                    <select id="wssh-bulk-saved-key" class="form-control input-sm" style="min-width:155px">
+                                        <option value="">Select saved key…</option>
+                                        @foreach($savedKeys as $sk)
+                                            <option value="{{ $sk['id'] }}">{{ $sk['name'] }}</option>
+                                        @endforeach
+                                    </select>
+                                </div>
+                            @endif
+                            @if(count($jumpHosts) > 0)
+                                <div>
+                                    <label for="wssh-bulk-jump" style="display:block;font-size:11px">Jump host</label>
+                                    <select id="wssh-bulk-jump" class="form-control input-sm" style="max-width:165px">
+                                        <option value="">Direct</option>
+                                        @foreach($jumpHosts as $jh)
+                                            <option value="{{ $jh['id'] }}">{{ $jh['name'] }}</option>
+                                        @endforeach
+                                    </select>
+                                </div>
+                            @endif
+                        </div>
+
+                        <div data-bulk-key hidden style="margin-bottom:10px">
+                            <textarea id="wssh-bulk-privkey" class="form-control input-sm" rows="3" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
+                            <input id="wssh-bulk-passphrase" type="password" class="form-control input-sm" placeholder="Key passphrase (optional)" style="margin-top:6px;max-width:240px">
+                        </div>
+
+                        <div style="margin-bottom:10px">
+                            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+                                <label for="wssh-bulk-cmd" style="font-size:11px;margin:0">Command to execute</label>
+                                @if(count($snippets) > 0)
+                                    <select id="wssh-bulk-snip" class="form-control input-sm" style="height:24px;padding:1px 6px;font-size:11px;width:auto">
+                                        <option value="">Insert my quick command…</option>
+                                        @foreach($snippets as $snip)
+                                            <option value="{{ $snip['command'] }}">{{ $snip['label'] }}</option>
+                                        @endforeach
+                                    </select>
+                                @endif
+                            </div>
+                            <textarea id="wssh-bulk-cmd" class="form-control input-sm" rows="3" maxlength="1024" placeholder="e.g. show version  or  uname -a" required></textarea>
+                        </div>
+
+                        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+                            @if($allowLegacyCrypto)
+                                <label style="font-size:12px;font-weight:normal;margin:0">
+                                    <input id="wssh-bulk-legacy" type="checkbox" checked> Legacy switch crypto
+                                </label>
+                            @endif
+                            <button type="submit" id="wssh-bulk-run-btn" class="btn btn-primary btn-sm"><i class="fa fa-play"></i> Run on selected devices</button>
+                            <button type="button" id="wssh-bulk-export" class="btn btn-default btn-sm" hidden><i class="fa fa-download"></i> Export results (.txt)</button>
+                            <span id="wssh-bulk-status" class="text-muted" style="font-size:12px"></span>
+                        </div>
+                    </div>
+                </div>
+            </form>
+
+            <div id="wssh-bulk-error" class="alert alert-danger" style="margin-top:12px;padding:8px 12px" hidden></div>
+            <div id="wssh-bulk-results" style="margin-top:16px"></div>
+        </div>
+    </div>
+</div>
+
+<script>
+(function () {
+    'use strict';
+    const root = document.querySelector('[data-webssh-bulk-page]');
+    if (!root) return;
+
+    const runUrl = @json(route('webssh.bulk.run'));
+    const csrfToken = @json(csrf_token());
+    const groups = @json($groups);
+    const maxDevices = @json($maxDevices);
+
+    const authSel = document.getElementById('wssh-bulk-auth');
+    const pwWrap = root.querySelector('[data-bulk-pw]');
+    const savedWrap = root.querySelector('[data-bulk-saved]');
+    const keyWrap = root.querySelector('[data-bulk-key]');
+    const selCountEl = document.getElementById('wssh-bulk-sel-count');
+    const resultsEl = document.getElementById('wssh-bulk-results');
+    const exportBtn = document.getElementById('wssh-bulk-export');
+    const errEl = document.getElementById('wssh-bulk-error');
+    const statusEl = document.getElementById('wssh-bulk-status');
+    let lastResults = [];
+
+    function esc(v) {
+        return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+    function updateCount() {
+        const checked = root.querySelectorAll('.wssh-bulk-cb:checked');
+        if (selCountEl) selCountEl.textContent = String(checked.length);
+    }
+
+    authSel?.addEventListener('change', () => {
+        const m = authSel.value;
+        if (pwWrap) pwWrap.hidden = m !== 'password';
+        if (savedWrap) savedWrap.hidden = m !== 'saved_key';
+        if (keyWrap) keyWrap.hidden = m !== 'key';
+    });
+
+    document.getElementById('wssh-bulk-devices')?.addEventListener('change', updateCount);
+    document.getElementById('wssh-bulk-clear-sel')?.addEventListener('click', () => {
+        root.querySelectorAll('.wssh-bulk-cb').forEach((cb) => { cb.checked = false; });
+        updateCount();
+    });
+    document.getElementById('wssh-bulk-group')?.addEventListener('change', (e) => {
+        const gid = Number(e.target.value);
+        e.target.value = '';
+        const grp = groups.find((g) => g.id === gid);
+        if (!grp) return;
+        const set = new Set(grp.device_ids);
+        let count = 0;
+        root.querySelectorAll('.wssh-bulk-cb').forEach((cb) => {
+            if (set.has(Number(cb.value)) && count < maxDevices) {
+                cb.checked = true;
+                count += 1;
+            }
+        });
+        updateCount();
+    });
+    document.getElementById('wssh-bulk-filter')?.addEventListener('input', (e) => {
+        const q = e.target.value.trim().toLowerCase();
+        root.querySelectorAll('.wssh-bulk-dev-row').forEach((row) => {
+            const match = !q || row.dataset.hostname.includes(q) || row.dataset.os.includes(q);
+            row.style.display = match ? 'flex' : 'none';
+        });
+    });
+    document.getElementById('wssh-bulk-snip')?.addEventListener('change', (e) => {
+        if (e.target.value) {
+            document.getElementById('wssh-bulk-cmd').value = e.target.value;
+            e.target.value = '';
+        }
+    });
+
+    document.getElementById('wssh-bulk-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (errEl) { errEl.hidden = true; errEl.textContent = ''; }
+        const deviceIds = Array.from(root.querySelectorAll('.wssh-bulk-cb:checked')).map((cb) => Number(cb.value));
+        if (!deviceIds.length) {
+            if (errEl) { errEl.textContent = 'Select at least one device.'; errEl.hidden = false; }
+            return;
+        }
+        const cmd = document.getElementById('wssh-bulk-cmd').value.trim();
+        const dangerRe = /\b(reload|reboot|shutdown|write\s+erase|erase\s+startup-config|rm\s+-rf|reset-configuration)\b/i;
+        if (dangerRe.test(cmd) && !window.confirm('WARNING: This command looks destructive and will run on ' + deviceIds.length + ' device(s):\n\n' + cmd + '\n\nContinue?')) {
+            return;
+        }
+
+        const runBtn = document.getElementById('wssh-bulk-run-btn');
+        runBtn.disabled = true;
+        if (statusEl) statusEl.textContent = 'Running across ' + deviceIds.length + ' device(s)…';
+        if (resultsEl) resultsEl.innerHTML = '';
+        if (exportBtn) exportBtn.hidden = true;
+
+        try {
+            const mode = authSel.value;
+            const resp = await fetch(runUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                body: JSON.stringify({
+                    device_ids: deviceIds,
+                    command: cmd,
+                    username: document.getElementById('wssh-bulk-user').value.trim(),
+                    password: mode === 'password' ? document.getElementById('wssh-bulk-pass').value : '',
+                    saved_key_id: mode === 'saved_key' ? (document.getElementById('wssh-bulk-saved-key')?.value || '') : '',
+                    private_key: mode === 'key' ? (document.getElementById('wssh-bulk-privkey')?.value || '').trim() : '',
+                    passphrase: mode === 'key' ? (document.getElementById('wssh-bulk-passphrase')?.value || '') : '',
+                    jump_id: document.getElementById('wssh-bulk-jump')?.value || '',
+                    legacy: document.getElementById('wssh-bulk-legacy')?.checked ?? false,
+                }),
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.results) throw new Error(data.error || 'Bulk execution failed');
+            lastResults = data.results;
+            const okCount = lastResults.filter((r) => r.ok).length;
+            if (statusEl) statusEl.textContent = 'Done: ' + okCount + '/' + lastResults.length + ' succeeded.';
+            if (exportBtn) exportBtn.hidden = lastResults.length === 0;
+
+            resultsEl.innerHTML = lastResults.map((r) => {
+                const badge = r.ok ? '<span class="label label-success">OK</span>' : '<span class="label label-danger">Failed</span>';
+                const outText = (r.stdout || '') + (r.stderr ? '\n[stderr]\n' + r.stderr : '');
+                return `<details open style="border:1px solid #d7dde6;border-radius:6px;margin-bottom:10px;padding:8px 12px">
+                    <summary style="cursor:pointer;display:flex;justify-content:space-between;align-items:center">
+                        <span><strong>${esc(r.hostname)}</strong> <code style="margin-left:6px">${esc(r.host)}</code> ${badge}</span>
+                        <small class="text-muted">${esc(r.duration_ms)} ms</small>
+                    </summary>
+                    <pre style="margin:8px 0 0;max-height:260px;overflow:auto;background:#15191f;color:#dcdcdc;font-size:11px;padding:8px 10px;border-radius:4px">${esc(outText.trim() || '(no output)')}</pre>
+                </details>`;
+            }).join('');
+            document.getElementById('wssh-bulk-pass').value = '';
+        } catch (err) {
+            if (errEl) { errEl.textContent = err.message || 'Execution failed'; errEl.hidden = false; }
+            if (statusEl) statusEl.textContent = '';
+        } finally {
+            runBtn.disabled = false;
+        }
+    });
+
+    exportBtn?.addEventListener('click', () => {
+        const text = lastResults.map((r) =>
+            '=== ' + r.hostname + ' (' + r.host + ') [' + (r.ok ? 'OK' : 'FAILED') + '] ===\n'
+            + (r.stdout || '') + (r.stderr ? '\n[stderr]\n' + r.stderr : '') + '\n'
+        ).join('\n');
+        const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'webssh-bulk-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.txt';
+        a.click();
+        URL.revokeObjectURL(a.href);
+    });
+})();
+</script>
+@endsection

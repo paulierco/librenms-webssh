@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.8.0
+
+- **Multi-Device Terminal Tabs + Broadcast Input:** Open *different* LibreNMS devices in adjacent tabs (`+ Open device…`) inside the same terminal window, with an optional **Broadcast input** toggle to send keystrokes to all connected tabs simultaneously.
+- **Bulk Command Runner (`Overview → Plugins → WebSSH — Bulk Runner`):** Select devices by LibreNMS Device Group or filter, authenticate once (Password / Saved SSH Key / Private Key + optional Jump Host), run a command across up to 25 devices via proxy `/internal/exec`, view collapsible outputs, and export results to `.txt`.
+- **Live Read-Only Session Shadowing (Admin Watch):** Admins can click **Watch** on any active session in **WebSSH — Session History** to observe the live terminal stream read-only in an xterm.js modal.
+- **Custom iTerm2 Theme Importer:** Upload any exported iTerm2 `.json` profile under **My settings → My terminal preferences** to convert and activate its full 16-color palette (also included in Settings Backups and Shared Team Templates).
+- **Dangerous Command Safety Guard:** Prompts for confirmation before sending destructive commands (`reload`, `reboot`, `shutdown`, `write erase`, `rm -rf`, `/system reset-configuration`, etc.); toggleable per user in **My settings**.
+- **Audit CSV Export + Transcript Retention Policy:** One-click **Export CSV** on **WebSSH — Session History**, plus automatic cleanup of transcripts older than `WEBSSH_AUDIT_RETENTION_DAYS`.
+
 ## v0.7.0
 
 - **LibreNMS Eventlog integration + Session reason/ticket tag:** Optional **Reason / Ticket** input in the connect bar (e.g. `CHG-1245`) signed into the ticket, logged in LibreNMS's native device **Eventlog** (`WEBSSH_EVENTLOG_ENABLED=true`), recorded in `audit.jsonl` and transcripts, and searchable in Session History.

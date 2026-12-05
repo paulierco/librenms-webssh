@@ -328,4 +328,27 @@ ok(str_contains($blade, 'wssh-reason') && str_contains($blade, 'wssh-hostkey-ban
     && str_contains($blade, 'wssh-bar-reconnect') && str_contains($auditBlade, 'wssh-active-panel'),
     'v0.7.0 UI controls present (reason, TOFU hostkey banner, multi-tab, reconnect, SFTP drawer, active sessions)');
 
+// 16. v0.8.0: iTerm2 JSON theme parser, danger_guard setting, watch ticket, and bulk/watch/CSV UI checks.
+$parsedIterm = UserPreferences::parseIterm2Json([
+    'Name' => 'My Dark',
+    'Background Color (Dark)' => ['Red Component' => 0.080688, 'Green Component' => 0.099111, 'Blue Component' => 0.121033],
+    'Foreground Color (Dark)' => ['Red Component' => 0.861979, 'Green Component' => 0.861999, 'Blue Component' => 0.861989],
+    'Ansi 2 Color (Dark)' => ['Red Component' => 0, 'Green Component' => 0.760784, 'Blue Component' => 0],
+]);
+ok($parsedIterm['background'] === '#15191f' && $parsedIterm['foreground'] === '#dcdcdc' && $parsedIterm['green'] === '#00c200' && $parsedIterm['name'] === 'My Dark',
+    'UserPreferences::parseIterm2Json converts iTerm2 sRGB profile into xterm.js hex palette');
+$dgSettings = UserPreferences::normalizeSettings(['danger_guard' => false]);
+ok($dgSettings['danger_guard'] === false && UserPreferences::defaults()['danger_guard'] === true,
+    'UserPreferences danger_guard defaults to true and respects boolean toggle');
+$watchTkt = TicketSigner::issueWatchTicket(1, 'admin', '12345678-1234-1234-1234-1234567890ab', $GLOBALS['wssh_cfg']['webssh.secret'], 30);
+$verifiedWatch = TicketSigner::verify($watchTkt['ticket'], $GLOBALS['wssh_cfg']['webssh.secret']);
+ok(($verifiedWatch['mode'] ?? '') === 'watch' && ($verifiedWatch['watch_session_id'] ?? '') === '12345678-1234-1234-1234-1234567890ab',
+    'TicketSigner::issueWatchTicket signs and verifies admin watch ticket');
+$bulkBlade = (string) file_get_contents(__DIR__.'/../resources/views/bulk/index.blade.php');
+ok(str_contains($blade, 'wssh-add-device') && str_contains($blade, 'wssh-broadcast')
+    && str_contains($blade, 'DANGER_CMD_RE') && str_contains($settingsBlade, 'wssh-iterm-form')
+    && str_contains($auditBlade, 'wssh-watch-modal') && str_contains($auditBlade, 'Export CSV')
+    && str_contains($bulkBlade, 'wssh-bulk-form'),
+    'v0.8.0 UI controls present (multi-device tabs, broadcast, danger guard, iTerm2 importer, live watch, CSV export, bulk runner)');
+
 echo "All librenms-webssh PHP unit tests passed.\n";
