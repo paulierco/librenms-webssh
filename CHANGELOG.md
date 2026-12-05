@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.8.17
+
+- Keep the terminal header bar on a single compact row: show compact `⇄ via <Name>` and `🔒 Verified` badges (with full jump `host:port` and `SHA256:...` fingerprint on hover) and hide the duplicate IP when hostname equals IP.
+- Prevent browser password managers from autofilling the `+ Search device…` input box.
+
 ## v0.8.16
 
 - Display a live `⇄ via <jump host>` badge directly inside the terminal header bar whenever a session is connected through a jump server (visible in both normal and Fullscreen mode, tracked per terminal tab).

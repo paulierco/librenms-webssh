@@ -280,7 +280,7 @@
                                 <button type="button" id="wssh-new-session" class="btn btn-default btn-xs" style="padding:1px 7px;font-size:11px" title="Open another terminal tab on this device"><i class="fa fa-plus"></i> New tab</button>
                                 <button type="button" id="wssh-split-toggle" class="btn btn-default btn-xs" style="padding:1px 7px;font-size:11px" title="Toggle side-by-side split-screen view"><i class="fa fa-columns"></i> Split</button>
                                 <div class="wssh-dev-search-wrap">
-                                    <input type="search" id="wssh-device-search" class="form-control input-sm" autocomplete="off" placeholder="+ Search device…" style="height:22px;padding:0 7px;font-size:11px;width:170px;background:#1e2430;color:#dce4f0;border-color:#3a4457" title="Search any LibreNMS device by hostname, sysName, or OS to open in a new tab">
+                                    <input type="text" id="wssh-device-search" name="wssh_dev_lookup" class="form-control input-sm" autocomplete="off" readonly onfocus="this.removeAttribute('readonly')" placeholder="+ Search device…" style="height:22px;padding:0 7px;font-size:11px;width:165px;background:#1e2430;color:#dce4f0;border-color:#3a4457" title="Search any LibreNMS device by hostname, sysName, or OS to open in a new tab">
                                     <div id="wssh-device-results" class="wssh-dev-results" hidden></div>
                                 </div>
                                 <label id="wssh-broadcast-wrap" style="margin:0 0 0 auto;font-size:11px;color:#93c5fd;cursor:pointer;font-weight:normal" hidden title="Send keystrokes to all connected terminal tabs simultaneously">
@@ -1378,7 +1378,9 @@
             state: 'idle',
             statusText: 'Disconnected',
             hostKeyText: '',
+            hostKeyTitle: '',
             jumpBadgeText: '',
+            jumpBadgeTitle: '',
             watchersText: '',
             everConnected: false,
         };
@@ -1552,10 +1554,12 @@
         if (hkBadge) {
             hkBadge.hidden = !activeSession.hostKeyText;
             hkBadge.textContent = activeSession.hostKeyText;
+            hkBadge.title = activeSession.hostKeyTitle || '';
         }
         if (jumpBadge) {
             jumpBadge.hidden = !activeSession.jumpBadgeText;
             jumpBadge.textContent = activeSession.jumpBadgeText;
+            jumpBadge.title = activeSession.jumpBadgeTitle || '';
         }
         if (watchersBadge) {
             watchersBadge.hidden = !activeSession.watchersText;
@@ -1564,7 +1568,10 @@
         const barHostName = document.getElementById('wssh-bar-hostname');
         const barHostIp = document.getElementById('wssh-bar-host');
         if (barHostName) barHostName.textContent = activeSession.hostname;
-        if (barHostIp) barHostIp.textContent = activeSession.host;
+        if (barHostIp) {
+            barHostIp.textContent = activeSession.host;
+            barHostIp.hidden = (activeSession.hostname === activeSession.host);
+        }
         const bcWrap = document.getElementById('wssh-broadcast-wrap');
         if (bcWrap) bcWrap.hidden = sessions.filter((x) => x.state === 'connected').length < 2;
         if (state === 'connected') startTimer();
@@ -2066,10 +2073,12 @@
                     if (document.getElementById('wssh-jump-passphrase')) document.getElementById('wssh-jump-passphrase').value = '';
                     if (document.getElementById('wssh-jump-saved-passphrase')) document.getElementById('wssh-jump-saved-passphrase').value = '';
                 } else if (msg.type === 'hostkey') {
-                    s.hostKeyText = (msg.status === 'changed' ? '⚠ Host key changed: ' : '🔒 ') + (msg.fingerprint || '');
+                    s.hostKeyText = msg.status === 'changed' ? '⚠ Key changed' : '🔒 Verified';
+                    s.hostKeyTitle = (msg.status === 'changed' ? 'Host key changed: ' : 'SSH host key: ') + (msg.fingerprint || '');
                     if (s === activeSession && hkBadge) {
                         hkBadge.hidden = false;
                         hkBadge.textContent = s.hostKeyText;
+                        hkBadge.title = s.hostKeyTitle;
                     }
                     if (msg.status === 'changed' && hkBanner && hkMsg) {
                         hkMsg.textContent = 'WARNING: SSH host key changed! Previous: ' + (msg.previousFingerprint || '?') + ' · New: ' + (msg.fingerprint || '?');
@@ -2088,8 +2097,10 @@
                     }
                 } else if (msg.type === 'connected') {
                     const jumpOptText = jumpId && jumpSelect ? (jumpSelect.options[jumpSelect.selectedIndex]?.textContent || '').trim() : '';
+                    const shortJump = jumpOptText ? jumpOptText.replace(/\s*\([^)]*\)\s*$/, '') : (data.jump ? data.jump.host : '');
                     const via = data.jump ? (' via ' + data.jump.host + ':' + data.jump.port) : '';
-                    s.jumpBadgeText = data.jump ? ('⇄ via ' + (jumpOptText || (data.jump.host + ':' + data.jump.port))) : '';
+                    s.jumpBadgeText = data.jump ? ('⇄ via ' + shortJump) : '';
+                    s.jumpBadgeTitle = data.jump ? ('Jump host: ' + (jumpOptText || (data.jump.host + ':' + data.jump.port))) : '';
                     setSessionStatus(s, 'connected', 'Connected (' + data.host + ':' + data.port + via + ')');
                     if (s.pingTimer) clearInterval(s.pingTimer);
                     s.pingTimer = setInterval(() => {
