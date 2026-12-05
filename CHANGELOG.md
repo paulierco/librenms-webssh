@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.2.2
+
+- Fix fullscreen terminal sitting behind LibreNMS's sticky top navbar by raising `.wssh-term-shell.is-fullscreen` to `z-index: 99999`, edge-to-edge `inset: 0`, and locking background page scroll while fullscreen.
+
 ## v0.2.1
 
 - Fix **Overview → Plugins → WebSSH — Session History** menu entry not appearing (LibreNMS `MenuComposer` invokes `MenuEntryHook::authorize()` without passing the logged-in user; switched to `auth()->user()`).

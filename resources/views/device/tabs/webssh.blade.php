@@ -31,7 +31,7 @@
             .wssh-connect-bar label { display:block; font-size:11px; margin-bottom:2px; color:var(--wssh-muted); }
             .wssh-key-box { margin:8px 0 10px; padding:10px; border:1px solid var(--wssh-border); border-radius:6px; background:var(--wssh-stripe); }
             .wssh-term-shell { border:1px solid #2b3240; border-radius:8px; overflow:hidden; background:#151921; }
-            .wssh-term-shell.is-fullscreen { position:fixed; inset:10px; z-index:1050; display:flex; flex-direction:column; box-shadow:0 12px 48px rgba(0,0,0,.6); }
+            .wssh-term-shell.is-fullscreen { position:fixed; inset:0; z-index:99999; border:0; border-radius:0; display:flex; flex-direction:column; box-shadow:none; }
             .wssh-term-bar { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; padding:7px 12px; background:#1e2430; border-bottom:1px solid #2b3240; color:#c8d3e3; font-size:12px; }
             .wssh-term-bar-actions { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
             .wssh-search-bar { display:flex; flex-wrap:wrap; gap:6px; align-items:center; padding:6px 12px; background:#1a202c; border-bottom:1px solid #2b3240; color:#c8d3e3; font-size:12px; }
@@ -466,6 +466,7 @@
     const fsBtn = document.getElementById('wssh-fullscreen');
     fsBtn?.addEventListener('click', () => {
         const isFs = shellEl.classList.toggle('is-fullscreen');
+        document.body.style.overflow = isFs ? 'hidden' : '';
         fsBtn.innerHTML = isFs ? '<i class="fa fa-compress"></i> Exit fullscreen' : '<i class="fa fa-arrows-alt"></i>';
         fsBtn.title = isFs ? 'Exit fullscreen' : 'Toggle fullscreen';
         setTimeout(syncResize, 40);
