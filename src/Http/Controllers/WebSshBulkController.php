@@ -59,11 +59,12 @@ final class WebSshBulkController
         $groups = [];
         if (class_exists(DeviceGroup::class)) {
             try {
-                foreach (DeviceGroup::query()->with('devices:device_id')->orderBy('name')->get() as $grp) {
+                foreach (DeviceGroup::query()->with(['devices' => static fn ($q) => $q->select('devices.device_id')])->orderBy('name')->get() as $grp) {
+                    $ids = $grp->devices->pluck('device_id')->map(static fn ($id): int => (int) $id)->all();
                     $groups[] = [
                         'id' => (int) $grp->id,
                         'name' => (string) $grp->name,
-                        'device_ids' => $grp->devices->pluck('device_id')->map(static fn ($id): int => (int) $id)->all(),
+                        'device_ids' => $ids,
                     ];
                 }
             } catch (Throwable) {

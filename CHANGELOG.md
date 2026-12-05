@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.8.2
+
+- Fix `DeviceGroup` eager-load query in **WebSSH — Bulk Runner** (`devices.device_id` qualified column name to prevent MySQL `Column 'device_id' in field list is ambiguous` error on `device_group_device` join).
+
 ## v0.8.1
 
 - Show a live **Active SSH session on this device** banner right on the device's **SSH** tab whenever another user is connected to that device (excludes your own tab's sessions, auto-refreshes every 10s), with a one-click **Watch live (Read-only)** monitor modal for admins.
