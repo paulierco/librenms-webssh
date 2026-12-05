@@ -144,7 +144,7 @@ export function createProxyServer(options = {}) {
           ws.close();
           return;
         }
-        target.addWatcher(ws);
+        target.addWatcher(ws, ticket.user);
         return;
       }
       attachSshBridge(ws, ticket, {

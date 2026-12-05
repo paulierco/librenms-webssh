@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.8.4
+
+- Notify the connected SSH user in real time whenever someone attaches to or leaves their session in read-only Watch mode (shows a live amber `👁 Watched by: <user>` badge in the terminal header bar + toast notification, automatically cleared when the watcher disconnects).
+
 ## v0.8.3
 
 - Fix bottom terminal line clipping in the **Live Read-Only Watch** modal on both the device SSH tab and Session History page (move padding to an outer wrapper so `FitAddon` measures the exact inner terminal height, refit after modal layout, and auto-scroll to the bottom on new output).

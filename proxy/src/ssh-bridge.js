@@ -80,12 +80,17 @@ export function attachSshBridge(ws, ticket, options) {
   const jumpHostLabel = ticket.jump ? `${ticket.jump.host}:${ticket.jump.port}` : null;
   const reasonLabel = ticket.reason || null;
   const MAX_SFTP_BYTES = 10 * 1024 * 1024;
-  const watchers = new Set();
+  const watchers = new Map();
   let recentOutput = '';
+
+  const notifyWatchers = () => {
+    const users = Array.from(new Set(watchers.values())).filter(Boolean);
+    sendJson(ws, { type: 'watchers', count: watchers.size, users });
+  };
 
   const broadcastOutput = (str) => {
     recentOutput = (recentOutput + str).slice(-16384);
-    for (const w of watchers) {
+    for (const w of watchers.keys()) {
       if (w.readyState === 1) {
         sendJson(w, { type: 'output', data: str });
       }
@@ -121,7 +126,7 @@ export function attachSshBridge(ws, ticket, options) {
     try { jumpSsh?.end(); } catch {}
     try { transcript.close(); } catch {}
     try {
-      for (const w of watchers) {
+      for (const w of watchers.keys()) {
         sendJson(w, { type: 'closed', message: 'Watched SSH session ended.' });
         try { w.close(); } catch {}
       }
@@ -177,8 +182,9 @@ export function attachSshBridge(ws, ticket, options) {
       sendJson(ws, { type: 'closed', message: message || 'Disconnected by administrator.' });
       cleanup();
     },
-    addWatcher: (watcherWs) => {
-      watchers.add(watcherWs);
+    addWatcher: (watcherWs, watcherUser = 'admin') => {
+      watchers.set(watcherWs, String(watcherUser || 'admin'));
+      notifyWatchers();
       sendJson(watcherWs, {
         type: 'watching',
         session_id: sessionId,
@@ -190,8 +196,13 @@ export function attachSshBridge(ws, ticket, options) {
       if (recentOutput) {
         sendJson(watcherWs, { type: 'output', data: recentOutput });
       }
-      watcherWs.on('close', () => watchers.delete(watcherWs));
-      watcherWs.on('error', () => watchers.delete(watcherWs));
+      const remove = () => {
+        if (watchers.delete(watcherWs)) {
+          notifyWatchers();
+        }
+      };
+      watcherWs.on('close', remove);
+      watcherWs.on('error', remove);
     },
   });
 

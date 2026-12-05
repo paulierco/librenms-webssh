@@ -484,11 +484,21 @@ test('watch ticket verifies cleanly and attaches read-only watcher to live sessi
     iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 30,
   }, SECRET);
   const watchWs = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(watchToken)}`);
-  const watchReady = await new Promise((resolve) => {
-    watchWs.on('message', (raw) => resolve(JSON.parse(raw.toString('utf8'))));
-  });
+  const [watchReady, ownerNotice] = await Promise.all([
+    new Promise((resolve) => {
+      watchWs.on('message', (raw) => resolve(JSON.parse(raw.toString('utf8'))));
+    }),
+    new Promise((resolve) => {
+      clientWs.on('message', (raw) => {
+        const m = JSON.parse(raw.toString('utf8'));
+        if (m.type === 'watchers') resolve(m);
+      });
+    }),
+  ]);
   assert.equal(watchReady.type, 'watching');
   assert.equal(watchReady.session_id, ready.session_id);
+  assert.equal(ownerNotice.count, 1);
+  assert.deepEqual(ownerNotice.users, ['admin']);
   watchWs.close();
   clientWs.close();
 });
