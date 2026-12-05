@@ -1,0 +1,119 @@
+# LibreNMS WebSSH
+
+A native LibreNMS device-tab SSH terminal plugin (`xterm.js`) paired with a lightweight WebSocket-to-SSH bridge (`proxy/`).
+
+## Features
+
+- **Native LibreNMS Device Tab (`SSH`):** Sits right alongside `Overview`, `Ports`, `Akvorado`, and `Notes`—matches LibreNMS light and dark mode, with zero iframe chrome and zero external CDNs (`xterm.js` is bundled locally).
+- **Single Login (Local or LDAP/AD):** Inherits your LibreNMS authentication, restricts access to admins by default (`WEBSSH_ALLOWED_ROLES` / `WEBSSH_ALLOWED_USERS`), and prefills your LibreNMS/LDAP username.
+- **Server-Side Target Binding:** The browser never chooses the target IP. Laravel resolves the device's management IP (or `WEBSSH_DEVICE_MAP` override) and mints a 30-second, single-use HMAC-SHA256 signed ticket.
+- **Built for Network Gear:** Supports password, keyboard-interactive (RADIUS/TACACS+/PAM), and per-session SSH private keys, plus opt-in legacy SSH KEX/ciphers for older switches (MikroTik RouterOS, Alcatel-Lucent OmniSwitch, Cisco IOS/NX-OS, Junos, Linux).
+- **OS-Aware Quick Commands:** One-click read-only diagnostic snippets tailored to the device's LibreNMS OS.
+- **Audit Log & Sanitized Transcripts:** Records who connected, which device, duration, and optional ANSI-stripped session logs—browsable per device and from **Plugins → WebSSH — Session History**.
+
+## Security Model
+
+- Read-only LibreNMS users cannot see the tab or mint tickets (`WEBSSH_ALLOWED_ROLES=admin` by default).
+- Tickets expire in 30 seconds and are single-use (`jti` replay cache).
+- Credentials are never placed in URLs, never stored in the LibreNMS database, and are cleared from the browser form immediately after sending over WSS.
+- The proxy binds to `127.0.0.1:8765` and checks the WebSocket `Origin` header.
+
+## Installation
+
+### 1. Install the LibreNMS Composer plugin
+Run as the `librenms` user from `/opt/librenms`:
+
+```bash
+composer config --global repositories.librenms-webssh vcs https://github.com/paulierco/librenms-webssh.git
+./lnms plugin:add community/librenms-webssh 0.1.0
+```
+
+Enable **webssh** in LibreNMS **Plugins → Plugin Admin**.
+
+### 2. Generate a shared secret & configure LibreNMS `.env`
+Generate a 32-byte hex secret:
+
+```bash
+openssl rand -hex 32
+```
+
+Add to `/opt/librenms/.env`:
+
+```dotenv
+WEBSSH_SECRET=<paste-generated-secret>
+WEBSSH_ALLOWED_ROLES=admin
+# Optional:
+# WEBSSH_ALLOWED_USERS=netops,paul
+# WEBSSH_DEFAULT_PORT=22
+# WEBSSH_ALLOW_LEGACY_CRYPTO=true
+# WEBSSH_AUDIT_DIR=/var/log/librenms-webssh
+```
+
+Clear Laravel caches:
+
+```bash
+php artisan config:clear
+php artisan view:clear
+php artisan route:clear
+```
+
+### 3. Install & start the WebSocket-to-SSH proxy (`systemd`)
+Install the 2 runtime Node.js dependencies (`ws` + `ssh2`):
+
+```bash
+cd /opt/librenms/vendor/community/librenms-webssh/proxy
+npm ci --omit=dev
+```
+
+Create `/etc/librenms-webssh-proxy.env` (`chmod 600`, owned by `librenms:librenms`):
+
+```dotenv
+WEBSSH_SECRET=<same-secret-as-librenms-env>
+WEBSSH_BIND=127.0.0.1
+WEBSSH_PORT=8765
+WEBSSH_WS_PATH=/plugin/webssh/ws
+WEBSSH_ALLOWED_ORIGIN=https://your-librenms.example.com
+WEBSSH_AUDIT_DIR=/var/log/librenms-webssh
+WEBSSH_RECORD_TRANSCRIPTS=true
+WEBSSH_IDLE_TIMEOUT=900
+```
+
+Create the audit directory and enable the systemd unit:
+
+```bash
+sudo mkdir -p /var/log/librenms-webssh
+sudo chown librenms:librenms /var/log/librenms-webssh
+sudo chmod 750 /var/log/librenms-webssh
+
+sudo cp /opt/librenms/vendor/community/librenms-webssh/deploy/librenms-webssh-proxy.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now librenms-webssh-proxy
+```
+
+### 4. Add the WebSocket proxy location to Nginx (or Apache)
+See `deploy/nginx-snippet.conf` (or `deploy/apache-snippet.conf`):
+
+```nginx
+location = /plugin/webssh/ws {
+    proxy_pass http://127.0.0.1:8765;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_set_header Origin $http_origin;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_read_timeout 3600s;
+    proxy_send_timeout 3600s;
+}
+```
+
+Reload Nginx (`sudo nginx -t && sudo systemctl reload nginx`) and open any device's **SSH** tab!
+
+## Running Tests
+
+```bash
+find src config routes tests -name '*.php' -exec php -l {} +
+php -d zend.assertions=1 -d assert.exception=1 tests/unit.php
+php -d zend.assertions=1 -d assert.exception=1 tests/blade-compile.php
+npm --prefix proxy test
+```

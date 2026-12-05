@@ -1,0 +1,101 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LibreNMS\Plugins\WebSsh\Services;
+
+use InvalidArgumentException;
+
+/**
+ * Mints short-lived HMAC-SHA256 signed tickets verified by librenms-webssh-proxy.
+ * Format: base64url(jsonPayload).base64url(hmacSha256)
+ */
+final class TicketSigner
+{
+    /**
+     * @param array{uid:int,user:string,device_id:int,hostname:string,host:string,port:int,legacy:bool} $claims
+     * @return array{ticket:string,expires_at:int}
+     */
+    public static function issue(array $claims, string $secret, int $ttlSeconds = 30, ?int $now = null): array
+    {
+        if (strlen($secret) < 32) {
+            throw new InvalidArgumentException('WEBSSH_SECRET must be at least 32 characters');
+        }
+        if (! TargetResolver::validHost($claims['host'])) {
+            throw new InvalidArgumentException('Invalid target host');
+        }
+        if ($claims['port'] < 1 || $claims['port'] > 65535) {
+            throw new InvalidArgumentException('Invalid target port');
+        }
+
+        $now ??= time();
+        $ttl = max(10, min(120, $ttlSeconds));
+        $exp = $now + $ttl;
+
+        $payload = [
+            'jti' => bin2hex(random_bytes(16)),
+            'uid' => (int) $claims['uid'],
+            'user' => substr(trim($claims['user']), 0, 128),
+            'device_id' => (int) $claims['device_id'],
+            'hostname' => substr(trim($claims['hostname']), 0, 255),
+            'host' => trim($claims['host']),
+            'port' => (int) $claims['port'],
+            'legacy' => (bool) $claims['legacy'],
+            'iat' => $now,
+            'exp' => $exp,
+        ];
+
+        $encoded = self::base64UrlEncode((string) json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
+        $sig = self::base64UrlEncode(hash_hmac('sha256', $encoded, $secret, true));
+
+        return [
+            'ticket' => $encoded.'.'.$sig,
+            'expires_at' => $exp,
+        ];
+    }
+
+    /**
+     * Verify a ticket (used in unit tests and diagnostics).
+     *
+     * @return array<string,mixed>
+     */
+    public static function verify(string $token, string $secret, ?int $now = null): array
+    {
+        $parts = explode('.', $token, 2);
+        if (count($parts) !== 2 || $parts[0] === '' || $parts[1] === '') {
+            throw new InvalidArgumentException('Malformed ticket');
+        }
+        [$encoded, $sig] = $parts;
+        $expected = self::base64UrlEncode(hash_hmac('sha256', $encoded, $secret, true));
+        if (! hash_equals($expected, $sig)) {
+            throw new InvalidArgumentException('Invalid ticket signature');
+        }
+        $decoded = json_decode(self::base64UrlDecode($encoded), true);
+        if (! is_array($decoded)) {
+            throw new InvalidArgumentException('Invalid ticket payload');
+        }
+        $now ??= time();
+        if (($decoded['exp'] ?? 0) <= $now) {
+            throw new InvalidArgumentException('Ticket expired');
+        }
+
+        return $decoded;
+    }
+
+    private static function base64UrlEncode(string $raw): string
+    {
+        return rtrim(strtr(base64_encode($raw), '+/', '-_'), '=');
+    }
+
+    private static function base64UrlDecode(string $encoded): string
+    {
+        $padded = strtr($encoded, '-_', '+/');
+        $mod = strlen($padded) % 4;
+        if ($mod !== 0) {
+            $padded .= str_repeat('=', 4 - $mod);
+        }
+        $out = base64_decode($padded, true);
+
+        return $out === false ? '' : $out;
+    }
+}

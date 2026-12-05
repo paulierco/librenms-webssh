@@ -1,0 +1,71 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LibreNMS\Plugins\WebSsh\Services;
+
+/**
+ * Strict access control for WebSSH.
+ *
+ * Read-only LibreNMS users must never gain SSH access merely because they can
+ * view a device's graphs. Access defaults to admin-only unless explicitly
+ * widened via WEBSSH_ALLOWED_ROLES or WEBSSH_ALLOWED_USERS.
+ */
+final class AccessGuard
+{
+    public static function isConfigured(): bool
+    {
+        return strlen((string) config('webssh.secret', '')) >= 32;
+    }
+
+    public static function canUse(?object $user): bool
+    {
+        if ($user === null || ! self::isConfigured()) {
+            return false;
+        }
+
+        $username = strtolower(trim((string) ($user->username ?? '')));
+        $allowedUsers = self::csvList((string) config('webssh.allowed_users', ''));
+        if ($username !== '' && in_array($username, $allowedUsers, true)) {
+            return true;
+        }
+
+        $allowedRoles = self::csvList((string) config('webssh.allowed_roles', 'admin'));
+        if ($allowedRoles === []) {
+            return false;
+        }
+
+        foreach ($allowedRoles as $role) {
+            if (method_exists($user, 'hasRole') && $user->hasRole($role)) {
+                return true;
+            }
+            if ($role === 'admin') {
+                if (method_exists($user, 'isAdmin') && $user->isAdmin()) {
+                    return true;
+                }
+                if (method_exists($user, 'hasGlobalAdmin') && $user->hasGlobalAdmin()) {
+                    return true;
+                }
+                if (isset($user->level) && (int) $user->level >= 10) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /** @return list<string> */
+    private static function csvList(string $raw): array
+    {
+        $items = [];
+        foreach (explode(',', $raw) as $part) {
+            $clean = strtolower(trim($part));
+            if ($clean !== '') {
+                $items[] = $clean;
+            }
+        }
+
+        return array_values(array_unique($items));
+    }
+}

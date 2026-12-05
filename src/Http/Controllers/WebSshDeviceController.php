@@ -1,0 +1,84 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LibreNMS\Plugins\WebSsh\Http\Controllers;
+
+use App\Models\Device;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Gate;
+use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
+use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
+use LibreNMS\Plugins\WebSsh\Services\TicketSigner;
+use LibreNMS\Plugins\WebSsh\Tabs\WebSshTab;
+use LibreNMS\Plugins\WebSsh\WebSshServiceProvider;
+
+final class WebSshDeviceController
+{
+    public function show(Device $device, Request $request, WebSshTab $tab): mixed
+    {
+        Gate::authorize('view', $device);
+        abort_unless($tab->visible($device), 403);
+
+        return view('device.tabs.webssh', [
+            'device' => $device,
+            'data' => $tab->data($device, $request),
+        ]);
+    }
+
+    /**
+     * Mint a short-lived, single-use HMAC-SHA256 ticket bound strictly to this device.
+     * The browser never chooses the target host/IP.
+     */
+    public function ticket(Device $device, Request $request, TargetResolver $resolver): JsonResponse
+    {
+        Gate::authorize('view', $device);
+        abort_unless(
+            WebSshServiceProvider::isEnabled() && AccessGuard::canUse($request->user()),
+            403
+        );
+
+        $target = $resolver->resolve($device);
+        if ($target === null) {
+            return response()->json(['error' => 'No resolvable IP or hostname for this device.'], 422);
+        }
+
+        $port = $target['port'];
+        $reqPort = $request->input('port');
+        if ($reqPort !== null && $reqPort !== '') {
+            if (! is_numeric($reqPort) || (int) $reqPort < 1 || (int) $reqPort > 65535) {
+                return response()->json(['error' => 'Invalid SSH port.'], 422);
+            }
+            $port = (int) $reqPort;
+        }
+
+        $legacy = $target['legacy'];
+        if ($request->has('legacy')) {
+            $legacy = (bool) config('webssh.allow_legacy_crypto', true) && filter_var($request->input('legacy'), FILTER_VALIDATE_BOOLEAN);
+        }
+
+        $user = $request->user();
+        $issued = TicketSigner::issue(
+            [
+                'uid' => (int) ($user->user_id ?? $user->id ?? 0),
+                'user' => (string) ($user->username ?? 'user'),
+                'device_id' => (int) $device->device_id,
+                'hostname' => (string) ($device->hostname ?? $target['host']),
+                'host' => $target['host'],
+                'port' => $port,
+                'legacy' => $legacy,
+            ],
+            (string) config('webssh.secret', ''),
+            (int) config('webssh.ticket_ttl_seconds', 30)
+        );
+
+        return response()->json([
+            'ticket' => $issued['ticket'],
+            'expires_at' => $issued['expires_at'],
+            'ws_path' => (string) config('webssh.ws_path', '/plugin/webssh/ws'),
+            'host' => $target['host'],
+            'port' => $port,
+        ]);
+    }
+}

@@ -1,0 +1,116 @@
+import crypto from 'node:crypto';
+import net from 'node:net';
+
+/**
+ * Verify a short-lived HMAC-SHA256 signed ticket minted by LibreNMS.
+ * Format: base64url(jsonPayload).base64url(hmacSha256)
+ */
+export function signTicket(payload, secret) {
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+export class ReplayGuard {
+  constructor() {
+    /** @type {Map<string, number>} */
+    this.seen = new Map();
+  }
+
+  /** Returns true if jti has NOT been seen before, and records it until exp. */
+  consume(jti, exp, nowSec) {
+    this.prune(nowSec);
+    if (this.seen.has(jti)) {
+      return false;
+    }
+    this.seen.set(jti, exp + 60);
+    return true;
+  }
+
+  prune(nowSec) {
+    if (this.seen.size < 256) return;
+    for (const [key, expiresAt] of this.seen.entries()) {
+      if (expiresAt <= nowSec) {
+        this.seen.delete(key);
+      }
+    }
+  }
+}
+
+export function isValidTargetHost(host) {
+  if (typeof host !== 'string' || host.length === 0 || host.length > 253) {
+    return false;
+  }
+  if (net.isIP(host) !== 0) {
+    return true;
+  }
+  return /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/i.test(host);
+}
+
+export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Date.now() / 1000)) {
+  if (typeof secret !== 'string' || secret.length < 32) {
+    throw new Error('Proxy secret not configured');
+  }
+  if (typeof token !== 'string' || token.length < 20 || token.length > 4096) {
+    throw new Error('Malformed ticket');
+  }
+  const parts = token.split('.');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) {
+    throw new Error('Malformed ticket');
+  }
+  const [encoded, sig] = parts;
+  const expected = crypto.createHmac('sha256', secret).update(encoded).digest();
+  let provided;
+  try {
+    provided = Buffer.from(sig, 'base64url');
+  } catch {
+    throw new Error('Invalid ticket signature');
+  }
+  if (provided.length !== expected.length || !crypto.timingSafeEqual(provided, expected)) {
+    throw new Error('Invalid ticket signature');
+  }
+
+  let payload;
+  try {
+    payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+  } catch {
+    throw new Error('Invalid ticket payload');
+  }
+
+  if (!payload || typeof payload !== 'object') {
+    throw new Error('Invalid ticket payload');
+  }
+  const exp = Number(payload.exp);
+  const iat = Number(payload.iat ?? 0);
+  if (!Number.isFinite(exp) || exp <= nowSec || (iat > 0 && iat > nowSec + 30)) {
+    throw new Error('Ticket expired');
+  }
+  const port = Number(payload.port ?? 22);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('Invalid target port');
+  }
+  if (!isValidTargetHost(payload.host)) {
+    throw new Error('Invalid target host');
+  }
+  if (typeof payload.jti !== 'string' || payload.jti.length < 8 || payload.jti.length > 128) {
+    throw new Error('Missing ticket nonce');
+  }
+  if (typeof payload.user !== 'string' || payload.user.trim() === '') {
+    throw new Error('Missing user');
+  }
+  if (replayGuard && !replayGuard.consume(payload.jti, exp, nowSec)) {
+    throw new Error('Ticket already used');
+  }
+
+  return {
+    jti: payload.jti,
+    uid: Number(payload.uid ?? 0),
+    user: String(payload.user).slice(0, 128),
+    device_id: Number(payload.device_id ?? 0),
+    hostname: String(payload.hostname ?? payload.host).slice(0, 255),
+    host: payload.host,
+    port,
+    legacy: Boolean(payload.legacy),
+    exp,
+  };
+}

@@ -1,0 +1,176 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import ssh2 from 'ssh2';
+import WebSocket from 'ws';
+import { AuditLogger, stripAnsi } from '../src/audit.js';
+import { createProxyServer } from '../src/server.js';
+import { ReplayGuard, signTicket, verifyTicket } from '../src/ticket.js';
+
+const { Server: SshServer } = ssh2;
+const SECRET = 'a'.repeat(40);
+
+test('ticket signing, verification, expiry, and single-use replay guard', () => {
+  const guard = new ReplayGuard();
+  const now = 1_700_000_000;
+  const payload = {
+    jti: 'nonce-12345678',
+    uid: 7,
+    user: 'netops',
+    device_id: 42,
+    hostname: 'sw01.lab',
+    host: '192.0.2.10',
+    port: 22,
+    legacy: true,
+    iat: now,
+    exp: now + 30,
+  };
+  const token = signTicket(payload, SECRET);
+  const verified = verifyTicket(token, SECRET, guard, now + 5);
+  assert.equal(verified.host, '192.0.2.10');
+  assert.equal(verified.port, 22);
+  assert.equal(verified.legacy, true);
+
+  // Replay must fail.
+  assert.throws(() => verifyTicket(token, SECRET, guard, now + 6), /already used/);
+  // Expired must fail.
+  const expired = signTicket({ ...payload, jti: 'nonce-expired1', exp: now - 1 }, SECRET);
+  assert.throws(() => verifyTicket(expired, SECRET, guard, now), /expired/);
+  // Tampered payload must fail.
+  const [b64, sig] = token.split('.');
+  const tampered = Buffer.from(JSON.stringify({ ...payload, host: '10.0.0.1' })).toString('base64url') + '.' + sig;
+  assert.throws(() => verifyTicket(tampered, SECRET, guard, now), /Invalid ticket signature/);
+});
+
+test('stripAnsi removes terminal escape codes cleanly', () => {
+  assert.equal(stripAnsi('\x1b[32mRouter>\x1b[0m show version\r\n'), 'Router> show version\n');
+});
+
+test('end-to-end WebSocket-to-SSH session, origin check, and audit/transcript logging', async (t) => {
+  // Generate an ephemeral RSA host key for our local mock SSH server.
+  const { privateKey: hostKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+    publicKeyEncoding: { type: 'pkcs1', format: 'pem' },
+  });
+
+  const sshServer = new SshServer({ hostKeys: [hostKey] }, (client) => {
+    client.on('authentication', (ctx) => {
+      if (ctx.method === 'password' && ctx.username === 'admin' && ctx.password === 's3cr3t') {
+        return ctx.accept();
+      }
+      ctx.reject(['password']);
+    });
+    client.on('ready', () => {
+      client.on('session', (accept) => {
+        const session = accept();
+        session.on('pty', (acceptPty) => acceptPty());
+        session.on('shell', (acceptShell) => {
+          const stream = acceptShell();
+          stream.write('\x1b[32mcore-sw1#\x1b[0m ');
+          stream.on('data', (d) => {
+            const txt = d.toString('utf8');
+            if (txt.includes('show version')) {
+              stream.write('OmniSwitch OS 8.9\r\ncore-sw1# ');
+            } else if (txt.includes('exit')) {
+              stream.write('bye\r\n');
+              stream.exit(0);
+              stream.end();
+            }
+          });
+        });
+      });
+    });
+  });
+
+  await new Promise((resolve) => sshServer.listen(0, '127.0.0.1', resolve));
+  const sshPort = sshServer.address().port;
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-audit-'));
+  const audit = new AuditLogger({ auditDir: tmpDir, recordTranscripts: true });
+  const { httpServer } = createProxyServer({
+    secret: SECRET,
+    allowedOrigin: 'https://nms.example.test',
+    audit,
+  });
+  await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+  const proxyPort = httpServer.address().port;
+
+  t.after(() => {
+    httpServer.close();
+    sshServer.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const makeTicket = (jti) => signTicket({
+    jti,
+    uid: 1,
+    user: 'paul',
+    device_id: 99,
+    hostname: 'core-sw1',
+    host: '127.0.0.1',
+    port: sshPort,
+    legacy: true,
+    iat: Math.floor(Date.now() / 1000),
+    exp: Math.floor(Date.now() / 1000) + 30,
+  }, SECRET);
+
+  // Wrong Origin must be rejected with 403.
+  await assert.rejects(
+    () => new Promise((resolve, reject) => {
+      const badWs = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(makeTicket('jti-origin-01'))}`, {
+        headers: { Origin: 'https://evil.example.test' },
+      });
+      badWs.on('open', () => resolve());
+      badWs.on('error', reject);
+    }),
+    /403/
+  );
+
+  // Valid Origin + valid ticket connects to mock SSH server and executes command.
+  const ws = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(makeTicket('jti-valid-001'))}`, {
+    headers: { Origin: 'https://nms.example.test' },
+  });
+
+  const outputs = [];
+  let sessionId = '';
+  await new Promise((resolve, reject) => {
+    ws.on('error', reject);
+    ws.on('message', (raw) => {
+      const msg = JSON.parse(raw.toString('utf8'));
+      if (msg.type === 'ready') {
+        sessionId = msg.session_id;
+        ws.send(JSON.stringify({ type: 'auth', username: 'admin', password: 's3cr3t', cols: 100, rows: 30 }));
+      } else if (msg.type === 'output') {
+        outputs.push(msg.data);
+        const joined = outputs.join('');
+        if (joined.includes('core-sw1#') && !joined.includes('OmniSwitch')) {
+          ws.send(JSON.stringify({ type: 'resize', cols: 120, rows: 40 }));
+          ws.send(JSON.stringify({ type: 'input', data: 'show version\n' }));
+        } else if (joined.includes('OmniSwitch OS 8.9')) {
+          ws.send(JSON.stringify({ type: 'input', data: 'exit\n' }));
+        }
+      } else if (msg.type === 'closed') {
+        resolve();
+      }
+    });
+    ws.on('close', resolve);
+  });
+
+  assert.match(outputs.join(''), /OmniSwitch OS 8\.9/);
+
+  // Verify audit.jsonl & sanitized transcript written cleanly.
+  await new Promise((r) => setTimeout(r, 80));
+  const auditLines = fs.readFileSync(path.join(tmpDir, 'audit.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(auditLines.length, 1);
+  assert.equal(auditLines[0].user, 'paul');
+  assert.equal(auditLines[0].hostname, 'core-sw1');
+  assert.equal(auditLines[0].has_transcript, true);
+
+  const transcriptText = fs.readFileSync(path.join(tmpDir, 'transcripts', `${sessionId}.log`), 'utf8');
+  assert.match(transcriptText, /OmniSwitch OS 8\.9/);
+  assert.ok(!transcriptText.includes('\x1b['), 'ANSI escape sequences stripped from transcript');
+});

@@ -1,0 +1,39 @@
+<?php
+
+declare(strict_types=1);
+
+return [
+    // Shared HMAC-SHA256 secret between LibreNMS and librenms-webssh-proxy (min 32 chars).
+    // The plugin stays hidden until this is configured.
+    'secret' => (string) env('WEBSSH_SECRET', ''),
+
+    // Public WebSocket path (relative to LibreNMS origin) or full wss:// URL proxied to the daemon.
+    'ws_path' => (string) env('WEBSSH_WS_PATH', '/plugin/webssh/ws'),
+
+    // Register the native SSH tab on LibreNMS device pages.
+    'device_tab' => (bool) env('WEBSSH_DEVICE_TAB', true),
+
+    // Access control: admin-only by default so read-only users cannot open SSH sessions.
+    // Comma-separated LibreNMS roles (e.g. "admin,netops") or usernames.
+    'allowed_roles' => (string) env('WEBSSH_ALLOWED_ROLES', 'admin'),
+    'allowed_users' => (string) env('WEBSSH_ALLOWED_USERS', ''),
+
+    // Default SSH TCP port and optional per-device override JSON map:
+    // '{"123":{"host":"10.0.0.5","port":2222,"legacy":true},"sw1.example.net":{"port":2200}}'
+    'default_port' => (int) env('WEBSSH_DEFAULT_PORT', 22),
+    'device_map' => (string) env('WEBSSH_DEVICE_MAP', '{}'),
+
+    // Short-lived ticket lifetime in seconds (clamped 10-120s).
+    'ticket_ttl_seconds' => (int) env('WEBSSH_TICKET_TTL', 30),
+
+    // Allow opt-in legacy SSH algorithms (diffie-hellman-group14-sha1, ssh-rsa, aes128-cbc)
+    // for older network switches (OmniSwitch, older IOS/RouterOS).
+    'allow_legacy_crypto' => (bool) env('WEBSSH_ALLOW_LEGACY_CRYPTO', true),
+
+    // Directory where librenms-webssh-proxy writes audit.jsonl and optional session transcripts.
+    'audit_dir' => rtrim((string) env('WEBSSH_AUDIT_DIR', '/var/log/librenms-webssh'), '/'),
+    'audit_enabled' => (bool) env('WEBSSH_AUDIT_ENABLED', true),
+
+    // Default idle disconnect timeout shown in the UI (enforced by proxy).
+    'idle_timeout_seconds' => (int) env('WEBSSH_IDLE_TIMEOUT', 900),
+];

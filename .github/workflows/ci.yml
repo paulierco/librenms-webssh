@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  php:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        php: ['8.2', '8.3', '8.4']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+      - name: Lint PHP files
+        run: find src config routes tests -name '*.php' -exec php -l {} +
+      - name: Run PHP tests
+        run: |
+          php -d zend.assertions=1 -d assert.exception=1 tests/unit.php
+          php -d zend.assertions=1 -d assert.exception=1 tests/blade-compile.php
+
+  proxy:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: ['20', '22']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Install & test WebSocket-to-SSH proxy
+        working-directory: proxy
+        run: |
+          npm ci
+          npm test
