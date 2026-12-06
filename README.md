@@ -13,14 +13,14 @@ A native LibreNMS device-tab SSH & SFTP terminal plugin (`xterm.js`) paired with
 - **Multi-Device Tabs, Split-Screen & Broadcast Input:** Open up to 4 concurrent terminal tabs, search and open *different* LibreNMS devices in adjacent tabs via **`+ Search device…`** (fast server-backed search across thousands of devices), switch to side-by-side **Split** view, and optionally toggle **Broadcast input** to type the same command into all connected panes simultaneously.
 - **SFTP File Transfer (`Files`):** Browse remote directories, download files, and upload files (up to 10 MB) over the active SSH or `ProxyJump` tunnel directly from the terminal bar.
 - **Bulk Command Runner (`Overview → Plugins → WebSSH — Bulk Runner`):** Select devices by LibreNMS **Device Group** or filter, authenticate once, run diagnostic commands across up to 25 devices, inspect collapsible outputs, and export results to `.txt`.
-- **Full-Featured Terminal UX:** Edge-to-edge **Fullscreen** mode, `Ctrl+F` in-terminal search, **Copy-on-select** + one-click **Paste**, live session timer, **Reconnect** button, configurable **Scrollback** (default `20,000` lines, up to `50,000`), and **Dangerous Command Safety Guard** (confirmation prompt before `reload`, `reboot`, `write erase`, `rm -rf`, etc.).
+- **Full-Featured Terminal UX:** Edge-to-edge **Fullscreen** mode, `Ctrl+F` in-terminal search, **Copy-on-select** + one-click **Paste**, live session timer, compact single-row terminal bar (with `⇄ via <Jump>` and `🔒 Verified` hover badges), inline **Reconnect** banner (1-click for Saved SSH Keys, inline password prompt even in Fullscreen), 60-minute default idle timeout with 25-second WebSocket heartbeat, configurable **Scrollback** (default `20,000` lines, up to `50,000`), and **Dangerous Command Safety Guard** (confirmation prompt before `reload`, `reboot`, `write erase`, `rm -rf`, etc.).
 
 ### Authentication, Keys & Jump Servers
 - **Single Login & RBAC:** Inherits LibreNMS local, LDAP, or RADIUS authentication, restricts access to admins by default (`WEBSSH_ALLOWED_ROLES` / `WEBSSH_ALLOWED_USERS`), and remembers your last-used SSH username per device (never stores passwords).
 - **Per-OS Username Rules:** Configure per-OS SSH usernames (e.g., use your LibreNMS/RADIUS username on switches and `root` on Linux servers) across all registered LibreNMS device OSes.
 - **Encrypted SSH Key Vault (`KeyVault`):** Optional per-user AES-256-GCM encrypted SSH private key storage bound to the owning LibreNMS account (`users_prefs`). Stored keys are never returned to the browser in plaintext—Laravel seals them into a single-use `jti`-bound envelope for the proxy; passphrases are never stored.
-- **Jump Servers (`ProxyJump`):** 2-hop SSH tunneling (`forwardOut`) using shared admin bastions (`WEBSSH_JUMP_HOSTS`) or personal jump hosts under **My settings**, with linked **Default Saved SSH Keys**, **Auto-Jump Subnets (CIDR)** (e.g. `10.50.0.0/16`), and reuse-or-separate jump credentials.
-- **Built for Network Gear:** Supports password, keyboard-interactive (RADIUS/TACACS+/PAM), pasted & saved SSH keys, and opt-in legacy SSH KEX/ciphers for older switches (MikroTik RouterOS, Alcatel-Lucent OmniSwitch, Cisco IOS/NX-OS, Juniper Junos, FortiGate, Linux, etc.).
+- **Jump Servers (`ProxyJump`):** 2-hop SSH tunneling (`forwardOut`) using shared admin bastions (`WEBSSH_JUMP_HOSTS`) or editable personal jump hosts under **My settings**, with linked **Default Saved SSH Keys**, **Auto-Jump Subnets (CIDR)** (e.g. `10.50.0.0/16`), reuse-or-separate jump credentials, and a live **`⇄ via <Jump>`** badge in the terminal bar.
+- **Built for Network Gear:** Supports password, keyboard-interactive (RADIUS/TACACS+/PAM), pasted & saved SSH keys, and opt-in legacy SSH algorithms (`diffie-hellman-group14-sha1`, `diffie-hellman-group1-sha1`, `ssh-rsa`, `ssh-dss`, `aes128/192/256-cbc`, `3des-cbc`, `hmac-sha1`, `hmac-md5`) for older switches (MikroTik RouterOS, Alcatel-Lucent OmniSwitch, Cisco IOS/NX-OS, Juniper Junos, HP ProCurve, FortiGate, Linux, etc.), with switch-safe keepalive defaults (no `Keepalive timeout` drops on RouterOS/OmniSwitch).
 
 ### Personalization, Quick Commands & Team Templates
 - **Per-User Settings (`Overview → Plugins → WebSSH — My Settings`):** Terminal color themes (*Tokyo Night*, *iTerm2 Dark*, *Classic Black*, *Solarized Dark*, *Light*), font size, scrollback, copy-on-select, and safety guard stored server-side in LibreNMS `users_prefs`.
@@ -74,6 +74,8 @@ WEBSSH_ALLOWED_ROLES=admin
 # WEBSSH_ALLOW_SAVED_KEYS=true
 # WEBSSH_ALLOW_USER_JUMP_HOSTS=true
 # WEBSSH_JUMP_HOSTS='{"dc1":{"name":"DC1 Bastion","host":"10.0.0.1","port":22,"username":"netops"}}'
+# WEBSSH_EVENTLOG_ENABLED=true
+# WEBSSH_IDLE_TIMEOUT=3600
 # WEBSSH_AUDIT_DIR=/var/log/librenms-webssh
 ```
 
@@ -114,6 +116,10 @@ WEBSSH_ALLOWED_ORIGIN=https://your-librenms.example.com
 WEBSSH_AUDIT_DIR=/var/log/librenms-webssh
 WEBSSH_RECORD_TRANSCRIPTS=true
 WEBSSH_IDLE_TIMEOUT=3600
+# Optional:
+# WEBSSH_AUDIT_RETENTION_DAYS=90
+# WEBSSH_STRICT_HOSTKEY=false
+# WEBSSH_SSH_KEEPALIVE_MS=0
 ```
 
 Create the audit directory and enable the systemd unit:
