@@ -6,6 +6,7 @@ namespace LibreNMS\Plugins\WebSsh\Http\Controllers;
 
 use App\Models\Device;
 use App\Models\DeviceGroup;
+use App\Models\Link;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
@@ -15,6 +16,7 @@ use LibreNMS\Plugins\WebSsh\Services\CommandSnippets;
 use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
 use LibreNMS\Plugins\WebSsh\Services\KeyVault;
 use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
+use LibreNMS\Plugins\WebSsh\Services\TroubleshootingPlaybooks;
 use LibreNMS\Plugins\WebSsh\Services\UserPreferences;
 use LibreNMS\Plugins\WebSsh\WebSshServiceProvider;
 use Throwable;
@@ -129,12 +131,36 @@ final class WebSshWorkspaceController
             'generic' => CommandSnippets::forOs(null),
         ];
 
+        $initialDevice = null;
+        $initialDeviceId = (int) $request->query('device', 0);
+        if ($initialDeviceId > 0) {
+            if (isset($deviceMap[$initialDeviceId])) {
+                $initialDevice = $deviceMap[$initialDeviceId];
+            } else {
+                $initDev = Device::query()
+                    ->with('location')
+                    ->select(['device_id', 'hostname', 'sysName', 'display', 'os', 'ip', 'location_id', 'status'])
+                    ->where('disabled', 0)
+                    ->find($initialDeviceId);
+                if ($initDev !== null && Gate::allows('view', $initDev)) {
+                    $initialDevice = $this->formatDevice($initDev, $resolver, $devUsers, $osRules, $userSettings, $librenmsUser, $jumpHosts);
+                }
+            }
+        }
+        $initialPort = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', (string) $request->query('port', '')));
+        if (strlen($initialPort) > 64) {
+            $initialPort = substr($initialPort, 0, 64);
+        }
+
         return view('webssh::workspace.index', [
             'favorites' => $favorites,
             'favoriteIds' => array_map(static fn (array $d): int => (int) $d['device_id'], $favorites),
             'recents' => $recents,
             'groups' => $groups,
             'workspaces' => $workspaces,
+            'initialDevice' => $initialDevice,
+            'initialPort' => $initialPort,
+            'playbooks' => TroubleshootingPlaybooks::catalog(),
             'savedKeys' => $savedKeys,
             'allowSavedKeys' => $allowSavedKeys,
             'jumpHosts' => $jumpHosts,
@@ -273,6 +299,74 @@ final class WebSshWorkspaceController
         $deleted = $prefs->deleteWorkspace($user, $id);
 
         return response()->json(['ok' => $deleted], $deleted ? 200 : 404);
+    }
+
+    /**
+     * Return LLDP/CDP neighboring devices known to LibreNMS for the active workspace device.
+     */
+    public function neighbors(
+        Device $device,
+        Request $request,
+        UserPreferences $prefs,
+        JumpHostStore $jumps,
+        TargetResolver $resolver
+    ): JsonResponse {
+        Gate::authorize('view', $device);
+        $user = $request->user();
+        abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::canUse($user), 403);
+
+        if (! class_exists(Link::class)) {
+            return response()->json(['neighbors' => []]);
+        }
+
+        $devUsers = $prefs->getDeviceUsernames($user);
+        $osRules = $prefs->getOsUsernames($user);
+        $userSettings = $prefs->getSettings($user);
+        $librenmsUser = (string) ($user?->username ?? '');
+        $jumpHosts = $jumps->allForUser($user);
+
+        $out = [];
+        try {
+            $links = Link::query()
+                ->where('local_device_id', (int) $device->device_id)
+                ->where('remote_device_id', '>', 0)
+                ->limit(60)
+                ->get(['local_port_id', 'remote_device_id', 'remote_port', 'protocol']);
+            $remoteIds = array_values(array_unique($links->pluck('remote_device_id')->map(static fn ($v): int => (int) $v)->all()));
+            if ($remoteIds !== []) {
+                $remoteDevs = Device::query()
+                    ->with('location')
+                    ->select(['device_id', 'hostname', 'sysName', 'display', 'os', 'ip', 'location_id', 'status'])
+                    ->where('disabled', 0)
+                    ->whereIn('device_id', $remoteIds)
+                    ->get()
+                    ->keyBy('device_id');
+
+                $seen = [];
+                foreach ($links as $lnk) {
+                    $rid = (int) $lnk->remote_device_id;
+                    if (isset($seen[$rid]) || $rid === (int) $device->device_id) {
+                        continue;
+                    }
+                    $rDev = $remoteDevs->get($rid);
+                    if ($rDev === null || ! Gate::allows('view', $rDev)) {
+                        continue;
+                    }
+                    $formatted = $this->formatDevice($rDev, $resolver, $devUsers, $osRules, $userSettings, $librenmsUser, $jumpHosts);
+                    if ($formatted === null) {
+                        continue;
+                    }
+                    $seen[$rid] = true;
+                    $formatted['remote_port'] = (string) ($lnk->remote_port ?? '');
+                    $formatted['protocol'] = strtoupper((string) ($lnk->protocol ?? 'LLDP'));
+                    $out[] = $formatted;
+                }
+            }
+        } catch (Throwable) {
+            $out = [];
+        }
+
+        return response()->json(['neighbors' => $out]);
     }
 
     /**

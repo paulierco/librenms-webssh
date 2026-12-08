@@ -47,6 +47,10 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->whereNumber('group')
         ->name('webssh.workspace.group');
 
+    Route::get('/plugin/webssh/workspace/device/{device}/neighbors', [WebSshWorkspaceController::class, 'neighbors'])
+        ->whereNumber('device')
+        ->name('webssh.workspace.neighbors');
+
     Route::post('/plugin/webssh/workspace/favorites/{device}', [WebSshWorkspaceController::class, 'toggleFavorite'])
         ->whereNumber('device')
         ->name('webssh.workspace.favorite');

@@ -12,6 +12,7 @@ require_once __DIR__.'/../src/Services/KeyVault.php';
 require_once __DIR__.'/../src/Services/JumpHostStore.php';
 require_once __DIR__.'/../src/Services/SessionInitProfiles.php';
 require_once __DIR__.'/../src/Services/SettingsTemplates.php';
+require_once __DIR__.'/../src/Services/TroubleshootingPlaybooks.php';
 
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\AuditLogReader;
@@ -22,6 +23,7 @@ use LibreNMS\Plugins\WebSsh\Services\SessionInitProfiles;
 use LibreNMS\Plugins\WebSsh\Services\SettingsTemplates;
 use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
 use LibreNMS\Plugins\WebSsh\Services\TicketSigner;
+use LibreNMS\Plugins\WebSsh\Services\TroubleshootingPlaybooks;
 use LibreNMS\Plugins\WebSsh\Services\UserPreferences;
 
 $GLOBALS['wssh_cfg'] = [
@@ -443,5 +445,25 @@ $joinBlade = (string) file_get_contents(__DIR__.'/../resources/views/share/join.
 ok(str_contains($joinBlade, 'data-webssh-collab-page') && str_contains($wsBlade, 'wssh-ws-share-btn')
     && str_contains($wsBlade, 'wssh-ws-collab-approve') && str_contains($wsBlade, 'wssh-ws-collab-revoke'),
     'v0.12.0 Collaborative sharing UI includes Share link, explicit owner Approve/Deny consent, Revoke, and join page');
+
+// 21. v0.13.0: Vendor-aware troubleshooting playbooks, LLDP neighbors, snapshots & diff, port deep-link.
+ok(TroubleshootingPlaybooks::profileForOs('aos6') === 'aos6'
+    && TroubleshootingPlaybooks::profileForOs('aos8') === 'aos8'
+    && TroubleshootingPlaybooks::profileForOs('iosxe') === 'ios'
+    && TroubleshootingPlaybooks::profileForOs('junos') === 'junos'
+    && TroubleshootingPlaybooks::profileForOs('routeros') === 'routeros',
+    'v0.13.0 TroubleshootingPlaybooks separates AOS 6 vs AOS 8, Cisco IOS, Junos, and RouterOS');
+$aos6Pb = TroubleshootingPlaybooks::forOs('aos6');
+$aos8Pb = TroubleshootingPlaybooks::forOs('aos8');
+ok(count($aos6Pb) === 8 && count($aos8Pb) === 8
+    && str_contains(implode(' ', $aos6Pb[1]['commands']), '802.1x')
+    && str_contains(implode(' ', $aos8Pb[1]['commands']), 'unp'),
+    'v0.13.0 AOS 6 and AOS 8 have distinct NAC/802.1X vs UNP troubleshooting commands');
+ok(str_contains($wsBlade, 'wssh-ws-playbooks')
+    && str_contains($wsBlade, 'wssh-ws-neighbors-section')
+    && str_contains($wsBlade, 'wssh-ws-snap-btn')
+    && str_contains($wsBlade, 'wssh-ws-diff-modal')
+    && str_contains($wsBlade, 'normalizeDiffLine'),
+    'v0.13.0 Workspace UI includes playbooks, LLDP neighbors sidebar, snapshots, and side-by-side diff modal');
 
 echo "All librenms-webssh PHP unit tests passed.\n";

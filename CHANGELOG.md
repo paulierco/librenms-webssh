@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.13.0
+
+- **NOC Troubleshooting Suite (Network SSH Workspace):**
+  - **Vendor-Aware Troubleshooting Playbooks (`TroubleshootingPlaybooks`):** One-click read-only playbooks (*Port, NAC / 802.1X, LACP, Spanning Tree, Optical / SFP, VLANs & MAC table, Device health, LLDP / CDP neighbors*) with separate verified command sets for **Cisco IOS**, **Alcatel AOS 6**, **Alcatel AOS 8**, **Juniper Junos**, **HP ProCurve / Aruba**, **MikroTik RouterOS**, and **Linux**.
+  - **Live LLDP / CDP Neighbors Sidebar:** Queries LibreNMS's native `links` topology table (`/plugin/webssh/workspace/device/{device}/neighbors`) for the active tab's device — click any neighboring switch to open it directly in a new Workspace tab.
+  - **Troubleshooting Snapshots & Side-by-Side Diff:** Capture output snapshots (e.g. *Before* / *After*) from any open tab and compare any two snapshots or live tabs side by side with optional timestamp & counter normalization.
+  - **Port Context Deep-Linking:** Open `/plugin/webssh/workspace?device=<id>&port=<ifName>` to jump directly to a device tab with `{{port}}` prefilled for Port and NAC playbooks.
+
 ## v0.12.1
 
 - **Collaborative Session Security & Audit Hardening (`proxy/src/ssh-bridge.js`, `TicketSigner.php`, `WebSshShareController.php`):**
