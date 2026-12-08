@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.13.3
+
+- **Stable Workspace Layout When Switching Panes (`workspace/index.blade.php`):**
+  - Move **LLDP / CDP Neighbors** into a collapsible folder below **Favorites** and **Recent Devices** so switching active panes never shifts the left sidebar.
+  - Keep the Connect bar height stable in **Split** and **2×2 Grid** modes until all visible panes are connected (showing `Connect <hostname>` / `Connected`), and use a compact `🔒 Verified` hover badge so the terminal toolbar stays on a single row with zero vertical jumping.
+
 ## v0.13.2
 
 - **Workspace Full-Pane Drag Outline & Resizable Splitters:**

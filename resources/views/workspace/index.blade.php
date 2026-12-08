@@ -180,16 +180,21 @@
                         <div id="wssh-ws-search-results"></div>
                     </div>
 
-                    <div id="wssh-ws-neighbors-section" hidden>
-                        <div class="wssh-ws-sec-title"><span><i class="fa fa-sitemap" style="color:#58a6ff"></i> LLDP / CDP Neighbors</span><span id="wssh-ws-nbr-count">0</span></div>
-                        <div id="wssh-ws-neighbors"></div>
-                    </div>
-
                     <div class="wssh-ws-sec-title"><span>★ Favorites</span><span id="wssh-ws-fav-count">{{ count($favorites) }}</span></div>
                     <div id="wssh-ws-favorites"></div>
 
                     <div class="wssh-ws-sec-title"><span>Recent Devices</span><span>{{ count($recents) }}</span></div>
                     <div id="wssh-ws-recents"></div>
+
+                    <div id="wssh-ws-neighbors-section" hidden>
+                        <details class="wssh-ws-group" id="wssh-ws-neighbors-details">
+                            <summary style="font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#8b9bb4">
+                                <span><i class="fa fa-sitemap" style="color:#58a6ff;margin-right:5px"></i><span id="wssh-ws-nbr-title">LLDP Neighbors</span></span>
+                                <span id="wssh-ws-nbr-count" style="font-size:10px;color:#64748b">0</span>
+                            </summary>
+                            <div class="wssh-ws-group-list" id="wssh-ws-neighbors"></div>
+                        </details>
+                    </div>
 
                     @if(count($groups) > 0)
                         <div class="wssh-ws-sec-title"><span>Device Groups</span><span>{{ count($groups) }}</span></div>
@@ -624,6 +629,9 @@
             if (!items || items.length === 0) { sec.hidden = true; return; }
             sec.hidden = false;
             if (cntEl) cntEl.textContent = String(items.length);
+            const active = getActive();
+            const titleEl = document.getElementById('wssh-ws-nbr-title');
+            if (titleEl && active) titleEl.textContent = 'Neighbors · ' + active.device.hostname;
             listEl.innerHTML = '';
             items.forEach((nbr) => {
                 const row = renderDeviceRow(nbr);
@@ -1161,19 +1169,29 @@
             return;
         }
 
-        const showConnect = active.state !== 'connected' && active.state !== 'connecting';
+        const anyVisDisconnected = vis.some(s => s.state !== 'connected' && s.state !== 'connecting');
+        const activeDisconnected = active.state !== 'connected' && active.state !== 'connecting';
+        const showConnect = (layoutMode === 'single') ? activeDisconnected : anyVisDisconnected;
         connectForm.hidden = !showConnect;
+        const connectBtn = document.getElementById('wssh-ws-connect-btn');
         if (showConnect) {
             populateConnectFormFor(active);
+            if (connectBtn) {
+                connectBtn.disabled = !activeDisconnected;
+                connectBtn.innerHTML = activeDisconnected
+                    ? '<i class="fa fa-plug"></i> Connect ' + escapeHtml(active.customLabel || active.device.hostname)
+                    : '<i class="fa fa-check"></i> Connected';
+            }
         }
 
         termBar.hidden = false;
         document.getElementById('wssh-ws-active-host').textContent = active.device.hostname;
-        document.getElementById('wssh-ws-active-meta').textContent = active.device.host + ':' + active.device.port + (active.device.os ? ' · ' + active.device.os : '');
+        const metaHost = active.device.host && active.device.host !== active.device.hostname ? active.device.host + ':' + active.device.port : '';
+        document.getElementById('wssh-ws-active-meta').textContent = [metaHost, active.device.os].filter(Boolean).join(' · ');
         const jb = document.getElementById('wssh-ws-jump-badge');
-        if (active.jumpLabel) { jb.textContent = '⇄ via ' + active.jumpLabel; jb.style.display = ''; } else { jb.style.display = 'none'; }
+        if (active.jumpLabel) { jb.textContent = '⇄ via ' + active.jumpLabel; jb.title = 'Jump host: ' + active.jumpLabel; jb.style.display = ''; } else { jb.style.display = 'none'; }
         const fb = document.getElementById('wssh-ws-fp-badge');
-        if (active.hostKeyFp) { fb.textContent = '🔒 ' + active.hostKeyFp; fb.style.display = ''; } else { fb.style.display = 'none'; }
+        if (active.hostKeyFp) { fb.textContent = '🔒 Verified'; fb.title = 'SSH host key: ' + active.hostKeyFp; fb.style.display = ''; } else { fb.style.display = 'none'; }
         const rb = document.getElementById('wssh-ws-rtt-badge');
         if (rb) {
             if (active.state === 'connected' && active.rttMs !== null) {
