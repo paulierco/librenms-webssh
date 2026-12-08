@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.9.0
+
+- **Global Network SSH Workspace (`Overview → Plugins → WebSSH — Workspace`, `/plugin/webssh/workspace`):**
+  - **Persistent, collapsible Device Explorer sidebar:** Live server-side search by **hostname, IP, location, or OS**, plus **★ Favorites** (pin/unpin per user), **Recent devices** (auto-tracked when opening SSH sessions), and **Device Groups** as expandable folders (lazy-loaded on click for large inventories).
+  - **Multi-Terminal Layouts & Controls:** Switch between **Single**, **Split** (2-column), and **2×2 Grid** (up to 4 visible panes), drag-and-drop terminal tabs to reorder, toggle **Broadcast input**, **Disconnect all** / **Close all**, **Fullscreen**, and pop out any session into a separate browser window (`↗`).
+  - **Named Workspaces:** Save, restore, and delete named workspace layouts (tabs + `single` / `split` / `grid` mode) per user in LibreNMS `users_prefs`. Restoring a workspace opens the tabs and layout **without** automatically reconnecting or storing credentials.
+  - **Configurable Terminal Limit:** Set `WEBSSH_WORKSPACE_MAX_TABS` in `.env` (default `8`, clamped `2–16`).
+
 ## v0.8.20
 
 - **Security & Stability Hardening (Proxy):**

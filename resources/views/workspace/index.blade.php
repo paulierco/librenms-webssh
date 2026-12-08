@@ -1,0 +1,1460 @@
+@extends('layouts.librenmsv1')
+
+@section('content')
+<link rel="stylesheet" href="{{ route('webssh.asset', ['file' => 'xterm.css']) }}">
+<div class="container-fluid" style="padding:12px 16px" data-webssh-workspace>
+    <style>
+        .wssh-ws-wrap { --ws-border:#2b3240; --ws-bg:#141821; --ws-sidebar:#11151d; --ws-panel:#1a202c; --ws-ink:#dce4f0; --ws-muted:#8b9bb4; --ws-accent:#58a6ff; --ws-hover:#232b3a; color:var(--ws-ink); background:var(--ws-bg); border:1px solid var(--ws-border); border-radius:10px; overflow:hidden; display:flex; flex-direction:column; height:calc(100vh - 96px); min-height:600px; }
+        .wssh-ws-wrap.is-fullscreen { position:fixed; inset:0; z-index:99999; height:100vh; border-radius:0; border:0; }
+        .wssh-ws-topbar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:8px 12px; background:#1b212d; border-bottom:1px solid var(--ws-border); flex-shrink:0; }
+        .wssh-ws-topbar-group { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+        .wssh-ws-title { font-size:14px; font-weight:700; color:#f1f5f9; display:inline-flex; align-items:center; gap:7px; margin-right:4px; }
+        .wssh-ws-btn { background:#232b3a; color:#dce4f0; border:1px solid #364154; border-radius:5px; padding:4px 9px; font-size:12px; cursor:pointer; display:inline-flex; align-items:center; gap:5px; text-decoration:none; line-height:1.3; }
+        .wssh-ws-btn:hover { background:#2d374a; color:#fff; text-decoration:none; }
+        .wssh-ws-btn.is-active { background:#1f4b82; border-color:#58a6ff; color:#fff; }
+        .wssh-ws-btn.is-danger { background:#3b1f24; border-color:#7a333c; color:#f8b4bc; }
+        .wssh-ws-btn.is-danger:hover { background:#59252d; color:#fff; }
+        .wssh-ws-btn:disabled { opacity:.45; cursor:not-allowed; }
+        .wssh-ws-select, .wssh-ws-input { background:#11151d; color:#dce4f0; border:1px solid #364154; border-radius:5px; padding:4px 8px; font-size:12px; }
+        .wssh-ws-badge { display:inline-flex; align-items:center; gap:5px; padding:3px 9px; border-radius:999px; font-size:11px; font-weight:600; background:rgba(34,197,94,.14); color:#4ade80; border:1px solid rgba(34,197,94,.3); }
+        .wssh-ws-badge.is-idle { background:rgba(148,163,184,.12); color:#94a3b8; border-color:rgba(148,163,184,.25); }
+        .wssh-ws-body { display:flex; flex:1; min-height:0; overflow:hidden; }
+        .wssh-ws-sidebar { width:268px; flex-shrink:0; background:var(--ws-sidebar); border-right:1px solid var(--ws-border); display:flex; flex-direction:column; min-height:0; }
+        .wssh-ws-sidebar.is-collapsed { display:none; }
+        .wssh-ws-side-head { padding:10px 10px 8px; border-bottom:1px solid var(--ws-border); }
+        .wssh-ws-side-scroll { flex:1; overflow-y:auto; padding:8px 8px 14px; }
+        .wssh-ws-sec-title { font-size:10px; font-weight:700; letter-spacing:.07em; text-transform:uppercase; color:var(--ws-muted); margin:10px 4px 5px; display:flex; justify-content:space-between; align-items:center; }
+        .wssh-ws-sec-title:first-child { margin-top:2px; }
+        .wssh-ws-dev-item { display:flex; align-items:center; justify-content:space-between; gap:6px; padding:5px 7px; border-radius:5px; cursor:pointer; font-size:12px; color:#d7e0ee; user-select:none; }
+        .wssh-ws-dev-item:hover { background:var(--ws-hover); }
+        .wssh-ws-dev-main { display:flex; align-items:center; gap:7px; min-width:0; flex:1; }
+        .wssh-ws-dev-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:500; }
+        .wssh-ws-dev-meta { font-size:10px; color:var(--ws-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+        .wssh-ws-status-dot { width:7px; height:7px; border-radius:50%; flex-shrink:0; background:#22c55e; }
+        .wssh-ws-status-dot.is-down { background:#ef4444; }
+        .wssh-ws-star { background:none; border:0; color:#64748b; cursor:pointer; padding:1px 3px; font-size:12px; flex-shrink:0; }
+        .wssh-ws-star:hover, .wssh-ws-star.is-fav { color:#f59e0b; }
+        .wssh-ws-group { margin:2px 0; }
+        .wssh-ws-group summary { list-style:none; cursor:pointer; padding:5px 7px; border-radius:5px; font-size:12px; color:#cbd5e1; display:flex; align-items:center; justify-content:space-between; gap:6px; }
+        .wssh-ws-group summary::-webkit-details-marker { display:none; }
+        .wssh-ws-group summary:hover { background:var(--ws-hover); }
+        .wssh-ws-group-list { padding-left:10px; margin-top:2px; border-left:1px solid #262e3d; margin-left:9px; }
+        .wssh-ws-main { flex:1; display:flex; flex-direction:column; min-width:0; min-height:0; background:#151921; }
+        .wssh-ws-tabs { display:flex; align-items:center; gap:4px; padding:5px 8px; background:#11151d; border-bottom:1px solid var(--ws-border); overflow-x:auto; flex-shrink:0; min-height:36px; }
+        .wssh-ws-tab { display:inline-flex; align-items:center; gap:6px; padding:4px 8px; border-radius:5px; border:1px solid transparent; background:#191f2b; color:#9aa7bd; font-size:12px; cursor:grab; white-space:nowrap; user-select:none; }
+        .wssh-ws-tab:hover { background:#232b3a; color:#dce4f0; }
+        .wssh-ws-tab.is-active { background:#232c3e; border-color:#58a6ff; color:#fff; font-weight:600; }
+        .wssh-ws-tab.is-drag-over { border-color:#f59e0b; box-shadow:inset 2px 0 0 #f59e0b; }
+        .wssh-ws-tab .wssh-dot { width:7px; height:7px; border-radius:50%; background:#64748b; display:inline-block; }
+        .wssh-ws-tab[data-state="connected"] .wssh-dot { background:#22c55e; }
+        .wssh-ws-tab[data-state="connecting"] .wssh-dot { background:#f59e0b; }
+        .wssh-ws-tab[data-state="error"] .wssh-dot { background:#ef4444; }
+        .wssh-ws-tab-act { background:none; border:0; color:#8b9bb4; cursor:pointer; padding:0 2px; font-size:11px; line-height:1; }
+        .wssh-ws-tab-act:hover { color:#fff; }
+        .wssh-ws-connect { display:flex; flex-wrap:wrap; align-items:flex-end; gap:8px; padding:8px 12px; background:#181e29; border-bottom:1px solid var(--ws-border); flex-shrink:0; }
+        .wssh-ws-connect[hidden] { display:none!important; }
+        .wssh-ws-connect label { display:block; font-size:10px; color:var(--ws-muted); margin-bottom:2px; }
+        .wssh-ws-termbar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:6px 10px; background:#1e2430; border-bottom:1px solid var(--ws-border); font-size:12px; flex-shrink:0; }
+        .wssh-ws-termbar[hidden] { display:none!important; }
+        .wssh-ws-banner { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:7px 12px; background:#231e24; border-bottom:1px solid #5a343b; color:#f3d2d6; font-size:12px; flex-shrink:0; position:relative; z-index:20; }
+        .wssh-ws-banner[hidden] { display:none!important; }
+        .wssh-ws-sftp { padding:8px 12px; background:#1a202c; border-bottom:1px solid var(--ws-border); max-height:220px; overflow-y:auto; font-size:12px; flex-shrink:0; position:relative; z-index:20; }
+        .wssh-ws-sftp[hidden] { display:none!important; }
+        .wssh-ws-sftp table { width:100%; font-size:11px; border-collapse:collapse; margin-top:6px; }
+        .wssh-ws-sftp th, .wssh-ws-sftp td { padding:3px 6px; border-bottom:1px solid #2b3240; text-align:left; }
+        .wssh-ws-sftp a { color:#79b8ff; cursor:pointer; }
+        .wssh-ws-searchbar { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:6px 12px; background:#1a202c; border-bottom:1px solid var(--ws-border); font-size:12px; flex-shrink:0; }
+        .wssh-ws-searchbar[hidden] { display:none!important; }
+        .wssh-ws-viewport { flex:1; min-height:0; padding:6px; display:flex; position:relative; overflow:hidden; }
+        .wssh-ws-viewport.layout-split { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+        .wssh-ws-viewport.layout-grid { display:grid; grid-template-columns:1fr 1fr; grid-template-rows:1fr 1fr; gap:6px; }
+        .wssh-ws-pane { display:flex; flex-direction:column; width:100%; height:100%; min-width:0; min-height:0; border:1px solid #262e3d; border-radius:6px; overflow:hidden; background:#151921; }
+        .wssh-ws-pane.is-focused { border-color:#58a6ff; }
+        .wssh-ws-pane-head { display:none; align-items:center; justify-content:space-between; gap:6px; padding:4px 8px; background:#1a202c; border-bottom:1px solid #262e3d; font-size:11px; color:#cbd5e1; flex-shrink:0; }
+        .wssh-ws-viewport.layout-split .wssh-ws-pane-head, .wssh-ws-viewport.layout-grid .wssh-ws-pane-head { display:flex; }
+        .wssh-ws-pane-term { flex:1; min-height:0; padding:4px 6px; overflow:hidden; }
+        .wssh-ws-empty { margin:auto; text-align:center; color:var(--ws-muted); max-width:440px; padding:24px; }
+        .wssh-ws-footer { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:5px 12px; background:#11151d; border-top:1px solid var(--ws-border); font-size:11px; color:var(--ws-muted); flex-shrink:0; }
+        .wssh-ws-toast { color:#4ade80; font-size:11px; margin-left:6px; opacity:0; transition:opacity .2s ease; }
+        .wssh-ws-toast.is-visible { opacity:1; }
+    </style>
+
+    <div class="wssh-ws-wrap" id="wssh-ws-shell">
+        {{-- Top Workspace Header --}}
+        <div class="wssh-ws-topbar">
+            <div class="wssh-ws-topbar-group">
+                <button type="button" class="wssh-ws-btn" id="wssh-ws-toggle-sidebar" title="Toggle Device Explorer sidebar">
+                    <i class="fa fa-bars"></i>
+                </button>
+                <span class="wssh-ws-title"><i class="fa fa-terminal" style="color:#58a6ff"></i> Network SSH Workspace</span>
+                <span class="wssh-ws-badge is-idle" id="wssh-ws-connected-badge">0 connected</span>
+                <span class="wssh-ws-toast" id="wssh-ws-toast"></span>
+            </div>
+
+            <div class="wssh-ws-topbar-group">
+                {{-- Named Workspaces --}}
+                <select id="wssh-ws-saved" class="wssh-ws-select" title="Restore a saved workspace layout (does not auto-reconnect)" style="max-width:175px">
+                    <option value="">Workspaces…</option>
+                </select>
+                <button type="button" class="wssh-ws-btn" id="wssh-ws-save-layout" title="Save open tabs and layout as a named workspace">
+                    <i class="fa fa-save"></i> Save
+                </button>
+                <button type="button" class="wssh-ws-btn is-danger" id="wssh-ws-del-layout" title="Delete selected workspace" disabled>
+                    <i class="fa fa-trash"></i>
+                </button>
+
+                <span style="width:1px;height:18px;background:#2b3240;margin:0 2px"></span>
+
+                {{-- Layout Switcher --}}
+                <button type="button" class="wssh-ws-btn is-active" data-ws-layout="single" title="Single pane"><i class="fa fa-square-o"></i> Single</button>
+                <button type="button" class="wssh-ws-btn" data-ws-layout="split" title="2-column split"><i class="fa fa-columns"></i> Split</button>
+                <button type="button" class="wssh-ws-btn" data-ws-layout="grid" title="2×2 grid (up to 4 panes)"><i class="fa fa-th-large"></i> 2×2</button>
+
+                <span style="width:1px;height:18px;background:#2b3240;margin:0 2px"></span>
+
+                <label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#cbd5e1;margin:0;cursor:pointer" title="Send keystrokes to all connected sessions simultaneously">
+                    <input type="checkbox" id="wssh-ws-broadcast" style="margin:0"> Broadcast
+                </label>
+
+                <button type="button" class="wssh-ws-btn" id="wssh-ws-fullscreen" title="Toggle fullscreen"><i class="fa fa-expand"></i></button>
+                <button type="button" class="wssh-ws-btn is-danger" id="wssh-ws-disconnect-all" title="Disconnect all active SSH sessions"><i class="fa fa-power-off"></i> Disconnect all</button>
+                <button type="button" class="wssh-ws-btn is-danger" id="wssh-ws-close-all" title="Disconnect and close all terminal tabs"><i class="fa fa-times"></i> Close all</button>
+
+                <a href="{{ route('webssh.bulk.index') }}" class="wssh-ws-btn" title="Bulk Command Runner"><i class="fa fa-tasks"></i></a>
+                @if($auditEnabled)
+                    <a href="{{ route('webssh.history') }}" class="wssh-ws-btn" title="Session History"><i class="fa fa-history"></i></a>
+                @endif
+                <a href="{{ route('webssh.settings.index') }}" class="wssh-ws-btn" title="My WebSSH Settings"><i class="fa fa-sliders"></i></a>
+            </div>
+        </div>
+
+        <div class="wssh-ws-body">
+            {{-- Left Persistent Device Explorer Sidebar --}}
+            <aside class="wssh-ws-sidebar" id="wssh-ws-sidebar">
+                <div class="wssh-ws-side-head">
+                    <div style="font-size:11px;font-weight:700;color:#cbd5e1;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center">
+                        <span>Device Explorer</span>
+                        <span style="font-size:10px;color:#64748b">Max {{ $maxTabs }} tabs</span>
+                    </div>
+                    <input id="wssh-ws-search" type="text" class="wssh-ws-input" style="width:100%"
+                           placeholder="Search IP, hostname, location, OS…"
+                           autocomplete="off" readonly onfocus="this.removeAttribute('readonly')">
+                </div>
+                <div class="wssh-ws-side-scroll">
+                    <div id="wssh-ws-search-section" hidden>
+                        <div class="wssh-ws-sec-title"><span>Search Results</span><button type="button" id="wssh-ws-clear-search" style="background:none;border:0;color:#79b8ff;cursor:pointer;font-size:10px">Clear</button></div>
+                        <div id="wssh-ws-search-results"></div>
+                    </div>
+
+                    <div class="wssh-ws-sec-title"><span>★ Favorites</span><span id="wssh-ws-fav-count">{{ count($favorites) }}</span></div>
+                    <div id="wssh-ws-favorites"></div>
+
+                    <div class="wssh-ws-sec-title"><span>Recent Devices</span><span>{{ count($recents) }}</span></div>
+                    <div id="wssh-ws-recents"></div>
+
+                    @if(count($groups) > 0)
+                        <div class="wssh-ws-sec-title"><span>Device Groups</span><span>{{ count($groups) }}</span></div>
+                        <div id="wssh-ws-groups">
+                            @foreach($groups as $grp)
+                                <details class="wssh-ws-group" data-group-id="{{ $grp['id'] }}">
+                                    <summary>
+                                        <span><i class="fa fa-folder-o" style="color:#f59e0b;margin-right:5px"></i>{{ $grp['name'] }}</span>
+                                        <span style="font-size:10px;color:#64748b">{{ $grp['count'] }}</span>
+                                    </summary>
+                                    <div class="wssh-ws-group-list" data-group-body="{{ $grp['id'] }}">
+                                        <div style="font-size:11px;color:#64748b;padding:4px 6px">Click to load…</div>
+                                    </div>
+                                </details>
+                            @endforeach
+                        </div>
+                    @endif
+                </div>
+            </aside>
+
+            {{-- Right Multi-Terminal Workspace --}}
+            <section class="wssh-ws-main">
+                {{-- Draggable Tab Strip --}}
+                <div class="wssh-ws-tabs" id="wssh-ws-tabs" role="tablist"></div>
+
+                {{-- Connect Bar for Active Tab --}}
+                <form class="wssh-ws-connect" id="wssh-ws-connect-form" autocomplete="off" hidden>
+                    <div>
+                        <label for="wssh-ws-auth">Auth</label>
+                        <select id="wssh-ws-auth" class="wssh-ws-select">
+                            <option value="password">Password</option>
+                            @if($allowSavedKeys && count($savedKeys) > 0)
+                                <option value="saved_key">Saved SSH key</option>
+                            @endif
+                            <option value="key">Private key</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="wssh-ws-user">Username</label>
+                        <input id="wssh-ws-user" type="text" class="wssh-ws-input" style="width:125px" required>
+                    </div>
+                    <div id="wssh-ws-pw-wrap">
+                        <label for="wssh-ws-pass">Password</label>
+                        <input id="wssh-ws-pass" type="password" class="wssh-ws-input" style="width:140px" autocomplete="current-password">
+                    </div>
+                    @if($allowSavedKeys && count($savedKeys) > 0)
+                    <div id="wssh-ws-savedkey-wrap" hidden>
+                        <label for="wssh-ws-savedkey">Saved key</label>
+                        <select id="wssh-ws-savedkey" class="wssh-ws-select" style="max-width:160px">
+                            @foreach($savedKeys as $sk)
+                                <option value="{{ $sk['id'] }}" data-encrypted="{{ !empty($sk['encrypted']) ? '1' : '0' }}">{{ $sk['name'] }}</option>
+                            @endforeach
+                        </select>
+                    </div>
+                    @endif
+                    <div id="wssh-ws-pem-wrap" hidden>
+                        <label for="wssh-ws-pem">Private key (PEM)</label>
+                        <textarea id="wssh-ws-pem" class="wssh-ws-input" rows="1" style="width:200px;resize:vertical" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
+                    </div>
+                    <div id="wssh-ws-passphrase-wrap" hidden>
+                        <label for="wssh-ws-passphrase">Key passphrase</label>
+                        <input id="wssh-ws-passphrase" type="password" class="wssh-ws-input" style="width:125px">
+                    </div>
+                    <div>
+                        <label for="wssh-ws-port">Port</label>
+                        <input id="wssh-ws-port" type="number" min="1" max="65535" value="22" class="wssh-ws-input" style="width:68px">
+                    </div>
+                    @if(count($jumpHosts) > 0)
+                    <div>
+                        <label for="wssh-ws-jump">Jump host</label>
+                        <select id="wssh-ws-jump" class="wssh-ws-select" style="max-width:155px">
+                            <option value="">Direct</option>
+                            @foreach($jumpHosts as $jh)
+                                <option value="{{ $jh['id'] }}"
+                                        data-user="{{ $jh['default_username'] ?? '' }}"
+                                        data-key="{{ $jh['default_key_id'] ?? '' }}">
+                                    {{ $jh['name'] }} ({{ $jh['host'] }}:{{ $jh['port'] }})
+                                </option>
+                            @endforeach
+                        </select>
+                    </div>
+                    <div id="wssh-ws-jump-creds" hidden style="display:flex;gap:6px;align-items:flex-end">
+                        <div>
+                            <label for="wssh-ws-jump-user">Jump user</label>
+                            <input id="wssh-ws-jump-user" type="text" class="wssh-ws-input" style="width:105px">
+                        </div>
+                        <div>
+                            <label for="wssh-ws-jump-pass">Jump password</label>
+                            <input id="wssh-ws-jump-pass" type="password" class="wssh-ws-input" style="width:115px">
+                        </div>
+                        @if($allowSavedKeys && count($savedKeys) > 0)
+                        <div>
+                            <label for="wssh-ws-jump-key">Jump key</label>
+                            <select id="wssh-ws-jump-key" class="wssh-ws-select" style="max-width:130px">
+                                <option value="">None (password)</option>
+                                @foreach($savedKeys as $sk)
+                                    <option value="{{ $sk['id'] }}">{{ $sk['name'] }}</option>
+                                @endforeach
+                            </select>
+                        </div>
+                        @endif
+                    </div>
+                    @endif
+                    <div>
+                        <label for="wssh-ws-reason">Reason / Ticket</label>
+                        <input id="wssh-ws-reason" type="text" maxlength="120" class="wssh-ws-input" style="width:135px" placeholder="Optional">
+                    </div>
+                    @if($allowLegacyCrypto)
+                    <label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#cbd5e1;margin:0 4px 5px;cursor:pointer">
+                        <input type="checkbox" id="wssh-ws-legacy" style="margin:0"> Legacy SSH
+                    </label>
+                    @endif
+                    <button type="submit" class="wssh-ws-btn is-active" id="wssh-ws-connect-btn">
+                        <i class="fa fa-plug"></i> Connect
+                    </button>
+                </form>
+
+                {{-- Active Terminal Bar --}}
+                <div class="wssh-ws-termbar" id="wssh-ws-termbar" hidden>
+                    <div class="wssh-ws-topbar-group">
+                        <strong id="wssh-ws-active-host" style="color:#f1f5f9"></strong>
+                        <span id="wssh-ws-active-meta" style="color:#8b9bb4;font-size:11px"></span>
+                        <span id="wssh-ws-jump-badge" class="label label-info" style="display:none;font-size:10px"></span>
+                        <span id="wssh-ws-fp-badge" style="display:none;font-size:10px;color:#94a3b8;font-family:monospace"></span>
+                        <span id="wssh-ws-watch-badge" class="label label-warning" style="display:none;font-size:10px"></span>
+                        <span id="wssh-ws-timer" style="font-size:11px;color:#8b9bb4;font-variant-numeric:tabular-nums"></span>
+                    </div>
+                    <div class="wssh-ws-topbar-group">
+                        <select id="wssh-ws-snippets" class="wssh-ws-select" style="max-width:170px">
+                            <option value="">Quick commands…</option>
+                        </select>
+                        <button type="button" class="wssh-ws-btn" id="wssh-ws-find-btn" title="Search terminal (Ctrl+F)"><i class="fa fa-search"></i></button>
+                        <button type="button" class="wssh-ws-btn" id="wssh-ws-paste-btn" title="Paste from clipboard"><i class="fa fa-clipboard"></i></button>
+                        <button type="button" class="wssh-ws-btn" id="wssh-ws-font-dec" title="Decrease font size">A−</button>
+                        <button type="button" class="wssh-ws-btn" id="wssh-ws-font-inc" title="Increase font size">A+</button>
+                        <button type="button" class="wssh-ws-btn" id="wssh-ws-sftp-btn" title="SFTP File Manager"><i class="fa fa-folder-open-o"></i> Files</button>
+                        <button type="button" class="wssh-ws-btn" id="wssh-ws-clear-btn" title="Clear terminal">Clear</button>
+                        <button type="button" class="wssh-ws-btn" id="wssh-ws-log-btn" title="Download session log"><i class="fa fa-download"></i></button>
+                        <button type="button" class="wssh-ws-btn" id="wssh-ws-popout-btn" title="Open device in separate browser window"><i class="fa fa-external-link"></i></button>
+                        <button type="button" class="wssh-ws-btn is-danger" id="wssh-ws-disconnect-btn" title="Disconnect active tab"><i class="fa fa-power-off"></i> Disconnect</button>
+                    </div>
+                </div>
+
+                {{-- Terminal Search Bar --}}
+                <div class="wssh-ws-searchbar" id="wssh-ws-searchbar" hidden>
+                    <input id="wssh-ws-find-input" type="text" class="wssh-ws-input" placeholder="Search terminal output…" style="width:220px">
+                    <button type="button" class="wssh-ws-btn" id="wssh-ws-find-prev">Prev</button>
+                    <button type="button" class="wssh-ws-btn" id="wssh-ws-find-next">Next</button>
+                    <button type="button" class="wssh-ws-btn" id="wssh-ws-find-close">×</button>
+                </div>
+
+                {{-- SFTP Drawer --}}
+                <div class="wssh-ws-sftp" id="wssh-ws-sftp-drawer" hidden>
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                        <div style="display:flex;align-items:center;gap:6px">
+                            <button type="button" class="wssh-ws-btn" id="wssh-ws-sftp-up">↑ Up</button>
+                            <input id="wssh-ws-sftp-path" type="text" class="wssh-ws-input" value="." style="width:260px">
+                            <button type="button" class="wssh-ws-btn" id="wssh-ws-sftp-go">Go</button>
+                            <span id="wssh-ws-sftp-status" style="font-size:11px;color:#8b9bb4"></span>
+                        </div>
+                        <div style="display:flex;align-items:center;gap:6px">
+                            <label class="wssh-ws-btn" style="margin:0;cursor:pointer">
+                                <i class="fa fa-upload"></i> Upload
+                                <input type="file" id="wssh-ws-sftp-upload" style="display:none">
+                            </label>
+                            <button type="button" class="wssh-ws-btn" id="wssh-ws-sftp-close">×</button>
+                        </div>
+                    </div>
+                    <table>
+                        <thead><tr><th>Name</th><th>Size</th><th>Modified</th><th>Action</th></tr></thead>
+                        <tbody id="wssh-ws-sftp-tbody"></tbody>
+                    </table>
+                </div>
+
+                {{-- Reconnect Banner --}}
+                <div class="wssh-ws-banner" id="wssh-ws-reconnect-bar" hidden>
+                    <span id="wssh-ws-reconnect-msg">Session disconnected.</span>
+                    <button type="button" class="wssh-ws-btn is-active" id="wssh-ws-reconnect-btn"><i class="fa fa-refresh"></i> Reconnect</button>
+                </div>
+
+                {{-- Host Key Mismatch Banner --}}
+                <div class="wssh-ws-banner" id="wssh-ws-hostkey-bar" hidden>
+                    <span id="wssh-ws-hostkey-msg">SSH host key mismatch detected!</span>
+                    @if($isAdmin)
+                        <button type="button" class="wssh-ws-btn is-danger" id="wssh-ws-trust-hostkey">Trust new host key & reconnect</button>
+                    @endif
+                </div>
+
+                {{-- Multi-Pane Terminal Viewport --}}
+                <div class="wssh-ws-viewport" id="wssh-ws-viewport">
+                    <div class="wssh-ws-empty" id="wssh-ws-empty">
+                        <i class="fa fa-terminal" style="font-size:32px;color:#364154;margin-bottom:10px"></i>
+                        <h4 style="color:#e2e8f0;margin:0 0 6px">Network SSH Workspace</h4>
+                        <p style="font-size:12px;margin:0">Click any device in the <strong>Device Explorer</strong> sidebar to open a terminal tab, or select a saved workspace above.</p>
+                    </div>
+                </div>
+
+                {{-- Footer Status Bar --}}
+                <div class="wssh-ws-footer">
+                    <span id="wssh-ws-footer-summary">0 active sessions · Broadcast off</span>
+                    <span>Drag tabs to reorder · <code>Ctrl+F</code> search · Max {{ $maxTabs }} tabs</span>
+                </div>
+            </section>
+        </div>
+    </div>
+</div>
+
+<script src="{{ route('webssh.asset', ['file' => 'xterm.min.js']) }}"></script>
+<script src="{{ route('webssh.asset', ['file' => 'xterm-addon-fit.min.js']) }}"></script>
+<script src="{{ route('webssh.asset', ['file' => 'xterm-addon-search.min.js']) }}"></script>
+<script>
+(function () {
+    'use strict';
+    const root = document.querySelector('[data-webssh-workspace]');
+    if (!root) return;
+
+    const csrfToken = @json(csrf_token());
+    const searchDevicesUrl = @json(route('webssh.devices.search'));
+    const groupBaseUrl = @json(url('/plugin/webssh/workspace/group'));
+    const favoriteBaseUrl = @json(url('/plugin/webssh/workspace/favorites'));
+    const saveLayoutUrl = @json(route('webssh.workspace.save'));
+    const deleteLayoutBaseUrl = @json(url('/plugin/webssh/workspace/layouts'));
+    const defaultWsPath = @json($wsPath);
+    const maxTabs = @json($maxTabs);
+    const isAdmin = @json($isAdmin);
+    const serverSettings = @json($userSettings);
+    const customThemeData = @json($customTheme);
+    const allUserSnippets = @json($allUserSnippets);
+    const builtinSnippets = @json($builtinSnippets);
+
+    let favoritesList = @json($favorites);
+    let favoriteIdSet = new Set(@json($favoriteIds));
+    const recentsList = @json($recents);
+    let savedWorkspaces = @json($workspaces);
+
+    const THEME_PALETTES = {
+        'tokyo-night': { background: '#151921', foreground: '#dce4f0', cursor: '#58a6ff', selectionBackground: 'rgba(88, 166, 255, 0.35)' },
+        'iterm2-dark': { background: '#15191f', foreground: '#dcdcdc', cursor: '#ffffff', selectionBackground: '#b3d7ff', selectionForeground: '#000000' },
+        'dracula': { background: '#1e1f29', foreground: '#f8f8f2', cursor: '#bd93f9', selectionBackground: 'rgba(189, 147, 249, 0.35)' },
+        'solarized-dark': { background: '#002b36', foreground: '#93a1a1', cursor: '#268bd2', selectionBackground: 'rgba(38, 139, 210, 0.35)' },
+        'monokai': { background: '#272822', foreground: '#f8f8f2', cursor: '#f92672', selectionBackground: 'rgba(249, 38, 114, 0.3)' },
+        'light': { background: '#ffffff', foreground: '#1f2937', cursor: '#146bad', selectionBackground: 'rgba(20, 107, 173, 0.25)' }
+    };
+    const DANGER_RE = /\b(reload|reboot|shutdown|poweroff|halt|write\s+erase|erase\s+startup|format\s+flash|rm\s+-rf|mkfs|dd\s+if=|factory-reset|reset-configuration|delete\s+flash)\b/i;
+
+    let currentFontSize = Number(serverSettings.font_size || 13);
+    const scrollbackLines = Number(serverSettings.scrollback || 20000);
+    const copyOnSelect = Boolean(serverSettings.copy_on_select ?? true);
+    const dangerGuard = Boolean(serverSettings.danger_guard ?? true);
+    const themeKey = String(serverSettings.theme || 'iterm2-dark');
+    const activeTheme = (themeKey === 'custom' && customThemeData) ? customThemeData : (THEME_PALETTES[themeKey] || THEME_PALETTES['iterm2-dark']);
+
+    const shellEl = document.getElementById('wssh-ws-shell');
+    const sidebarEl = document.getElementById('wssh-ws-sidebar');
+    const tabsEl = document.getElementById('wssh-ws-tabs');
+    const viewportEl = document.getElementById('wssh-ws-viewport');
+    const emptyEl = document.getElementById('wssh-ws-empty');
+    const connectForm = document.getElementById('wssh-ws-connect-form');
+    const termBar = document.getElementById('wssh-ws-termbar');
+    const reconnectBar = document.getElementById('wssh-ws-reconnect-bar');
+    const reconnectMsg = document.getElementById('wssh-ws-reconnect-msg');
+    const hostkeyBar = document.getElementById('wssh-ws-hostkey-bar');
+    const hostkeyMsg = document.getElementById('wssh-ws-hostkey-msg');
+    const searchBar = document.getElementById('wssh-ws-searchbar');
+    const sftpDrawer = document.getElementById('wssh-ws-sftp-drawer');
+    const savedSelect = document.getElementById('wssh-ws-saved');
+    const delLayoutBtn = document.getElementById('wssh-ws-del-layout');
+    const broadcastCb = document.getElementById('wssh-ws-broadcast');
+    const connectedBadge = document.getElementById('wssh-ws-connected-badge');
+    const footerSummary = document.getElementById('wssh-ws-footer-summary');
+    const toastEl = document.getElementById('wssh-ws-toast');
+
+    let sessions = [];
+    let activeId = null;
+    let nextTabSeq = 1;
+    let layoutMode = 'single'; // single | split | grid
+    let dragSrcId = null;
+    let toastTimer = null;
+
+    function showToast(msg) {
+        if (!toastEl) return;
+        toastEl.textContent = msg;
+        toastEl.classList.add('is-visible');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => toastEl.classList.remove('is-visible'), 2600);
+    }
+
+    function escapeHtml(s) {
+        return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    function getActive() {
+        return sessions.find(s => s.id === activeId) || null;
+    }
+
+    function osFamily(os) {
+        const k = String(os || '').toLowerCase();
+        if (k.includes('routeros') || k.includes('mikrotik')) return 'routeros';
+        if (k.startsWith('aos') || k.includes('alcatel') || k.includes('omniswitch')) return 'aos';
+        if (['ios', 'iosxe', 'iosxr', 'nxos', 'cisco'].includes(k) || k.startsWith('ios')) return 'ios';
+        if (k.includes('junos')) return 'junos';
+        if (['linux', 'ubuntu', 'debian', 'centos', 'rhel', 'proxmox', 'freebsd'].includes(k)) return 'linux';
+        return 'generic';
+    }
+
+    function updateStatusBadges() {
+        const connCount = sessions.filter(s => s.state === 'connected').length;
+        connectedBadge.textContent = connCount + ' connected · ' + sessions.length + '/' + maxTabs + ' tabs';
+        connectedBadge.classList.toggle('is-idle', connCount === 0);
+        footerSummary.textContent = connCount + ' active session' + (connCount === 1 ? '' : 's') +
+            ' · ' + sessions.length + ' open tab' + (sessions.length === 1 ? '' : 's') +
+            ' · Broadcast ' + (broadcastCb.checked ? 'ON' : 'off');
+    }
+
+    function renderDeviceRow(dev) {
+        const isFav = favoriteIdSet.has(Number(dev.device_id));
+        const row = document.createElement('div');
+        row.className = 'wssh-ws-dev-item';
+        row.title = (dev.hostname || '') + ' (' + (dev.host || '') + ')' + (dev.location ? ' · ' + dev.location : '');
+        row.innerHTML =
+            '<div class="wssh-ws-dev-main">' +
+                '<span class="wssh-ws-status-dot' + (dev.status === false ? ' is-down' : '') + '"></span>' +
+                '<div style="min-width:0;flex:1">' +
+                    '<div class="wssh-ws-dev-name">' + escapeHtml(dev.hostname) + '</div>' +
+                    '<div class="wssh-ws-dev-meta">' + escapeHtml([dev.os || 'unknown', dev.host || '', dev.location || ''].filter(Boolean).join(' · ')) + '</div>' +
+                '</div>' +
+            '</div>' +
+            '<button type="button" class="wssh-ws-star' + (isFav ? ' is-fav' : '') + '" title="' + (isFav ? 'Remove from Favorites' : 'Pin to Favorites') + '" data-star-id="' + Number(dev.device_id) + '">' + (isFav ? '★' : '☆') + '</button>';
+
+        row.addEventListener('click', (e) => {
+            if (e.target.closest('[data-star-id]')) return;
+            openDeviceTab(dev, true);
+        });
+        row.querySelector('[data-star-id]').addEventListener('click', (e) => {
+            e.stopPropagation();
+            toggleFavorite(dev);
+        });
+        return row;
+    }
+
+    function renderSidebarLists() {
+        const favEl = document.getElementById('wssh-ws-favorites');
+        const favCount = document.getElementById('wssh-ws-fav-count');
+        favEl.innerHTML = '';
+        if (favoritesList.length === 0) {
+            favEl.innerHTML = '<div style="font-size:11px;color:#64748b;padding:4px 7px">Click ☆ on any device to pin it here.</div>';
+        } else {
+            favoritesList.forEach(d => favEl.appendChild(renderDeviceRow(d)));
+        }
+        if (favCount) favCount.textContent = String(favoritesList.length);
+
+        const recEl = document.getElementById('wssh-ws-recents');
+        recEl.innerHTML = '';
+        if (recentsList.length === 0) {
+            recEl.innerHTML = '<div style="font-size:11px;color:#64748b;padding:4px 7px">No recent SSH devices yet.</div>';
+        } else {
+            recentsList.forEach(d => recEl.appendChild(renderDeviceRow(d)));
+        }
+
+        // Refresh star state in any loaded group folders or search results
+        root.querySelectorAll('[data-star-id]').forEach(btn => {
+            const id = Number(btn.getAttribute('data-star-id'));
+            const fav = favoriteIdSet.has(id);
+            btn.classList.toggle('is-fav', fav);
+            btn.textContent = fav ? '★' : '☆';
+        });
+    }
+
+    async function toggleFavorite(dev) {
+        try {
+            const res = await fetch(favoriteBaseUrl + '/' + encodeURIComponent(dev.device_id), {
+                method: 'POST',
+                headers: { 'X-CSRF-TOKEN': csrfToken, 'Accept': 'application/json' },
+            });
+            const data = await res.json();
+            if (!res.ok || !data.ok) return;
+            if (data.favorited) {
+                favoriteIdSet.add(Number(dev.device_id));
+                favoritesList = [data.device || dev, ...favoritesList.filter(x => Number(x.device_id) !== Number(dev.device_id))];
+                showToast('Pinned ' + dev.hostname);
+            } else {
+                favoriteIdSet.delete(Number(dev.device_id));
+                favoritesList = favoritesList.filter(x => Number(x.device_id) !== Number(dev.device_id));
+                showToast('Unpinned ' + dev.hostname);
+            }
+            renderSidebarLists();
+        } catch (err) {
+            showToast('Failed to update favorite');
+        }
+    }
+
+    function renderSavedWorkspacesDropdown(selectedId) {
+        const cur = selectedId !== undefined ? selectedId : savedSelect.value;
+        savedSelect.innerHTML = '<option value="">Workspaces…</option>';
+        savedWorkspaces.forEach(ws => {
+            const opt = document.createElement('option');
+            opt.value = ws.id;
+            opt.textContent = ws.name + ' (' + (ws.devices ? ws.devices.length : ws.device_ids.length) + ' · ' + ws.layout + ')';
+            if (ws.id === cur) opt.selected = true;
+            savedSelect.appendChild(opt);
+        });
+        delLayoutBtn.disabled = !savedSelect.value;
+    }
+
+    function openDeviceTab(dev, focusIt) {
+        const existing = sessions.find(s => Number(s.device.device_id) === Number(dev.device_id));
+        if (existing) {
+            if (focusIt) {
+                activeId = existing.id;
+                syncUi();
+            }
+            return existing;
+        }
+        if (sessions.length >= maxTabs) {
+            showToast('Maximum of ' + maxTabs + ' open tabs reached (WEBSSH_WORKSPACE_MAX_TABS).');
+            return null;
+        }
+
+        const id = 'tab-' + (nextTabSeq++);
+        const paneEl = document.createElement('div');
+        paneEl.className = 'wssh-ws-pane';
+        paneEl.dataset.tabId = id;
+        paneEl.innerHTML =
+            '<div class="wssh-ws-pane-head">' +
+                '<span><strong class="wssh-pane-title">' + escapeHtml(dev.hostname) + '</strong> <span style="color:#8b9bb4">· ' + escapeHtml(dev.os || dev.host) + '</span></span>' +
+                '<span style="display:inline-flex;gap:6px;align-items:center">' +
+                    '<a href="' + escapeHtml(dev.ssh_url) + '" target="_blank" rel="noopener" class="wssh-ws-tab-act" title="Open in separate window"><i class="fa fa-external-link"></i></a>' +
+                '</span>' +
+            '</div>' +
+            '<div class="wssh-ws-pane-term"></div>';
+
+        const termContainer = paneEl.querySelector('.wssh-ws-pane-term');
+        const term = new window.Terminal({
+            cursorBlink: true,
+            fontSize: currentFontSize,
+            scrollback: scrollbackLines,
+            theme: activeTheme,
+            fontFamily: 'Menlo, Monaco, Consolas, "Liberation Mono", monospace',
+        });
+        const fitAddon = new window.FitAddon.FitAddon();
+        const searchAddon = new window.SearchAddon.SearchAddon();
+        term.loadAddon(fitAddon);
+        term.loadAddon(searchAddon);
+
+        const session = {
+            id,
+            device: Object.assign({}, dev),
+            state: 'idle',
+            ws: null,
+            pingTimer: null,
+            term,
+            fitAddon,
+            searchAddon,
+            paneEl,
+            termContainer,
+            opened: false,
+            connectedAt: null,
+            hostKeyFp: '',
+            jumpLabel: '',
+            watchers: [],
+            transcript: '',
+            lastReason: '',
+            lastError: '',
+            pendingHostKey: null,
+            lastConnectPayload: null,
+            sftpPath: '.',
+            sftpPendingUpload: null,
+        };
+
+        paneEl.addEventListener('mousedown', () => {
+            if (activeId !== session.id) {
+                activeId = session.id;
+                syncUi();
+            }
+        });
+
+        term.onData((data) => {
+            if (broadcastCb.checked) {
+                if (dangerGuard && (data === '\r' || data === '\n')) {
+                    // Best-effort guard on pasted multi-line dangerous commands
+                }
+                sessions.forEach(s => {
+                    if (s.state === 'connected' && s.ws && s.ws.readyState === WebSocket.OPEN) {
+                        s.ws.send(JSON.stringify({ type: 'data', data }));
+                    }
+                });
+            } else if (session.state === 'connected' && session.ws && session.ws.readyState === WebSocket.OPEN) {
+                session.ws.send(JSON.stringify({ type: 'data', data }));
+            }
+        });
+
+        term.onSelectionChange(() => {
+            if (!copyOnSelect) return;
+            const sel = term.getSelection();
+            if (sel && navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(sel).catch(() => {});
+            }
+        });
+
+        sessions.push(session);
+        viewportEl.appendChild(paneEl);
+        if (focusIt || !activeId) {
+            activeId = session.id;
+        }
+        syncUi();
+        return session;
+    }
+
+    function disconnectSession(s) {
+        if (!s) return;
+        clearInterval(s.pingTimer);
+        s.pingTimer = null;
+        if (s.ws) {
+            try { s.ws.close(1000, 'user_disconnect'); } catch (_) {}
+            s.ws = null;
+        }
+        if (s.state === 'connected' || s.state === 'connecting') {
+            s.state = 'idle';
+            s.connectedAt = null;
+            s.watchers = [];
+            s.term.writeln('\r\n\x1b[33m[Disconnected]\x1b[0m');
+        }
+    }
+
+    function closeSession(id) {
+        const idx = sessions.findIndex(s => s.id === id);
+        if (idx === -1) return;
+        const s = sessions[idx];
+        disconnectSession(s);
+        try { s.term.dispose(); } catch (_) {}
+        s.paneEl.remove();
+        sessions.splice(idx, 1);
+        if (activeId === id) {
+            activeId = sessions[Math.max(0, idx - 1)]?.id || sessions[0]?.id || null;
+        }
+        syncUi();
+    }
+
+    function visibleSessions() {
+        if (sessions.length === 0) return [];
+        const active = getActive() || sessions[0];
+        if (layoutMode === 'single') return [active];
+        const cap = layoutMode === 'split' ? 2 : 4;
+        const list = sessions.slice(0, cap);
+        if (!list.includes(active)) {
+            list[list.length - 1] = active;
+        }
+        return list;
+    }
+
+    function renderTabs() {
+        tabsEl.innerHTML = '';
+        sessions.forEach(s => {
+            const tab = document.createElement('div');
+            tab.className = 'wssh-ws-tab' + (s.id === activeId ? ' is-active' : '');
+            tab.dataset.state = s.state;
+            tab.dataset.tabId = s.id;
+            tab.setAttribute('draggable', 'true');
+            tab.setAttribute('role', 'tab');
+            tab.innerHTML =
+                '<span class="wssh-dot"></span>' +
+                '<span>' + escapeHtml(s.device.hostname) + '</span>' +
+                '<a href="' + escapeHtml(s.device.ssh_url) + '" target="_blank" rel="noopener" class="wssh-ws-tab-act" title="Open in separate browser window"><i class="fa fa-external-link"></i></a>' +
+                '<button type="button" class="wssh-ws-tab-act" data-close-tab="' + s.id + '" title="Close tab">×</button>';
+
+            tab.addEventListener('click', (e) => {
+                if (e.target.closest('a') || e.target.closest('[data-close-tab]')) return;
+                activeId = s.id;
+                syncUi();
+            });
+            tab.querySelector('[data-close-tab]').addEventListener('click', (e) => {
+                e.stopPropagation();
+                closeSession(s.id);
+            });
+
+            // Drag-and-drop tab reordering
+            tab.addEventListener('dragstart', (e) => {
+                dragSrcId = s.id;
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('text/plain', s.id);
+            });
+            tab.addEventListener('dragover', (e) => {
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                if (dragSrcId && dragSrcId !== s.id) tab.classList.add('is-drag-over');
+            });
+            tab.addEventListener('dragleave', () => tab.classList.remove('is-drag-over'));
+            tab.addEventListener('drop', (e) => {
+                e.preventDefault();
+                tab.classList.remove('is-drag-over');
+                if (!dragSrcId || dragSrcId === s.id) return;
+                const fromIdx = sessions.findIndex(x => x.id === dragSrcId);
+                const toIdx = sessions.findIndex(x => x.id === s.id);
+                if (fromIdx === -1 || toIdx === -1) return;
+                const [moved] = sessions.splice(fromIdx, 1);
+                sessions.splice(toIdx, 0, moved);
+                dragSrcId = null;
+                syncUi();
+            });
+            tab.addEventListener('dragend', () => {
+                dragSrcId = null;
+                tabsEl.querySelectorAll('.is-drag-over').forEach(el => el.classList.remove('is-drag-over'));
+            });
+
+            tabsEl.appendChild(tab);
+        });
+    }
+
+    function populateSnippetsFor(os) {
+        const sel = document.getElementById('wssh-ws-snippets');
+        if (!sel) return;
+        sel.innerHTML = '<option value="">Quick commands…</option>';
+        const fam = osFamily(os);
+        const lowOs = String(os || '').toLowerCase();
+        const userMatched = (allUserSnippets || []).filter(sn => {
+            const g = String(sn.os || 'all').toLowerCase();
+            return g === 'all' || g === lowOs || g === fam;
+        });
+        if (userMatched.length > 0) {
+            const og = document.createElement('optgroup');
+            og.label = 'My Custom Commands';
+            userMatched.forEach(sn => {
+                const o = document.createElement('option');
+                o.value = sn.command;
+                o.textContent = sn.label;
+                og.appendChild(o);
+            });
+            sel.appendChild(og);
+        }
+        const built = builtinSnippets[fam] || builtinSnippets.generic || [];
+        if (built.length > 0) {
+            const og = document.createElement('optgroup');
+            og.label = 'Built-in (' + fam.toUpperCase() + ')';
+            built.forEach(sn => {
+                const o = document.createElement('option');
+                o.value = sn.command;
+                o.textContent = sn.label;
+                og.appendChild(o);
+            });
+            sel.appendChild(og);
+        }
+    }
+
+    function populateConnectFormFor(s) {
+        document.getElementById('wssh-ws-user').value = s.device.username || '';
+        document.getElementById('wssh-ws-port').value = s.device.port || 22;
+        const legacyCb = document.getElementById('wssh-ws-legacy');
+        if (legacyCb) legacyCb.checked = Boolean(s.device.legacy);
+        const jumpSel = document.getElementById('wssh-ws-jump');
+        if (jumpSel) {
+            jumpSel.value = s.device.jump || '';
+            syncJumpCredsVisibility();
+        }
+    }
+
+    function syncUi() {
+        renderTabs();
+        updateStatusBadges();
+        emptyEl.style.display = sessions.length === 0 ? '' : 'none';
+
+        viewportEl.classList.remove('layout-split', 'layout-grid');
+        if (layoutMode === 'split') viewportEl.classList.add('layout-split');
+        if (layoutMode === 'grid') viewportEl.classList.add('layout-grid');
+
+        const vis = visibleSessions();
+        const active = getActive();
+
+        sessions.forEach(s => {
+            const isVis = vis.includes(s);
+            s.paneEl.style.display = isVis ? '' : 'none';
+            s.paneEl.classList.toggle('is-focused', active && s.id === active.id);
+            if (isVis && !s.opened) {
+                s.term.open(s.termContainer);
+                s.opened = true;
+                s.term.writeln('\x1b[90mReady to connect to ' + s.device.hostname + ' (' + s.device.host + ':' + s.device.port + ')\x1b[0m');
+            }
+        });
+
+        if (!active) {
+            connectForm.hidden = true;
+            termBar.hidden = true;
+            reconnectBar.hidden = true;
+            hostkeyBar.hidden = true;
+            sftpDrawer.hidden = true;
+            searchBar.hidden = true;
+            return;
+        }
+
+        const showConnect = active.state !== 'connected' && active.state !== 'connecting';
+        connectForm.hidden = !showConnect;
+        if (showConnect) {
+            populateConnectFormFor(active);
+        }
+
+        termBar.hidden = false;
+        document.getElementById('wssh-ws-active-host').textContent = active.device.hostname;
+        document.getElementById('wssh-ws-active-meta').textContent = active.device.host + ':' + active.device.port + (active.device.os ? ' · ' + active.device.os : '');
+        const jb = document.getElementById('wssh-ws-jump-badge');
+        if (active.jumpLabel) { jb.textContent = '⇄ via ' + active.jumpLabel; jb.style.display = ''; } else { jb.style.display = 'none'; }
+        const fb = document.getElementById('wssh-ws-fp-badge');
+        if (active.hostKeyFp) { fb.textContent = '🔒 ' + active.hostKeyFp; fb.style.display = ''; } else { fb.style.display = 'none'; }
+        const wb = document.getElementById('wssh-ws-watch-badge');
+        if (active.watchers.length > 0) { wb.textContent = '👁 ' + active.watchers.join(', '); wb.style.display = ''; } else { wb.style.display = 'none'; }
+        document.getElementById('wssh-ws-disconnect-btn').disabled = active.state !== 'connected' && active.state !== 'connecting';
+        document.getElementById('wssh-ws-sftp-btn').disabled = active.state !== 'connected';
+        populateSnippetsFor(active.device.os);
+
+        if (active.lastError && active.state === 'error') {
+            reconnectMsg.textContent = active.lastError;
+            reconnectBar.hidden = false;
+        } else {
+            reconnectBar.hidden = true;
+        }
+
+        if (active.pendingHostKey) {
+            hostkeyMsg.textContent = 'Host key mismatch for ' + active.device.host + ' — expected ' + active.pendingHostKey.expected + ', got ' + active.pendingHostKey.actual;
+            hostkeyBar.hidden = false;
+        } else {
+            hostkeyBar.hidden = true;
+        }
+
+        requestAnimationFrame(() => fitVisiblePanes());
+    }
+
+    function fitVisiblePanes() {
+        visibleSessions().forEach(s => {
+            if (!s.opened) return;
+            try {
+                s.fitAddon.fit();
+                if (s.state === 'connected' && s.ws && s.ws.readyState === WebSocket.OPEN) {
+                    s.ws.send(JSON.stringify({ type: 'resize', cols: s.term.cols, rows: s.term.rows }));
+                }
+            } catch (_) {}
+        });
+    }
+
+    function syncAuthFields() {
+        const mode = document.getElementById('wssh-ws-auth').value;
+        document.getElementById('wssh-ws-pw-wrap').hidden = mode !== 'password';
+        const skWrap = document.getElementById('wssh-ws-savedkey-wrap');
+        if (skWrap) skWrap.hidden = mode !== 'saved_key';
+        document.getElementById('wssh-ws-pem-wrap').hidden = mode !== 'key';
+        let needPassphrase = mode === 'key';
+        if (mode === 'saved_key') {
+            const sel = document.getElementById('wssh-ws-savedkey');
+            const opt = sel && sel.options[sel.selectedIndex];
+            needPassphrase = opt && opt.dataset.encrypted === '1';
+        }
+        document.getElementById('wssh-ws-passphrase-wrap').hidden = !needPassphrase;
+    }
+
+    function syncJumpCredsVisibility() {
+        const jumpSel = document.getElementById('wssh-ws-jump');
+        const box = document.getElementById('wssh-ws-jump-creds');
+        if (!jumpSel || !box) return;
+        const val = jumpSel.value;
+        box.hidden = !val;
+        if (val) {
+            const opt = jumpSel.options[jumpSel.selectedIndex];
+            const ju = document.getElementById('wssh-ws-jump-user');
+            if (ju && opt.dataset.user && !ju.value) ju.value = opt.dataset.user;
+            const jk = document.getElementById('wssh-ws-jump-key');
+            if (jk && opt.dataset.key) jk.value = opt.dataset.key;
+        }
+    }
+
+    async function connectActive(trustNewHostKey) {
+        const s = getActive();
+        if (!s) return;
+
+        const authMode = document.getElementById('wssh-ws-auth').value;
+        const sshUser = document.getElementById('wssh-ws-user').value.trim();
+        const password = document.getElementById('wssh-ws-pass').value;
+        const savedKeyId = authMode === 'saved_key' ? (document.getElementById('wssh-ws-savedkey')?.value || '') : '';
+        const privateKey = authMode === 'key' ? document.getElementById('wssh-ws-pem').value : '';
+        const passphrase = document.getElementById('wssh-ws-passphrase').value;
+        const port = Number(document.getElementById('wssh-ws-port').value || s.device.port || 22);
+        const jumpId = document.getElementById('wssh-ws-jump')?.value || '';
+        const jumpUser = document.getElementById('wssh-ws-jump-user')?.value.trim() || sshUser;
+        const jumpPassword = document.getElementById('wssh-ws-jump-pass')?.value || password;
+        const savedJumpKeyId = document.getElementById('wssh-ws-jump-key')?.value || '';
+        const reason = document.getElementById('wssh-ws-reason').value.trim();
+        const legacy = Boolean(document.getElementById('wssh-ws-legacy')?.checked);
+
+        if (!sshUser) {
+            showToast('Enter an SSH username.');
+            return;
+        }
+
+        disconnectSession(s);
+        s.state = 'connecting';
+        s.lastError = '';
+        s.pendingHostKey = null;
+        s.device.username = sshUser;
+        s.device.port = port;
+        s.device.jump = jumpId;
+        s.device.legacy = legacy;
+        syncUi();
+        s.term.writeln('\x1b[36mConnecting to ' + s.device.hostname + ' (' + s.device.host + ':' + port + ')…\x1b[0m');
+
+        try {
+            const ticketRes = await fetch(s.device.ticket_url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrfToken, 'Accept': 'application/json' },
+                body: JSON.stringify({
+                    port,
+                    legacy,
+                    ssh_user: sshUser,
+                    jump_id: jumpId,
+                    saved_key_id: savedKeyId,
+                    saved_jump_key_id: savedJumpKeyId,
+                    reason,
+                }),
+            });
+            const tData = await ticketRes.json();
+            if (!ticketRes.ok || !tData.ticket) {
+                throw new Error(tData.error || ('Ticket request failed (HTTP ' + ticketRes.status + ')'));
+            }
+
+            const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+            const wsUrl = wsProto + '//' + window.location.host + (tData.ws_path || defaultWsPath) + '?ticket=' + encodeURIComponent(tData.ticket);
+            const ws = new WebSocket(wsUrl);
+            s.ws = ws;
+            s.jumpLabel = tData.jump ? (tData.jump.host + ':' + tData.jump.port) : '';
+
+            ws.addEventListener('open', () => {
+                s.fitAddon.fit();
+                const authMsg = {
+                    type: 'auth',
+                    username: sshUser,
+                    cols: s.term.cols || 120,
+                    rows: s.term.rows || 32,
+                    trustNewHostKey: Boolean(trustNewHostKey),
+                };
+                if (authMode === 'password') authMsg.password = password;
+                if (authMode === 'key') { authMsg.privateKey = privateKey; if (passphrase) authMsg.passphrase = passphrase; }
+                if (authMode === 'saved_key') { authMsg.sealedKey = tData.sealed_key; if (passphrase) authMsg.passphrase = passphrase; }
+                if (tData.jump) {
+                    authMsg.jumpUsername = jumpUser;
+                    if (tData.sealed_jump_key) {
+                        authMsg.sealedJumpKey = tData.sealed_jump_key;
+                    } else {
+                        authMsg.jumpPassword = jumpPassword;
+                    }
+                }
+                ws.send(JSON.stringify(authMsg));
+                s.pingTimer = setInterval(() => {
+                    if (ws.readyState === WebSocket.OPEN) {
+                        ws.send(JSON.stringify({ type: 'ping' }));
+                    }
+                }, 25000);
+            });
+
+            ws.addEventListener('message', (ev) => {
+                let msg;
+                try { msg = JSON.parse(ev.data); } catch (_) { return; }
+                if (msg.type === 'data' && typeof msg.data === 'string') {
+                    s.term.write(msg.data);
+                    s.transcript += msg.data;
+                    if (s.transcript.length > 500000) s.transcript = s.transcript.slice(-500000);
+                } else if (msg.type === 'status') {
+                    if (msg.status === 'connected') {
+                        s.state = 'connected';
+                        s.connectedAt = Date.now();
+                        if (msg.fingerprint) s.hostKeyFp = msg.fingerprint;
+                        syncUi();
+                        s.term.focus();
+                    }
+                } else if (msg.type === 'hostkey_mismatch') {
+                    s.state = 'error';
+                    s.pendingHostKey = { expected: msg.expected || 'unknown', actual: msg.actual || 'unknown' };
+                    s.lastError = 'SSH host key mismatch detected.';
+                    s.term.writeln('\r\n\x1b[31m[Host key mismatch! Expected ' + s.pendingHostKey.expected + ', got ' + s.pendingHostKey.actual + ']\x1b[0m');
+                    syncUi();
+                } else if (msg.type === 'watchers' && Array.isArray(msg.watchers)) {
+                    s.watchers = msg.watchers;
+                    if (s.id === activeId) syncUi();
+                } else if (msg.type === 'sftp_list') {
+                    if (s.id === activeId) renderSftpList(s, msg);
+                } else if (msg.type === 'sftp_download') {
+                    triggerSftpDownload(msg);
+                } else if (msg.type === 'sftp_upload_ok') {
+                    document.getElementById('wssh-ws-sftp-status').textContent = 'Uploaded ' + (msg.name || 'file');
+                    requestSftpList(s, s.sftpPath);
+                } else if (msg.type === 'sftp_error') {
+                    document.getElementById('wssh-ws-sftp-status').textContent = 'SFTP error: ' + (msg.message || 'failed');
+                } else if (msg.type === 'error') {
+                    s.state = 'error';
+                    s.lastError = msg.message || 'SSH connection error.';
+                    s.term.writeln('\r\n\x1b[31m[Error: ' + s.lastError + ']\x1b[0m');
+                    syncUi();
+                } else if (msg.type === 'close') {
+                    clearInterval(s.pingTimer);
+                    s.pingTimer = null;
+                    if (s.state !== 'error') {
+                        s.state = 'idle';
+                        s.term.writeln('\r\n\x1b[33m[Session closed' + (msg.reason ? ': ' + msg.reason : '') + ']\x1b[0m');
+                    }
+                    s.connectedAt = null;
+                    s.watchers = [];
+                    syncUi();
+                }
+            });
+
+            ws.addEventListener('close', () => {
+                clearInterval(s.pingTimer);
+                s.pingTimer = null;
+                if (s.state === 'connected' || s.state === 'connecting') {
+                    s.state = 'idle';
+                    s.connectedAt = null;
+                    s.watchers = [];
+                    s.term.writeln('\r\n\x1b[33m[Connection closed]\x1b[0m');
+                    syncUi();
+                }
+            });
+        } catch (err) {
+            s.state = 'error';
+            s.lastError = err.message || 'Failed to connect.';
+            s.term.writeln('\r\n\x1b[31m[' + s.lastError + ']\x1b[0m');
+            syncUi();
+        }
+    }
+
+    // SFTP helpers
+    function requestSftpList(s, path) {
+        if (!s || s.state !== 'connected' || !s.ws) return;
+        s.sftpPath = path || '.';
+        document.getElementById('wssh-ws-sftp-path').value = s.sftpPath;
+        document.getElementById('wssh-ws-sftp-status').textContent = 'Loading…';
+        s.ws.send(JSON.stringify({ type: 'sftp_list', path: s.sftpPath }));
+    }
+
+    function renderSftpList(s, msg) {
+        s.sftpPath = msg.path || s.sftpPath;
+        document.getElementById('wssh-ws-sftp-path').value = s.sftpPath;
+        document.getElementById('wssh-ws-sftp-status').textContent = (msg.entries || []).length + ' items';
+        const tbody = document.getElementById('wssh-ws-sftp-tbody');
+        tbody.innerHTML = '';
+        (msg.entries || []).forEach(entry => {
+            const tr = document.createElement('tr');
+            const fullPath = (s.sftpPath === '/' ? '' : s.sftpPath.replace(/\/$/, '')) + '/' + entry.name;
+            tr.innerHTML =
+                '<td>' + (entry.isDir ? '<i class="fa fa-folder-o" style="color:#f59e0b"></i> <a data-sftp-dir="' + escapeHtml(fullPath) + '">' + escapeHtml(entry.name) + '</a>' : '<i class="fa fa-file-o"></i> ' + escapeHtml(entry.name)) + '</td>' +
+                '<td>' + (entry.isDir ? '—' : escapeHtml(String(entry.size ?? ''))) + '</td>' +
+                '<td>' + escapeHtml(entry.mtime ? new Date(entry.mtime * 1000).toLocaleString() : '—') + '</td>' +
+                '<td>' + (entry.isDir ? '' : '<a data-sftp-dl="' + escapeHtml(fullPath) + '">Download</a>') + '</td>';
+            tbody.appendChild(tr);
+        });
+        tbody.querySelectorAll('[data-sftp-dir]').forEach(a => a.addEventListener('click', () => requestSftpList(s, a.dataset.sftpDir)));
+        tbody.querySelectorAll('[data-sftp-dl]').forEach(a => a.addEventListener('click', () => {
+            document.getElementById('wssh-ws-sftp-status').textContent = 'Downloading…';
+            s.ws.send(JSON.stringify({ type: 'sftp_download', path: a.dataset.sftpDl }));
+        }));
+    }
+
+    function triggerSftpDownload(msg) {
+        try {
+            const bin = atob(msg.data || '');
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            const blob = new Blob([bytes], { type: 'application/octet-stream' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = msg.name || 'download.bin';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            URL.revokeObjectURL(url);
+            document.getElementById('wssh-ws-sftp-status').textContent = 'Downloaded ' + (msg.name || 'file');
+        } catch (_) {}
+    }
+
+    // Event bindings
+    document.getElementById('wssh-ws-toggle-sidebar').addEventListener('click', () => {
+        sidebarEl.classList.toggle('is-collapsed');
+        requestAnimationFrame(fitVisiblePanes);
+    });
+
+    root.querySelectorAll('[data-ws-layout]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            layoutMode = btn.dataset.wsLayout;
+            root.querySelectorAll('[data-ws-layout]').forEach(b => b.classList.toggle('is-active', b === btn));
+            syncUi();
+        });
+    });
+
+    broadcastCb.addEventListener('change', () => {
+        updateStatusBadges();
+        showToast(broadcastCb.checked ? 'Broadcast input ON (all connected tabs)' : 'Broadcast input OFF');
+    });
+
+    document.getElementById('wssh-ws-fullscreen').addEventListener('click', () => {
+        shellEl.classList.toggle('is-fullscreen');
+        requestAnimationFrame(fitVisiblePanes);
+    });
+
+    document.getElementById('wssh-ws-disconnect-all').addEventListener('click', () => {
+        const count = sessions.filter(s => s.state === 'connected' || s.state === 'connecting').length;
+        if (count === 0) return;
+        sessions.forEach(disconnectSession);
+        syncUi();
+        showToast('Disconnected ' + count + ' session' + (count === 1 ? '' : 's'));
+    });
+
+    document.getElementById('wssh-ws-close-all').addEventListener('click', () => {
+        if (sessions.length === 0) return;
+        if (sessions.some(s => s.state === 'connected') && !window.confirm('Disconnect and close all ' + sessions.length + ' open terminal tabs?')) {
+            return;
+        }
+        [...sessions].forEach(s => closeSession(s.id));
+        showToast('Closed all tabs');
+    });
+
+    // Saved workspaces (restore WITHOUT auto-reconnecting)
+    savedSelect.addEventListener('change', () => {
+        const id = savedSelect.value;
+        delLayoutBtn.disabled = !id;
+        if (!id) return;
+        const ws = savedWorkspaces.find(w => w.id === id);
+        if (!ws) return;
+        if (sessions.some(s => s.state === 'connected') && !window.confirm('Replace open tabs with workspace "' + ws.name + '"? Active sessions will be disconnected.')) {
+            savedSelect.value = '';
+            delLayoutBtn.disabled = true;
+            return;
+        }
+        [...sessions].forEach(s => closeSession(s.id));
+        layoutMode = ['single', 'split', 'grid'].includes(ws.layout) ? ws.layout : 'single';
+        root.querySelectorAll('[data-ws-layout]').forEach(b => b.classList.toggle('is-active', b.dataset.wsLayout === layoutMode));
+        (ws.devices || []).slice(0, maxTabs).forEach((dev, i) => openDeviceTab(dev, i === 0));
+        showToast('Restored "' + ws.name + '" (click Connect on each tab when ready)');
+    });
+
+    document.getElementById('wssh-ws-save-layout').addEventListener('click', async () => {
+        if (sessions.length === 0) {
+            showToast('Open at least one device tab first.');
+            return;
+        }
+        const currentWs = savedWorkspaces.find(w => w.id === savedSelect.value);
+        const name = window.prompt('Workspace name:', currentWs ? currentWs.name : '');
+        if (!name || !name.trim()) return;
+        try {
+            const res = await fetch(saveLayoutUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrfToken, 'Accept': 'application/json' },
+                body: JSON.stringify({
+                    name: name.trim(),
+                    layout: layoutMode,
+                    device_ids: sessions.map(s => Number(s.device.device_id)),
+                }),
+            });
+            const data = await res.json();
+            if (!res.ok || !data.ok) {
+                showToast(data.error || 'Failed to save workspace');
+                return;
+            }
+            const enriched = Object.assign({}, data.workspace, { devices: sessions.map(s => Object.assign({}, s.device)) });
+            const idx = savedWorkspaces.findIndex(w => w.id === enriched.id);
+            if (idx >= 0) savedWorkspaces[idx] = enriched; else savedWorkspaces.push(enriched);
+            renderSavedWorkspacesDropdown(enriched.id);
+            showToast('Saved workspace "' + enriched.name + '"');
+        } catch (_) {
+            showToast('Failed to save workspace');
+        }
+    });
+
+    delLayoutBtn.addEventListener('click', async () => {
+        const id = savedSelect.value;
+        if (!id) return;
+        const ws = savedWorkspaces.find(w => w.id === id);
+        if (!window.confirm('Delete saved workspace "' + (ws ? ws.name : id) + '"?')) return;
+        try {
+            const res = await fetch(deleteLayoutBaseUrl + '/' + encodeURIComponent(id), {
+                method: 'DELETE',
+                headers: { 'X-CSRF-TOKEN': csrfToken, 'Accept': 'application/json' },
+            });
+            if (res.ok) {
+                savedWorkspaces = savedWorkspaces.filter(w => w.id !== id);
+                renderSavedWorkspacesDropdown('');
+                showToast('Deleted workspace');
+            }
+        } catch (_) {}
+    });
+
+    // Live device search (hostname, IP, location, OS)
+    const searchInput = document.getElementById('wssh-ws-search');
+    const searchSection = document.getElementById('wssh-ws-search-section');
+    const searchResultsEl = document.getElementById('wssh-ws-search-results');
+    let searchTimer = null;
+    searchInput.addEventListener('input', () => {
+        clearTimeout(searchTimer);
+        const q = searchInput.value.trim();
+        if (!q) {
+            searchSection.hidden = true;
+            searchResultsEl.innerHTML = '';
+            return;
+        }
+        searchTimer = setTimeout(async () => {
+            searchSection.hidden = false;
+            searchResultsEl.innerHTML = '<div style="font-size:11px;color:#64748b;padding:4px 7px">Searching…</div>';
+            try {
+                const res = await fetch(searchDevicesUrl + '?q=' + encodeURIComponent(q), { headers: { 'Accept': 'application/json' } });
+                const data = await res.json();
+                searchResultsEl.innerHTML = '';
+                const list = data.devices || [];
+                if (list.length === 0) {
+                    searchResultsEl.innerHTML = '<div style="font-size:11px;color:#64748b;padding:4px 7px">No matching devices.</div>';
+                    return;
+                }
+                list.forEach(d => searchResultsEl.appendChild(renderDeviceRow(d)));
+            } catch (_) {
+                searchResultsEl.innerHTML = '<div style="font-size:11px;color:#ef4444;padding:4px 7px">Search failed.</div>';
+            }
+        }, 220);
+    });
+    document.getElementById('wssh-ws-clear-search').addEventListener('click', () => {
+        searchInput.value = '';
+        searchSection.hidden = true;
+        searchResultsEl.innerHTML = '';
+    });
+
+    // Lazy-load Device Group folders on expand
+    root.querySelectorAll('.wssh-ws-group').forEach(det => {
+        det.addEventListener('toggle', async () => {
+            if (!det.open || det.dataset.loaded === '1') return;
+            det.dataset.loaded = '1';
+            const gid = det.dataset.groupId;
+            const body = det.querySelector('[data-group-body]');
+            body.innerHTML = '<div style="font-size:11px;color:#64748b;padding:4px 6px">Loading…</div>';
+            try {
+                const res = await fetch(groupBaseUrl + '/' + encodeURIComponent(gid), { headers: { 'Accept': 'application/json' } });
+                const data = await res.json();
+                body.innerHTML = '';
+                const list = data.devices || [];
+                if (list.length === 0) {
+                    body.innerHTML = '<div style="font-size:11px;color:#64748b;padding:4px 6px">No accessible devices.</div>';
+                    return;
+                }
+                list.forEach(d => body.appendChild(renderDeviceRow(d)));
+            } catch (_) {
+                det.dataset.loaded = '0';
+                body.innerHTML = '<div style="font-size:11px;color:#ef4444;padding:4px 6px">Failed to load group.</div>';
+            }
+        });
+    });
+
+    // Connect form & terminal toolbar bindings
+    document.getElementById('wssh-ws-auth').addEventListener('change', syncAuthFields);
+    document.getElementById('wssh-ws-savedkey')?.addEventListener('change', syncAuthFields);
+    document.getElementById('wssh-ws-jump')?.addEventListener('change', syncJumpCredsVisibility);
+    connectForm.addEventListener('submit', (e) => { e.preventDefault(); connectActive(false); });
+    document.getElementById('wssh-ws-reconnect-btn').addEventListener('click', () => connectActive(false));
+    document.getElementById('wssh-ws-trust-hostkey')?.addEventListener('click', () => connectActive(true));
+    document.getElementById('wssh-ws-disconnect-btn').addEventListener('click', () => { disconnectSession(getActive()); syncUi(); });
+    document.getElementById('wssh-ws-popout-btn').addEventListener('click', () => {
+        const s = getActive();
+        if (s && s.device.ssh_url) window.open(s.device.ssh_url, '_blank', 'noopener');
+    });
+
+    document.getElementById('wssh-ws-snippets').addEventListener('change', (e) => {
+        let cmd = e.target.value;
+        e.target.value = '';
+        if (!cmd) return;
+        const s = getActive();
+        if (!s || s.state !== 'connected' || !s.ws) {
+            showToast('Connect to the device first.');
+            return;
+        }
+        const vars = [...new Set([...cmd.matchAll(/\{\{([a-zA-Z0-9_.-]+)\}\}/g)].map(m => m[1]))];
+        for (const v of vars) {
+            const val = window.prompt('Value for ' + v + ':');
+            if (val === null) return;
+            cmd = cmd.split('{{' + v + '}}').join(val);
+        }
+        if (dangerGuard && DANGER_RE.test(cmd) && !window.confirm('Dangerous command detected:\n\n' + cmd + '\n\nSend anyway?')) {
+            return;
+        }
+        const payload = cmd + '\n';
+        if (broadcastCb.checked) {
+            sessions.forEach(x => { if (x.state === 'connected' && x.ws) x.ws.send(JSON.stringify({ type: 'data', data: payload })); });
+        } else {
+            s.ws.send(JSON.stringify({ type: 'data', data: payload }));
+        }
+        s.term.focus();
+    });
+
+    document.getElementById('wssh-ws-paste-btn').addEventListener('click', async () => {
+        const s = getActive();
+        if (!s || s.state !== 'connected' || !s.ws) return;
+        try {
+            const text = await navigator.clipboard.readText();
+            if (!text) return;
+            if (dangerGuard && DANGER_RE.test(text) && !window.confirm('Clipboard contains a potentially destructive command. Paste anyway?')) return;
+            s.ws.send(JSON.stringify({ type: 'data', data: text }));
+            s.term.focus();
+        } catch (_) {
+            showToast('Clipboard permission denied.');
+        }
+    });
+
+    document.getElementById('wssh-ws-font-dec').addEventListener('click', () => {
+        currentFontSize = Math.max(10, currentFontSize - 1);
+        sessions.forEach(s => { s.term.options.fontSize = currentFontSize; });
+        fitVisiblePanes();
+    });
+    document.getElementById('wssh-ws-font-inc').addEventListener('click', () => {
+        currentFontSize = Math.min(22, currentFontSize + 1);
+        sessions.forEach(s => { s.term.options.fontSize = currentFontSize; });
+        fitVisiblePanes();
+    });
+    document.getElementById('wssh-ws-clear-btn').addEventListener('click', () => { const s = getActive(); if (s) s.term.clear(); });
+    document.getElementById('wssh-ws-log-btn').addEventListener('click', () => {
+        const s = getActive();
+        if (!s) return;
+        const clean = s.transcript.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '');
+        const blob = new Blob([clean], { type: 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = (s.device.hostname || 'session') + '-webssh.log';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+    });
+
+    // Terminal search
+    const findInput = document.getElementById('wssh-ws-find-input');
+    document.getElementById('wssh-ws-find-btn').addEventListener('click', () => { searchBar.hidden = !searchBar.hidden; if (!searchBar.hidden) findInput.focus(); });
+    document.getElementById('wssh-ws-find-close').addEventListener('click', () => { searchBar.hidden = true; });
+    document.getElementById('wssh-ws-find-next').addEventListener('click', () => { const s = getActive(); if (s && findInput.value) s.searchAddon.findNext(findInput.value); });
+    document.getElementById('wssh-ws-find-prev').addEventListener('click', () => { const s = getActive(); if (s && findInput.value) s.searchAddon.findPrevious(findInput.value); });
+    findInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { const s = getActive(); if (s && findInput.value) s.searchAddon.findNext(findInput.value); }
+        if (e.key === 'Escape') searchBar.hidden = true;
+    });
+    document.addEventListener('keydown', (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && getActive()) {
+            e.preventDefault();
+            searchBar.hidden = false;
+            findInput.focus();
+        }
+    });
+
+    // SFTP bindings
+    document.getElementById('wssh-ws-sftp-btn').addEventListener('click', () => {
+        const s = getActive();
+        if (!s || s.state !== 'connected') return;
+        sftpDrawer.hidden = !sftpDrawer.hidden;
+        if (!sftpDrawer.hidden) requestSftpList(s, s.sftpPath || '.');
+        requestAnimationFrame(fitVisiblePanes);
+    });
+    document.getElementById('wssh-ws-sftp-close').addEventListener('click', () => { sftpDrawer.hidden = true; requestAnimationFrame(fitVisiblePanes); });
+    document.getElementById('wssh-ws-sftp-go').addEventListener('click', () => requestSftpList(getActive(), document.getElementById('wssh-ws-sftp-path').value.trim() || '.'));
+    document.getElementById('wssh-ws-sftp-up').addEventListener('click', () => {
+        const s = getActive();
+        if (!s) return;
+        const cur = (s.sftpPath || '.').replace(/\/+$/, '');
+        const parent = cur.includes('/') ? (cur.slice(0, cur.lastIndexOf('/')) || '/') : '..';
+        requestSftpList(s, parent);
+    });
+    document.getElementById('wssh-ws-sftp-upload').addEventListener('change', (e) => {
+        const file = e.target.files && e.target.files[0];
+        e.target.value = '';
+        const s = getActive();
+        if (!file || !s || s.state !== 'connected' || !s.ws) return;
+        if (file.size > 10 * 1024 * 1024) {
+            showToast('Max SFTP upload size is 10 MB.');
+            return;
+        }
+        const reader = new FileReader();
+        reader.onload = () => {
+            const bytes = new Uint8Array(reader.result);
+            let bin = '';
+            for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+            const targetPath = (s.sftpPath === '/' ? '' : s.sftpPath.replace(/\/$/, '')) + '/' + file.name;
+            document.getElementById('wssh-ws-sftp-status').textContent = 'Uploading ' + file.name + '…';
+            s.ws.send(JSON.stringify({ type: 'sftp_upload', path: targetPath, data: btoa(bin) }));
+        };
+        reader.readAsArrayBuffer(file);
+    });
+
+    // Session timer & resize observer
+    setInterval(() => {
+        const s = getActive();
+        const el = document.getElementById('wssh-ws-timer');
+        if (!el) return;
+        if (!s || !s.connectedAt || s.state !== 'connected') {
+            el.textContent = '';
+            return;
+        }
+        const sec = Math.max(0, Math.floor((Date.now() - s.connectedAt) / 1000));
+        const mm = String(Math.floor(sec / 60)).padStart(2, '0');
+        const ss = String(sec % 60).padStart(2, '0');
+        el.textContent = mm + ':' + ss;
+    }, 1000);
+
+    window.addEventListener('resize', () => fitVisiblePanes());
+
+    // Initial render
+    renderSidebarLists();
+    renderSavedWorkspacesDropdown('');
+    syncAuthFields();
+    syncUi();
+})();
+</script>
+@endsection

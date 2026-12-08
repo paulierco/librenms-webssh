@@ -55,4 +55,7 @@ return [
 
     // Internal HTTP base URL of librenms-webssh-proxy for live active sessions & admin disconnect.
     'proxy_internal_url' => rtrim((string) env('WEBSSH_PROXY_INTERNAL_URL', 'http://127.0.0.1:8765'), '/'),
+
+    // Maximum concurrent terminal tabs in the Global Network SSH Workspace (clamped 2-16).
+    'workspace_max_tabs' => max(2, min(16, (int) env('WEBSSH_WORKSPACE_MAX_TABS', 8))),
 ];

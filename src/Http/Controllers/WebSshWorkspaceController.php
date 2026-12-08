@@ -1,0 +1,323 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LibreNMS\Plugins\WebSsh\Http\Controllers;
+
+use App\Models\Device;
+use App\Models\DeviceGroup;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Gate;
+use InvalidArgumentException;
+use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
+use LibreNMS\Plugins\WebSsh\Services\CommandSnippets;
+use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
+use LibreNMS\Plugins\WebSsh\Services\KeyVault;
+use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
+use LibreNMS\Plugins\WebSsh\Services\UserPreferences;
+use LibreNMS\Plugins\WebSsh\WebSshServiceProvider;
+use Throwable;
+
+final class WebSshWorkspaceController
+{
+    public function index(
+        Request $request,
+        UserPreferences $prefs,
+        KeyVault $vault,
+        JumpHostStore $jumps,
+        TargetResolver $resolver
+    ): mixed {
+        $user = $request->user();
+        abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::canUse($user), 403);
+
+        $favoriteIds = $prefs->getFavorites($user);
+        $recentIds = $prefs->getRecents($user);
+        $rawWorkspaces = $prefs->getWorkspaces($user);
+
+        $allIds = array_merge($favoriteIds, $recentIds);
+        foreach ($rawWorkspaces as $ws) {
+            $allIds = array_merge($allIds, $ws['device_ids']);
+        }
+        $allIds = array_values(array_unique(array_filter($allIds, static fn (int $id): bool => $id > 0)));
+
+        $devUsers = $prefs->getDeviceUsernames($user);
+        $osRules = $prefs->getOsUsernames($user);
+        $userSettings = $prefs->getSettings($user);
+        $librenmsUser = (string) ($user?->username ?? '');
+        $jumpHosts = $jumps->allForUser($user);
+
+        /** @var array<int, array<string, mixed>> $deviceMap */
+        $deviceMap = [];
+        if ($allIds !== []) {
+            $models = Device::query()
+                ->with('location')
+                ->select(['device_id', 'hostname', 'sysName', 'display', 'os', 'ip', 'location_id', 'status'])
+                ->where('disabled', 0)
+                ->whereIn('device_id', $allIds)
+                ->get();
+            foreach ($models as $dev) {
+                if (! Gate::allows('view', $dev)) {
+                    continue;
+                }
+                $formatted = $this->formatDevice($dev, $resolver, $devUsers, $osRules, $userSettings, $librenmsUser, $jumpHosts);
+                if ($formatted !== null) {
+                    $deviceMap[(int) $dev->device_id] = $formatted;
+                }
+            }
+        }
+
+        $favorites = [];
+        foreach ($favoriteIds as $id) {
+            if (isset($deviceMap[$id])) {
+                $favorites[] = $deviceMap[$id];
+            }
+        }
+
+        $recents = [];
+        foreach ($recentIds as $id) {
+            if (isset($deviceMap[$id])) {
+                $recents[] = $deviceMap[$id];
+            }
+        }
+
+        $workspaces = [];
+        foreach ($rawWorkspaces as $ws) {
+            $devices = [];
+            foreach ($ws['device_ids'] as $id) {
+                if (isset($deviceMap[$id])) {
+                    $devices[] = $deviceMap[$id];
+                }
+            }
+            $workspaces[] = [
+                'id' => $ws['id'],
+                'name' => $ws['name'],
+                'layout' => $ws['layout'],
+                'device_ids' => $ws['device_ids'],
+                'devices' => $devices,
+            ];
+        }
+
+        $groups = [];
+        if (class_exists(DeviceGroup::class)) {
+            try {
+                $groupModels = DeviceGroup::query()
+                    ->withCount('devices')
+                    ->orderBy('name')
+                    ->get(['id', 'name']);
+                foreach ($groupModels as $g) {
+                    $groups[] = [
+                        'id' => (int) $g->id,
+                        'name' => (string) $g->name,
+                        'count' => (int) ($g->devices_count ?? 0),
+                    ];
+                }
+            } catch (Throwable) {
+                $groups = [];
+            }
+        }
+
+        $allowSavedKeys = (bool) config('webssh.allow_saved_keys', true);
+        $savedKeys = $allowSavedKeys ? $vault->listForUser($user) : [];
+
+        $builtinSnippets = [
+            'routeros' => CommandSnippets::forOs('routeros'),
+            'aos' => CommandSnippets::forOs('aos8'),
+            'ios' => CommandSnippets::forOs('ios'),
+            'junos' => CommandSnippets::forOs('junos'),
+            'linux' => CommandSnippets::forOs('linux'),
+            'generic' => CommandSnippets::forOs(null),
+        ];
+
+        return view('webssh::workspace.index', [
+            'favorites' => $favorites,
+            'favoriteIds' => array_map(static fn (array $d): int => (int) $d['device_id'], $favorites),
+            'recents' => $recents,
+            'groups' => $groups,
+            'workspaces' => $workspaces,
+            'savedKeys' => $savedKeys,
+            'allowSavedKeys' => $allowSavedKeys,
+            'jumpHosts' => $jumpHosts,
+            'userSettings' => $userSettings,
+            'customTheme' => $prefs->getCustomTheme($user),
+            'allUserSnippets' => $prefs->getSnippets($user),
+            'builtinSnippets' => $builtinSnippets,
+            'allowLegacyCrypto' => (bool) config('webssh.allow_legacy_crypto', true),
+            'wsPath' => (string) config('webssh.ws_path', '/plugin/webssh/ws'),
+            'idleTimeout' => (int) config('webssh.idle_timeout_seconds', 3600),
+            'maxTabs' => max(2, min(16, (int) config('webssh.workspace_max_tabs', 8))),
+            'isAdmin' => AccessGuard::isAdmin($user),
+            'auditEnabled' => (bool) config('webssh.audit_enabled', true),
+        ]);
+    }
+
+    /** Lazy-load accessible devices inside a LibreNMS DeviceGroup folder. */
+    public function groupDevices(
+        int $group,
+        Request $request,
+        UserPreferences $prefs,
+        JumpHostStore $jumps,
+        TargetResolver $resolver
+    ): JsonResponse {
+        $user = $request->user();
+        abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::canUse($user), 403);
+
+        if (! class_exists(DeviceGroup::class)) {
+            return response()->json(['devices' => []]);
+        }
+
+        $grp = DeviceGroup::query()->find($group);
+        if ($grp === null) {
+            return response()->json(['error' => 'Device group not found.'], 404);
+        }
+
+        $devUsers = $prefs->getDeviceUsernames($user);
+        $osRules = $prefs->getOsUsernames($user);
+        $userSettings = $prefs->getSettings($user);
+        $librenmsUser = (string) ($user?->username ?? '');
+        $jumpHosts = $jumps->allForUser($user);
+
+        // Qualify devices.* columns because device_group_device also has device_id.
+        $models = $grp->devices()
+            ->with('location')
+            ->select([
+                'devices.device_id',
+                'devices.hostname',
+                'devices.sysName',
+                'devices.display',
+                'devices.os',
+                'devices.ip',
+                'devices.location_id',
+                'devices.status',
+            ])
+            ->where('devices.disabled', 0)
+            ->orderBy('devices.hostname')
+            ->limit(100)
+            ->get();
+
+        $out = [];
+        foreach ($models as $dev) {
+            if (! Gate::allows('view', $dev)) {
+                continue;
+            }
+            $formatted = $this->formatDevice($dev, $resolver, $devUsers, $osRules, $userSettings, $librenmsUser, $jumpHosts);
+            if ($formatted !== null) {
+                $out[] = $formatted;
+            }
+        }
+
+        return response()->json(['devices' => $out]);
+    }
+
+    /** Pin or unpin a device in the current user's Favorites sidebar. */
+    public function toggleFavorite(
+        Device $device,
+        Request $request,
+        UserPreferences $prefs,
+        JumpHostStore $jumps,
+        TargetResolver $resolver
+    ): JsonResponse {
+        Gate::authorize('view', $device);
+        $user = $request->user();
+        abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::canUse($user) && $user !== null, 403);
+
+        $res = $prefs->toggleFavorite($user, (int) $device->device_id);
+        $formatted = null;
+        if ($res['favorited']) {
+            $device->loadMissing('location');
+            $formatted = $this->formatDevice(
+                $device,
+                $resolver,
+                $prefs->getDeviceUsernames($user),
+                $prefs->getOsUsernames($user),
+                $prefs->getSettings($user),
+                (string) ($user->username ?? ''),
+                $jumps->allForUser($user)
+            );
+        }
+
+        return response()->json([
+            'ok' => true,
+            'favorited' => $res['favorited'],
+            'favorites' => $res['favorites'],
+            'device' => $formatted,
+        ]);
+    }
+
+    /** Save or update a named workspace layout (devices + layout mode, never credentials). */
+    public function saveLayout(Request $request, UserPreferences $prefs): JsonResponse
+    {
+        $user = $request->user();
+        abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::canUse($user) && $user !== null, 403);
+
+        try {
+            $ws = $prefs->saveWorkspace($user, [
+                'id' => (string) $request->input('id', ''),
+                'name' => (string) $request->input('name', ''),
+                'layout' => (string) $request->input('layout', 'single'),
+                'device_ids' => $request->input('device_ids', []),
+            ]);
+        } catch (InvalidArgumentException $e) {
+            return response()->json(['error' => $e->getMessage()], 422);
+        }
+
+        return response()->json(['ok' => true, 'workspace' => $ws]);
+    }
+
+    /** Delete a named workspace layout. */
+    public function destroyLayout(string $id, Request $request, UserPreferences $prefs): JsonResponse
+    {
+        $user = $request->user();
+        abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::canUse($user) && $user !== null, 403);
+
+        $deleted = $prefs->deleteWorkspace($user, $id);
+
+        return response()->json(['ok' => $deleted], $deleted ? 200 : 404);
+    }
+
+    /**
+     * @param array<string, string> $devUsers
+     * @param list<array{os:string,mode:string,username:string}> $osRules
+     * @param array<string, mixed> $userSettings
+     * @param list<array<string, mixed>> $jumpHosts
+     * @return array<string, mixed>|null
+     */
+    private function formatDevice(
+        Device $dev,
+        TargetResolver $resolver,
+        array $devUsers,
+        array $osRules,
+        array $userSettings,
+        string $librenmsUser,
+        array $jumpHosts
+    ): ?array {
+        $t = $resolver->resolve($dev);
+        if ($t === null) {
+            return null;
+        }
+        $defJump = $t['jump'] ?? JumpHostStore::matchAutoJump($jumpHosts, (string) $t['host']) ?? '';
+        $resolvedUser = UserPreferences::resolveUsernameForDevice(
+            $osRules,
+            $userSettings,
+            $dev->os ?? null,
+            $librenmsUser,
+            $t['username'] ?? null,
+            $devUsers[(string) $dev->device_id] ?? null
+        );
+
+        return [
+            'device_id' => (int) $dev->device_id,
+            'hostname' => (string) $dev->hostname,
+            'host' => $t['host'],
+            'port' => $t['port'],
+            'legacy' => (bool) ($t['legacy'] ?? false),
+            'os' => (string) ($dev->os ?? ''),
+            'location' => (string) ($dev->location?->location ?? ''),
+            'status' => (bool) ($dev->status ?? true),
+            'username' => $resolvedUser,
+            'jump' => $defJump,
+            'ticket_url' => route('device.webssh.ticket', ['device' => $dev->device_id]),
+            'ssh_url' => route('device.webssh', ['device' => $dev->device_id]),
+        ];
+    }
+}

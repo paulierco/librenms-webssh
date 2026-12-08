@@ -369,4 +369,32 @@ $verifiedTrust = TicketSigner::verify($adminTrustTicket['ticket'], $GLOBALS['wss
 ok(! empty($verifiedTrust['allow_trust_new_hostkey']),
     'v0.8.20 TicketSigner encodes server-side allow_trust_new_hostkey claim');
 
+// 17. v0.9.0: Global Network SSH Workspace layout validation and UI checks.
+$wsValid = UserPreferences::validateWorkspace([
+    'name' => 'Core Routers',
+    'layout' => 'grid',
+    'device_ids' => [10, '20', 0, -5, 30],
+]);
+ok($wsValid['name'] === 'Core Routers' && $wsValid['layout'] === 'grid' && $wsValid['device_ids'] === [10, 20, 30] && preg_match('/\A[a-f0-9]{16}\z/', $wsValid['id']) === 1,
+    'v0.9.0 UserPreferences::validateWorkspace validates named workspace layout and device IDs');
+$wsBadThrown = false;
+try {
+    UserPreferences::validateWorkspace(['name' => 'Empty', 'layout' => 'split', 'device_ids' => []]);
+} catch (InvalidArgumentException) {
+    $wsBadThrown = true;
+}
+ok($wsBadThrown, 'v0.9.0 UserPreferences::validateWorkspace rejects workspace with zero devices');
+$wsFallbackLayout = UserPreferences::validateWorkspace(['name' => 'Fallback', 'layout' => 'bogus', 'device_ids' => [1]]);
+ok($wsFallbackLayout['layout'] === 'single', 'v0.9.0 UserPreferences::validateWorkspace falls back unknown layout to single');
+
+$wsBlade = (string) file_get_contents(__DIR__.'/../resources/views/workspace/index.blade.php');
+ok(str_contains($wsBlade, 'data-webssh-workspace')
+    && str_contains($wsBlade, 'wssh-ws-sidebar')
+    && str_contains($wsBlade, 'wssh-ws-tabs')
+    && str_contains($wsBlade, 'wssh-ws-saved')
+    && str_contains($wsBlade, 'wssh-ws-disconnect-all')
+    && str_contains($wsBlade, 'wssh-ws-close-all')
+    && str_contains($wsBlade, 'draggable'),
+    'v0.9.0 Network SSH Workspace view contains sidebar, draggable tabs, named workspaces, and disconnect/close all controls');
+
 echo "All librenms-webssh PHP unit tests passed.\n";

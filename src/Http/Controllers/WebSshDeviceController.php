@@ -83,8 +83,12 @@ final class WebSshDeviceController
 
         // Remember the SSH username used for this device per user (never stores passwords).
         $reqSshUser = trim((string) $request->input('ssh_user', ''));
-        if ($reqSshUser !== '' && $user !== null) {
-            app(UserPreferences::class)->rememberDeviceUsername($user, (int) $device->device_id, $reqSshUser);
+        if ($user !== null) {
+            $prefs = app(UserPreferences::class);
+            if ($reqSshUser !== '') {
+                $prefs->rememberDeviceUsername($user, (int) $device->device_id, $reqSshUser);
+            }
+            $prefs->recordRecentDevice($user, (int) $device->device_id);
         }
 
         $issued = TicketSigner::issue(
@@ -183,24 +187,38 @@ final class WebSshDeviceController
             403
         );
 
+        $user = $request->user();
         $q = trim((string) $request->query('q', ''));
         $query = Device::query()
-            ->select(['device_id', 'hostname', 'sysName', 'display', 'os', 'ip'])
+            ->with('location')
+            ->select(['device_id', 'hostname', 'sysName', 'display', 'os', 'ip', 'location_id', 'status'])
             ->where('disabled', 0)
             ->orderBy('hostname')
-            ->limit(30);
+            ->limit(35);
         if ($q !== '') {
             $like = '%'.$q.'%';
-            $query->where(static function ($sub) use ($like): void {
+            $binIp = filter_var($q, FILTER_VALIDATE_IP) !== false ? @inet_pton($q) : false;
+            $query->where(static function ($sub) use ($like, $binIp): void {
                 $sub->where('hostname', 'like', $like)
                     ->orWhere('sysName', 'like', $like)
                     ->orWhere('display', 'like', $like)
-                    ->orWhere('os', 'like', $like);
+                    ->orWhere('os', 'like', $like)
+                    ->orWhereHas('location', static function ($loc) use ($like): void {
+                        $loc->where('location', 'like', $like);
+                    });
+                if ($binIp !== false) {
+                    $sub->orWhere('ip', $binIp);
+                }
             });
         }
 
         $prefs = app(UserPreferences::class);
-        $devUsers = $prefs->getDeviceUsernames($request->user());
+        $devUsers = $prefs->getDeviceUsernames($user);
+        $osRules = $prefs->getOsUsernames($user);
+        $userSettings = $prefs->getSettings($user);
+        $librenmsUser = (string) ($user?->username ?? '');
+        $jumpHosts = app(JumpHostStore::class)->allForUser($user);
+
         $out = [];
         foreach ($query->get() as $dev) {
             if (! Gate::allows('view', $dev)) {
@@ -210,14 +228,28 @@ final class WebSshDeviceController
             if ($t === null) {
                 continue;
             }
+            $defJump = $t['jump'] ?? JumpHostStore::matchAutoJump($jumpHosts, (string) $t['host']) ?? '';
+            $resolvedUser = UserPreferences::resolveUsernameForDevice(
+                $osRules,
+                $userSettings,
+                $dev->os ?? null,
+                $librenmsUser,
+                $t['username'] ?? null,
+                $devUsers[(string) $dev->device_id] ?? null
+            );
             $out[] = [
                 'device_id' => (int) $dev->device_id,
                 'hostname' => (string) $dev->hostname,
                 'host' => $t['host'],
                 'port' => $t['port'],
+                'legacy' => (bool) ($t['legacy'] ?? false),
                 'os' => (string) ($dev->os ?? ''),
-                'username' => $devUsers[(string) $dev->device_id] ?? '',
+                'location' => (string) ($dev->location?->location ?? ''),
+                'status' => (bool) ($dev->status ?? true),
+                'username' => $resolvedUser,
+                'jump' => $defJump,
                 'ticket_url' => route('device.webssh.ticket', ['device' => $dev->device_id]),
+                'ssh_url' => route('device.webssh', ['device' => $dev->device_id]),
             ];
         }
 

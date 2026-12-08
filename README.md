@@ -9,6 +9,7 @@ A native LibreNMS device-tab SSH & SFTP terminal plugin (`xterm.js`) paired with
 ## Main Features
 
 ### Native Terminal & NOC Workflow
+- **Global Network SSH Workspace (`Overview → Plugins → WebSSH — Workspace`):** Dedicated full-screen NOC SSH console with a collapsible **Device Explorer** sidebar (**★ Favorites**, **Recent devices**, live search by **IP / hostname / location / OS**, and lazy-loaded **Device Groups** as folders), **Single / Split / 2×2 Grid** layouts, drag-and-drop tab reordering, configurable max terminal count (`WEBSSH_WORKSPACE_MAX_TABS`, default `8`), **Disconnect all / Close all**, pop-out to separate browser windows, and **Named Workspaces** that restore tabs & layout *without* auto-reconnecting.
 - **Native LibreNMS Device Tab (`SSH`):** Sits right alongside `Overview`, `Ports`, `Akvorado`, and `Notes`—matches LibreNMS light and dark mode with zero iframe chrome and zero external CDNs (`xterm.js` + Fit & Search addons are bundled locally).
 - **Multi-Device Tabs, Split-Screen & Broadcast Input:** Open up to 4 concurrent terminal tabs, search and open *different* LibreNMS devices in adjacent tabs via **`+ Search device…`** (fast server-backed search across thousands of devices), switch to side-by-side **Split** view, and optionally toggle **Broadcast input** to type the same command into all connected panes simultaneously.
 - **SFTP File Transfer (`Files`):** Browse remote directories, download files, and upload files (up to 10 MB) over the active SSH or `ProxyJump` tunnel directly from the terminal bar.
@@ -50,7 +51,7 @@ Run as the `librenms` user from `/opt/librenms` (`"no-api": true` uses plain git
 
 ```bash
 composer config --global repositories.librenms-webssh '{"type":"vcs","url":"https://github.com/paulierco/librenms-webssh.git","no-api":true}'
-./lnms plugin:add community/librenms-webssh 0.8.20
+./lnms plugin:add community/librenms-webssh 0.9.0
 ```
 
 Enable **webssh** in LibreNMS **Plugins → Plugin Admin**.
@@ -76,6 +77,7 @@ WEBSSH_ALLOWED_ROLES=admin
 # WEBSSH_JUMP_HOSTS='{"dc1":{"name":"DC1 Bastion","host":"10.0.0.1","port":22,"username":"netops"}}'
 # WEBSSH_EVENTLOG_ENABLED=true
 # WEBSSH_IDLE_TIMEOUT=3600
+# WEBSSH_WORKSPACE_MAX_TABS=8
 # WEBSSH_AUDIT_DIR=/var/log/librenms-webssh
 ```
 

@@ -21,9 +21,15 @@ final class UserPreferences
     public const OS_USERNAMES_KEY = 'webssh.os_usernames';
     public const DEVICE_USERNAMES_KEY = 'webssh.device_usernames';
     public const CUSTOM_THEME_KEY = 'webssh.custom_theme';
+    public const FAVORITES_KEY = 'webssh.favorites';
+    public const RECENTS_KEY = 'webssh.recents';
+    public const WORKSPACES_KEY = 'webssh.workspaces';
     public const MAX_SNIPPETS = 40;
     public const MAX_OS_USERNAMES = 30;
     public const MAX_DEVICE_USERNAMES = 200;
+    public const MAX_FAVORITES = 40;
+    public const MAX_RECENTS = 20;
+    public const MAX_WORKSPACES = 15;
 
     public const THEMES = [
         'tokyo-night' => 'Tokyo Night (Dark)',
@@ -606,5 +612,162 @@ final class UserPreferences
             $map = array_slice($map, -self::MAX_DEVICE_USERNAMES, null, true);
         }
         UserPref::setPref($user, self::DEVICE_USERNAMES_KEY, $map);
+    }
+
+    /** @return list<int> */
+    public function getFavorites(?User $user): array
+    {
+        if ($user === null || ! class_exists(UserPref::class)) {
+            return [];
+        }
+        $stored = UserPref::getPref($user, self::FAVORITES_KEY);
+        if (! is_array($stored)) {
+            return [];
+        }
+        $ids = array_values(array_unique(array_filter(array_map('intval', $stored), static fn (int $id): bool => $id > 0)));
+
+        return array_slice($ids, 0, self::MAX_FAVORITES);
+    }
+
+    /** @return array{favorited:bool,favorites:list<int>} */
+    public function toggleFavorite(User $user, int $deviceId): array
+    {
+        $ids = $this->getFavorites($user);
+        if (in_array($deviceId, $ids, true)) {
+            $ids = array_values(array_filter($ids, static fn (int $id): bool => $id !== $deviceId));
+            $favorited = false;
+        } else {
+            array_unshift($ids, $deviceId);
+            $ids = array_slice(array_values(array_unique($ids)), 0, self::MAX_FAVORITES);
+            $favorited = true;
+        }
+        UserPref::setPref($user, self::FAVORITES_KEY, $ids);
+
+        return ['favorited' => $favorited, 'favorites' => $ids];
+    }
+
+    /** @return list<int> */
+    public function getRecents(?User $user): array
+    {
+        if ($user === null || ! class_exists(UserPref::class)) {
+            return [];
+        }
+        $stored = UserPref::getPref($user, self::RECENTS_KEY);
+        if (! is_array($stored)) {
+            return [];
+        }
+        $ids = array_values(array_unique(array_filter(array_map('intval', $stored), static fn (int $id): bool => $id > 0)));
+
+        return array_slice($ids, 0, self::MAX_RECENTS);
+    }
+
+    public function recordRecentDevice(User $user, int $deviceId): void
+    {
+        if ($deviceId <= 0 || ! class_exists(UserPref::class)) {
+            return;
+        }
+        $ids = array_values(array_filter($this->getRecents($user), static fn (int $id): bool => $id !== $deviceId));
+        array_unshift($ids, $deviceId);
+        $ids = array_slice($ids, 0, self::MAX_RECENTS);
+        UserPref::setPref($user, self::RECENTS_KEY, $ids);
+    }
+
+    /**
+     * Validate a named SSH workspace layout.
+     *
+     * @return array{id:string,name:string,layout:string,device_ids:list<int>}
+     */
+    public static function validateWorkspace(array $input): array
+    {
+        $name = trim((string) ($input['name'] ?? ''));
+        if ($name === '' || strlen($name) > 64 || preg_match('/[\x00-\x1f\x7f]/', $name)) {
+            throw new InvalidArgumentException('Workspace name must be 1–64 printable characters.');
+        }
+        $layout = strtolower(trim((string) ($input['layout'] ?? 'single')));
+        if (! in_array($layout, ['single', 'split', 'grid'], true)) {
+            $layout = 'single';
+        }
+        $rawIds = is_array($input['device_ids'] ?? null) ? $input['device_ids'] : [];
+        $deviceIds = array_slice(
+            array_values(array_filter(array_map('intval', $rawIds), static fn (int $id): bool => $id > 0)),
+            0,
+            16
+        );
+        if (count($deviceIds) === 0) {
+            throw new InvalidArgumentException('Open at least one device tab before saving a workspace.');
+        }
+        $id = (string) ($input['id'] ?? '');
+        if (! preg_match('/\A[a-f0-9]{12,24}\z/', $id)) {
+            $id = bin2hex(random_bytes(8));
+        }
+
+        return [
+            'id' => $id,
+            'name' => $name,
+            'layout' => $layout,
+            'device_ids' => $deviceIds,
+        ];
+    }
+
+    /** @return list<array{id:string,name:string,layout:string,device_ids:list<int>}> */
+    public function getWorkspaces(?User $user): array
+    {
+        if ($user === null || ! class_exists(UserPref::class)) {
+            return [];
+        }
+        $stored = UserPref::getPref($user, self::WORKSPACES_KEY);
+        if (! is_array($stored)) {
+            return [];
+        }
+        $out = [];
+        foreach ($stored as $item) {
+            if (! is_array($item)) {
+                continue;
+            }
+            try {
+                $out[] = self::validateWorkspace($item);
+            } catch (InvalidArgumentException) {
+                continue;
+            }
+        }
+
+        return array_slice($out, 0, self::MAX_WORKSPACES);
+    }
+
+    /** @return array{id:string,name:string,layout:string,device_ids:list<int>} */
+    public function saveWorkspace(User $user, array $input): array
+    {
+        $clean = self::validateWorkspace($input);
+        $existing = $this->getWorkspaces($user);
+        $updated = false;
+        foreach ($existing as $idx => $ws) {
+            if (strcasecmp($ws['name'], $clean['name']) === 0 || $ws['id'] === $clean['id']) {
+                $clean['id'] = $ws['id'];
+                $existing[$idx] = $clean;
+                $updated = true;
+                break;
+            }
+        }
+        if (! $updated) {
+            if (count($existing) >= self::MAX_WORKSPACES) {
+                throw new InvalidArgumentException('Maximum of '.self::MAX_WORKSPACES.' saved workspaces reached.');
+            }
+            $existing[] = $clean;
+        }
+        UserPref::setPref($user, self::WORKSPACES_KEY, $existing);
+
+        return $clean;
+    }
+
+    public function deleteWorkspace(User $user, string $id): bool
+    {
+        $existing = $this->getWorkspaces($user);
+        $filtered = array_values(array_filter($existing, static fn (array $w): bool => $w['id'] !== $id));
+        if (count($filtered) === count($existing)) {
+            return false;
+        }
+        UserPref::setPref($user, self::WORKSPACES_KEY, $filtered);
+
+        return true;
     }
 }

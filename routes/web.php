@@ -8,6 +8,7 @@ use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshAuditController;
 use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshBulkController;
 use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshDeviceController;
 use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshPreferencesController;
+use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshWorkspaceController;
 
 // Device tab view + short-lived signed WebSocket ticket endpoint.
 Route::middleware(['web', 'auth'])->group(function (): void {
@@ -37,6 +38,24 @@ Route::middleware(['web', 'auth'])->group(function (): void {
 
     Route::post('/plugin/webssh/theme/iterm2', [WebSshPreferencesController::class, 'importIterm2Theme'])
         ->name('webssh.theme.iterm2');
+
+    Route::get('/plugin/webssh/workspace', [WebSshWorkspaceController::class, 'index'])
+        ->name('webssh.workspace.index');
+
+    Route::get('/plugin/webssh/workspace/group/{group}', [WebSshWorkspaceController::class, 'groupDevices'])
+        ->whereNumber('group')
+        ->name('webssh.workspace.group');
+
+    Route::post('/plugin/webssh/workspace/favorites/{device}', [WebSshWorkspaceController::class, 'toggleFavorite'])
+        ->whereNumber('device')
+        ->name('webssh.workspace.favorite');
+
+    Route::post('/plugin/webssh/workspace/layouts', [WebSshWorkspaceController::class, 'saveLayout'])
+        ->name('webssh.workspace.save');
+
+    Route::delete('/plugin/webssh/workspace/layouts/{id}', [WebSshWorkspaceController::class, 'destroyLayout'])
+        ->where('id', '[a-f0-9]{12,24}')
+        ->name('webssh.workspace.destroy');
 
     Route::get('/plugin/webssh/devices', [WebSshDeviceController::class, 'searchDevices'])
         ->name('webssh.devices.search');
