@@ -9,6 +9,7 @@ import WebSocket from 'ws';
 import { AuditLogger, stripAnsi } from '../src/audit.js';
 import { HostKeyStore } from '../src/hostkeys.js';
 import { createProxyServer } from '../src/server.js';
+import { classifySshError } from '../src/ssh-bridge.js';
 import { ReplayGuard, signTicket, unsealKey, verifyTicket } from '../src/ticket.js';
 
 const { Server: SshServer } = ssh2;
@@ -567,4 +568,77 @@ test('/internal/exec reports ok=false when remote command exits non-zero', async
   assert.equal(data.ok, false);
   assert.equal(data.exit_code, 2);
   assert.match(data.stderr, /command failed/);
+});
+
+test('classifySshError produces actionable hints and /internal/exec shell mode advances --More-- pager', async (t) => {
+  assert.match(classifySshError('Handshake failed: no matching host key format'), /Legacy SSH/i);
+  assert.match(classifySshError('connect ECONNREFUSED 10.0.0.1:22'), /TCP connection refused/i);
+
+  const { privateKey: hostKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  let sawInit = false;
+  let sawSpace = false;
+  const sshServer = new SshServer({ hostKeys: [hostKey] }, (client) => {
+    client.on('authentication', (ctx) => ctx.accept());
+    client.on('ready', () => {
+      client.on('session', (accept) => {
+        const session = accept();
+        session.on('pty', (acceptPty) => acceptPty());
+        session.on('shell', (acceptShell) => {
+          const ch = acceptShell();
+          ch.write('Switch# ');
+          ch.on('data', (chunk) => {
+            const s = chunk.toString('utf8');
+            if (s.includes('terminal length 0')) {
+              sawInit = true;
+              ch.write('Switch# ');
+            } else if (s.includes('show run')) {
+              ch.write('page-1-output\n --More-- ');
+            } else if (s.includes(' ')) {
+              sawSpace = true;
+              ch.write('\npage-2-output\nSwitch# ');
+            } else if (s.includes('exit')) {
+              ch.end();
+            }
+          });
+        });
+      });
+    });
+  });
+  await new Promise((r) => sshServer.listen(0, '127.0.0.1', r));
+  const sshPort = sshServer.address().port;
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-shell-'));
+  const { httpServer } = createProxyServer({ secret: SECRET, auditDir: tmpDir, recordTranscripts: false });
+  await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
+  const proxyPort = httpServer.address().port;
+  t.after(() => {
+    httpServer.close();
+    sshServer.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const resp = await fetch(`http://127.0.0.1:${proxyPort}/internal/exec`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-WebSSH-Secret': SECRET },
+    body: JSON.stringify({
+      host: '127.0.0.1',
+      port: sshPort,
+      username: 'netops',
+      password: 'pw',
+      mode: 'shell',
+      initCommand: 'terminal length 0',
+      command: 'show run',
+    }),
+  });
+  const data = await resp.json();
+  assert.equal(data.ok, true);
+  assert.equal(sawInit, true);
+  assert.equal(sawSpace, true);
+  assert.match(data.stdout, /page-1-output/);
+  assert.match(data.stdout, /page-2-output/);
+  assert.doesNotMatch(data.stdout, /--More--/);
 });

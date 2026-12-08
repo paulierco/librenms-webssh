@@ -58,4 +58,7 @@ return [
 
     // Maximum concurrent terminal tabs in the Global Network SSH Workspace (clamped 2-16).
     'workspace_max_tabs' => max(2, min(16, (int) env('WEBSSH_WORKSPACE_MAX_TABS', 8))),
+
+    // Optional JSON map overriding per-OS pagination-disable init commands, e.g. '{"aos8":"no paging","aos6":""}'.
+    'os_init_commands' => (string) env('WEBSSH_OS_INIT_COMMANDS', ''),
 ];

@@ -109,6 +109,14 @@
                         </div>
 
                         <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+                            <select id="wssh-bulk-mode" class="form-control input-sm" style="width:auto" title="Execution mode: Auto tries SSH exec and falls back to interactive shell with --More-- auto-advance for switches">
+                                <option value="auto" selected>Mode: Auto (exec → shell)</option>
+                                <option value="shell">Mode: Interactive shell (switches)</option>
+                                <option value="exec">Mode: SSH exec only</option>
+                            </select>
+                            <label style="font-size:12px;font-weight:normal;margin:0" title="Send OS-specific disable-paging command (terminal length 0, no page, etc.) in shell mode">
+                                <input id="wssh-bulk-autopaging" type="checkbox" checked> Auto-disable pagination
+                            </label>
                             @if($allowLegacyCrypto)
                                 <label style="font-size:12px;font-weight:normal;margin:0">
                                     <input id="wssh-bulk-legacy" type="checkbox" checked> Legacy switch crypto
@@ -291,6 +299,8 @@
                     passphrase: mode === 'key' ? (document.getElementById('wssh-bulk-passphrase')?.value || '') : '',
                     jump_id: document.getElementById('wssh-bulk-jump')?.value || '',
                     legacy: document.getElementById('wssh-bulk-legacy')?.checked ?? false,
+                    exec_mode: document.getElementById('wssh-bulk-mode')?.value || 'auto',
+                    auto_disable_paging: document.getElementById('wssh-bulk-autopaging')?.checked ?? true,
                 }),
             });
             const data = await resp.json();

@@ -1,7 +1,34 @@
 import crypto from 'node:crypto';
+import dns from 'node:dns';
+import net from 'node:net';
 import { StringDecoder } from 'node:string_decoder';
 import { Client as SshClient } from 'ssh2';
 import { unsealKey } from './ticket.js';
+
+const PAGER_RE = /(--\s*more\s*--|---\(more(?:\s+\d+%)?\)---|->\s*more\s*<-|press any key to continue|\[more\]|\bmore:\s*$)/i;
+
+export function classifySshError(message) {
+  const m = String(message || '').toLowerCase();
+  if (m.includes('no matching host key') || m.includes('no matching key exchange') || m.includes('no matching cipher') || m.includes('handshake failed')) {
+    return 'The remote device only supports legacy SSH algorithms. Enable "Legacy SSH" and retry.';
+  }
+  if (m.includes('econnrefused')) {
+    return 'TCP connection refused. Verify SSH is enabled on the device and the TCP port is correct.';
+  }
+  if (m.includes('etimedout') || m.includes('timed out') || m.includes('ehostunreach') || m.includes('enetunreach')) {
+    return 'The device is unreachable from the WebSSH proxy. Check firewall/ACL rules or select a Jump Host.';
+  }
+  if (m.includes('enotfound') || m.includes('eai_again')) {
+    return 'DNS resolution failed for the target hostname. Check DNS or configure a static IP in LibreNMS.';
+  }
+  if (m.includes('all configured authentication methods failed') || m.includes('authentication')) {
+    return 'Authentication was rejected by the device. Verify username, password/SSH key, or RADIUS/TACACS+ permissions.';
+  }
+  if (m.includes('host key')) {
+    return 'SSH host key verification failed. Confirm whether the device was replaced or its SSH keys were rotated.';
+  }
+  return 'Check network reachability, SSH service status, and credentials on the target device.';
+}
 
 const MODERN_AND_LEGACY_ALGORITHMS = {
   kex: [
@@ -106,6 +133,26 @@ export function attachSshBridge(ws, ticket, options) {
     sendJson(ws, { type: 'watchers', count: watchers.size, users });
   };
 
+  const emitDiag = (step, label, stepStatus, ms = 0, detail = '', hint = '') => {
+    sendJson(ws, {
+      type: 'diag',
+      step,
+      label,
+      status: stepStatus,
+      ms: Math.max(0, Math.round(ms)),
+      detail: String(detail || ''),
+      hint: String(hint || ''),
+    });
+  };
+  let phaseStep = 'tcp';
+  let phaseLabel = `TCP connection to port ${ticket.port}`;
+  let phaseStartedMs = Date.now();
+  let initSent = false;
+  let initTimer = null;
+  const initCommand = typeof ticket.init_command === 'string'
+    ? ticket.init_command.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 128)
+    : '';
+
   const MAX_WATCHER_BUFFERED = 512 * 1024;
   const broadcastOutput = (str) => {
     recentOutput = (recentOutput + str).slice(-16384);
@@ -195,6 +242,7 @@ export function attachSshBridge(ws, ticket, options) {
     if (maxSessionTimer) clearTimeout(maxSessionTimer);
     if (backpressureTimer) clearInterval(backpressureTimer);
     if (pendingKiTimer) clearTimeout(pendingKiTimer);
+    if (initTimer) clearTimeout(initTimer);
     pendingKiFinish = null;
     watcherDropCounts.clear();
     try { sftpClient?.end(); } catch {}
@@ -388,8 +436,20 @@ export function attachSshBridge(ws, ticket, options) {
         handleKeyboardInteractive(name, instructions, prompts, finish, password);
       });
 
+      ssh.on('handshake', (negotiated) => {
+        emitDiag('handshake', 'SSH algorithm negotiation', 'ok', Date.now() - phaseStartedMs,
+          [negotiated?.kex, negotiated?.serverHostKey, negotiated?.cs?.cipher].filter(Boolean).join(' · '));
+        phaseStep = 'auth';
+        phaseLabel = 'SSH authentication';
+        phaseStartedMs = Date.now();
+      });
+
       ssh.on('ready', () => {
         status = 'connected';
+        emitDiag('auth', 'SSH authentication', 'ok', Date.now() - phaseStartedMs, `Authenticated as ${username}`);
+        phaseStep = 'shell';
+        phaseLabel = 'PTY shell initialization';
+        phaseStartedMs = Date.now();
         if (maxSessionSeconds > 0 && !maxSessionTimer) {
           maxSessionTimer = setTimeout(() => {
             status = 'max_duration';
@@ -416,7 +476,19 @@ export function attachSshBridge(ws, ticket, options) {
           }
           stream = sh;
           resetIdle();
+          emitDiag('shell', 'PTY shell ready', 'ok', Date.now() - phaseStartedMs, `${cols}×${rows}`);
           sendJson(ws, { type: 'connected', session_id: sessionId });
+
+          const sendInitOnce = () => {
+            if (!initCommand || initSent || closed || !stream) return;
+            initSent = true;
+            if (initTimer) { clearTimeout(initTimer); initTimer = null; }
+            stream.write(`${initCommand}\n`);
+            emitDiag('init', 'Auto-pagination profile', 'ok', 0, `Sent "${initCommand}"`);
+          };
+          if (initCommand) {
+            initTimer = setTimeout(sendInitOnce, 900);
+          }
 
           const stdoutDecoder = new StringDecoder('utf8');
           const stderrDecoder = new StringDecoder('utf8');
@@ -427,6 +499,10 @@ export function attachSshBridge(ws, ticket, options) {
               transcript.write(str);
               sendJson(ws, { type: 'output', data: str });
               broadcastOutput(str);
+              if (initCommand && !initSent) {
+                if (initTimer) clearTimeout(initTimer);
+                initTimer = setTimeout(sendInitOnce, 400);
+              }
             }
             if (ws.bufferedAmount > MAX_CLIENT_BUFFERED && stream && typeof stream.pause === 'function') {
               stream.pause();
@@ -471,7 +547,9 @@ export function attachSshBridge(ws, ticket, options) {
 
       ssh.on('error', (err) => {
         status = 'ssh_error';
-        sendJson(ws, { type: 'error', message: `SSH error: ${err.message}` });
+        const hint = classifySshError(err.message);
+        emitDiag(phaseStep, phaseLabel, 'error', Date.now() - phaseStartedMs, err.message, hint);
+        sendJson(ws, { type: 'error', message: `SSH error: ${err.message}`, hint });
         cleanup();
       });
 
@@ -480,7 +558,63 @@ export function attachSshBridge(ws, ticket, options) {
         cleanup();
       });
 
+      const connectTargetDirect = () => {
+        const dnsStart = Date.now();
+        const isIp = net.isIP(ticket.host) !== 0;
+        const afterDns = (resolvedIp) => {
+          emitDiag('dns', 'DNS resolution', 'ok', Date.now() - dnsStart, isIp ? `${ticket.host} (direct IP)` : `${ticket.host} → ${resolvedIp}`);
+          phaseStep = 'tcp';
+          phaseLabel = `TCP connection to port ${ticket.port}`;
+          phaseStartedMs = Date.now();
+          const tcpSock = net.createConnection({ host: resolvedIp, port: ticket.port });
+          const tcpTimer = setTimeout(() => {
+            tcpSock.destroy(new Error(`TCP connection to ${ticket.host}:${ticket.port} timed out (ETIMEDOUT)`));
+          }, connectTimeoutMs);
+          tcpSock.once('connect', () => {
+            clearTimeout(tcpTimer);
+            emitDiag('tcp', `TCP connection to port ${ticket.port}`, 'ok', Date.now() - phaseStartedMs, `${resolvedIp}:${ticket.port}`);
+            phaseStep = 'handshake';
+            phaseLabel = 'SSH algorithm negotiation';
+            phaseStartedMs = Date.now();
+            const sockCfg = { ...connectCfg, sock: tcpSock };
+            delete sockCfg.host;
+            delete sockCfg.port;
+            try {
+              ssh.connect(sockCfg);
+            } catch (err) {
+              status = 'ssh_error';
+              const hint = classifySshError(err.message);
+              emitDiag('handshake', 'SSH algorithm negotiation', 'error', Date.now() - phaseStartedMs, err.message, hint);
+              sendJson(ws, { type: 'error', message: `Connection error: ${err.message}`, hint });
+              cleanup();
+            }
+          });
+          tcpSock.once('error', (err) => {
+            clearTimeout(tcpTimer);
+            status = 'ssh_error';
+            const hint = classifySshError(err.message);
+            emitDiag('tcp', `TCP connection to port ${ticket.port}`, 'error', Date.now() - phaseStartedMs, err.message, hint);
+            sendJson(ws, { type: 'error', message: `SSH error: ${err.message}`, hint });
+            cleanup();
+          });
+        };
+        if (isIp) {
+          afterDns(ticket.host);
+        } else {
+          dns.promises.lookup(ticket.host).then((r) => afterDns(r.address)).catch((err) => {
+            status = 'ssh_error';
+            const hint = classifySshError(err.message);
+            emitDiag('dns', 'DNS resolution', 'error', Date.now() - dnsStart, err.message, hint);
+            sendJson(ws, { type: 'error', message: `DNS error: ${err.message}`, hint });
+            cleanup();
+          });
+        }
+      };
+
       if (ticket.jump) {
+        phaseStep = 'jump';
+        phaseLabel = `Jump host (${ticket.jump.host}:${ticket.jump.port})`;
+        phaseStartedMs = Date.now();
         const jAuth = (msg.jumpAuth && typeof msg.jumpAuth === 'object') ? msg.jumpAuth : {};
         const reuse = jAuth.sameAsTarget !== false;
         const jUser = reuse ? username : (typeof jAuth.username === 'string' ? jAuth.username.trim() : '');
@@ -554,10 +688,16 @@ export function attachSshBridge(ws, ticket, options) {
           jumpSsh.forwardOut('127.0.0.1', 0, ticket.host, ticket.port, (err, channel) => {
             if (err) {
               status = 'jump_error';
-              sendJson(ws, { type: 'error', message: `Jump host tunnel failed: ${err.message}` });
+              const hint = classifySshError(err.message);
+              emitDiag('jump', `Jump host (${ticket.jump.host}:${ticket.jump.port})`, 'error', Date.now() - phaseStartedMs, err.message, hint);
+              sendJson(ws, { type: 'error', message: `Jump host tunnel failed: ${err.message}`, hint });
               cleanup();
               return;
             }
+            emitDiag('jump', `Jump tunnel via ${ticket.jump.host}:${ticket.jump.port}`, 'ok', Date.now() - phaseStartedMs, `Forwarded to ${ticket.host}:${ticket.port}`);
+            phaseStep = 'handshake';
+            phaseLabel = 'SSH algorithm negotiation';
+            phaseStartedMs = Date.now();
             const tunneledCfg = { ...connectCfg, sock: channel };
             delete tunneledCfg.host;
             delete tunneledCfg.port;
@@ -565,31 +705,31 @@ export function attachSshBridge(ws, ticket, options) {
               ssh.connect(tunneledCfg);
             } catch (e) {
               status = 'ssh_error';
-              sendJson(ws, { type: 'error', message: `Target connection error: ${e.message}` });
+              const hint = classifySshError(e.message);
+              emitDiag('handshake', 'SSH algorithm negotiation', 'error', Date.now() - phaseStartedMs, e.message, hint);
+              sendJson(ws, { type: 'error', message: `Target connection error: ${e.message}`, hint });
               cleanup();
             }
           });
         });
         jumpSsh.on('error', (err) => {
           status = 'jump_error';
-          sendJson(ws, { type: 'error', message: `Jump host error: ${err.message}` });
+          const hint = classifySshError(err.message);
+          emitDiag('jump', `Jump host (${ticket.jump.host}:${ticket.jump.port})`, 'error', Date.now() - phaseStartedMs, err.message, hint);
+          sendJson(ws, { type: 'error', message: `Jump host error: ${err.message}`, hint });
           cleanup();
         });
         try {
           jumpSsh.connect(jumpCfg);
         } catch (err) {
           status = 'jump_error';
-          sendJson(ws, { type: 'error', message: `Jump host error: ${err.message}` });
+          const hint = classifySshError(err.message);
+          emitDiag('jump', `Jump host (${ticket.jump.host}:${ticket.jump.port})`, 'error', Date.now() - phaseStartedMs, err.message, hint);
+          sendJson(ws, { type: 'error', message: `Jump host error: ${err.message}`, hint });
           cleanup();
         }
       } else {
-        try {
-          ssh.connect(connectCfg);
-        } catch (err) {
-          status = 'ssh_error';
-          sendJson(ws, { type: 'error', message: `Connection error: ${err.message}` });
-          cleanup();
-        }
+        connectTargetDirect();
       }
       return;
     }
@@ -814,12 +954,115 @@ export function execSshCommand(params, options = {}) {
       cfg.algorithms = MODERN_AND_LEGACY_ALGORITHMS;
     }
 
+    const execMode = ['exec', 'shell', 'auto'].includes(String(params.mode || '').toLowerCase())
+      ? String(params.mode).toLowerCase()
+      : 'exec';
+    const bulkInitCmd = typeof params.initCommand === 'string'
+      ? params.initCommand.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 128)
+      : '';
+    const bulkCmd = String(params.command || '');
+
+    const runViaShell = () => {
+      ssh.shell({ term: 'vt100', cols: 200, rows: 60 }, (err, sh) => {
+        if (err) {
+          finish({ ok: false, exit_code: null, stdout, stderr: err.message, exec_mode: 'shell' });
+          return;
+        }
+        const dec = new StringDecoder('utf8');
+        let phase = 'banner'; // banner -> init -> cmd -> done
+        let settleTimer = null;
+        let pagerAdvances = 0;
+        let buf = '';
+
+        const appendOut = (text) => {
+          if (stdout.length + text.length > MAX_OUT) {
+            stdout += text.slice(0, Math.max(0, MAX_OUT - stdout.length));
+            truncated = true;
+          } else {
+            stdout += text;
+          }
+        };
+
+        const advancePhase = () => {
+          if (settled) return;
+          if (phase === 'banner') {
+            if (bulkInitCmd) {
+              phase = 'init';
+              sh.write(`${bulkInitCmd}\n`);
+              settleTimer = setTimeout(advancePhase, 700);
+            } else {
+              phase = 'cmd';
+              stdout = '';
+              sh.write(`${bulkCmd}\n`);
+              settleTimer = setTimeout(advancePhase, 1800);
+            }
+          } else if (phase === 'init') {
+            phase = 'cmd';
+            stdout = '';
+            sh.write(`${bulkCmd}\n`);
+            settleTimer = setTimeout(advancePhase, 1800);
+          } else if (phase === 'cmd') {
+            phase = 'done';
+            try { sh.write('exit\n'); } catch {}
+            setTimeout(() => {
+              const cleaned = stdout
+                .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+                .replace(/\r/g, '')
+                .replace(/--\s*more\s*--|---\(more(?:\s+\d+%)?\)---|->\s*more\s*<-|press any key to continue/gi, '');
+              finish({ ok: true, exit_code: 0, stdout: cleaned.trim(), stderr, exec_mode: 'shell', init_command: bulkInitCmd });
+            }, 150);
+          }
+        };
+
+        sh.on('data', (chunk) => {
+          const text = dec.write(chunk);
+          buf = (buf + text).slice(-512);
+          if (phase === 'cmd') {
+            appendOut(text);
+            if (PAGER_RE.test(buf) && pagerAdvances < 120) {
+              pagerAdvances += 1;
+              buf = '';
+              sh.write(' ');
+              if (settleTimer) clearTimeout(settleTimer);
+              settleTimer = setTimeout(advancePhase, 1500);
+              return;
+            }
+          }
+          if (settleTimer) clearTimeout(settleTimer);
+          const delay = phase === 'cmd' ? 1200 : 450;
+          settleTimer = setTimeout(advancePhase, delay);
+        });
+
+        sh.on('close', () => {
+          if (settleTimer) clearTimeout(settleTimer);
+          const tail = dec.end();
+          if (phase === 'cmd' && tail) appendOut(tail);
+          const cleaned = stdout
+            .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+            .replace(/\r/g, '')
+            .replace(/--\s*more\s*--|---\(more(?:\s+\d+%)?\)---|->\s*more\s*<-|press any key to continue/gi, '');
+          finish({ ok: true, exit_code: 0, stdout: cleaned.trim(), stderr, exec_mode: 'shell', init_command: bulkInitCmd });
+        });
+
+        // Kick off if device emits no banner at all.
+        settleTimer = setTimeout(advancePhase, 800);
+      });
+    };
+
     ssh.on('keyboard-interactive', (_n, _i, _l, prompts, done) => done(prompts.map(() => password)));
     ssh.on('error', (err) => finish({ ok: false, exit_code: null, stdout, stderr: err.message }));
     ssh.on('ready', () => {
-      ssh.exec(String(params.command || ''), (err, ch) => {
+      if (execMode === 'shell') {
+        runViaShell();
+        return;
+      }
+      ssh.exec(bulkCmd, (err, ch) => {
         if (err) {
-          finish({ ok: false, exit_code: null, stdout, stderr: err.message });
+          if (execMode === 'auto') {
+            runViaShell();
+            return;
+          }
+          finish({ ok: false, exit_code: null, stdout, stderr: err.message, exec_mode: 'exec' });
           return;
         }
         const outDec = new StringDecoder('utf8');
@@ -845,8 +1088,14 @@ export function execSshCommand(params, options = {}) {
         ch.on('close', (code) => {
           stdout += outDec.end();
           stderr += errDec.end();
+          if (execMode === 'auto' && PAGER_RE.test(stdout)) {
+            stdout = '';
+            stderr = '';
+            runViaShell();
+            return;
+          }
           const exitCode = typeof code === 'number' ? code : 0;
-          finish({ ok: exitCode === 0, exit_code: exitCode, stdout, stderr });
+          finish({ ok: exitCode === 0, exit_code: exitCode, stdout, stderr, exec_mode: 'exec' });
         });
       });
     });

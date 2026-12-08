@@ -13,6 +13,7 @@ use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\AuditLogReader;
 use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
 use LibreNMS\Plugins\WebSsh\Services\KeyVault;
+use LibreNMS\Plugins\WebSsh\Services\SessionInitProfiles;
 use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
 use LibreNMS\Plugins\WebSsh\Services\TicketSigner;
 use LibreNMS\Plugins\WebSsh\Services\UserPreferences;
@@ -83,13 +84,20 @@ final class WebSshDeviceController
 
         // Remember the SSH username used for this device per user (never stores passwords).
         $reqSshUser = trim((string) $request->input('ssh_user', ''));
+        $autoPaging = false;
         if ($user !== null) {
             $prefs = app(UserPreferences::class);
             if ($reqSshUser !== '') {
                 $prefs->rememberDeviceUsername($user, (int) $device->device_id, $reqSshUser);
             }
             $prefs->recordRecentDevice($user, (int) $device->device_id);
+            $userSettings = $prefs->getSettings($user);
+            $autoPaging = ! empty($userSettings['auto_disable_paging']);
         }
+        if ($request->has('auto_disable_paging')) {
+            $autoPaging = filter_var($request->input('auto_disable_paging'), FILTER_VALIDATE_BOOLEAN);
+        }
+        $initCommand = $autoPaging ? SessionInitProfiles::resolve($device->os ?? null) : '';
 
         $issued = TicketSigner::issue(
             [
@@ -102,6 +110,7 @@ final class WebSshDeviceController
                 'legacy' => $legacy,
                 'jump' => $jumpClaim,
                 'reason' => $reason,
+                'init_command' => $initCommand,
                 'allow_trust_new_hostkey' => AccessGuard::isAdmin($user),
             ],
             $secret,

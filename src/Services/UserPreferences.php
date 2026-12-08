@@ -59,10 +59,12 @@ final class UserPreferences
             'theme' => 'tokyo-night',
             'copy_on_select' => true,
             'danger_guard' => true,
+            'auto_disable_paging' => false,
+            'bell_mode' => 'visual',
         ];
     }
 
-    /** @return array{default_username:string,font_size:int,scrollback:int,theme:string,copy_on_select:bool,danger_guard:bool} */
+    /** @return array{default_username:string,font_size:int,scrollback:int,theme:string,copy_on_select:bool,danger_guard:bool,auto_disable_paging:bool,bell_mode:string} */
     public static function normalizeSettings(array $input): array
     {
         $defaults = self::defaults();
@@ -89,6 +91,15 @@ final class UserPreferences
             ? filter_var($input['danger_guard'], FILTER_VALIDATE_BOOLEAN)
             : $defaults['danger_guard'];
 
+        $autoPaging = array_key_exists('auto_disable_paging', $input)
+            ? filter_var($input['auto_disable_paging'], FILTER_VALIDATE_BOOLEAN)
+            : $defaults['auto_disable_paging'];
+
+        $bell = strtolower(trim((string) ($input['bell_mode'] ?? $defaults['bell_mode'])));
+        if (! in_array($bell, ['off', 'visual', 'sound'], true)) {
+            $bell = $defaults['bell_mode'];
+        }
+
         return [
             'default_username' => $user,
             'font_size' => $font,
@@ -96,6 +107,8 @@ final class UserPreferences
             'theme' => $theme,
             'copy_on_select' => $copy,
             'danger_guard' => $danger,
+            'auto_disable_paging' => $autoPaging,
+            'bell_mode' => $bell,
         ];
     }
 

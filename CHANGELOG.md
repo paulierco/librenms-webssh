@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.10.0
+
+- **Auto-Pagination Management (`SessionInitProfiles` & Proxy):**
+  - Safe, ephemeral per-OS pagination-disable profiles for Cisco IOS/IOS-XE/NX-OS/EOS (`terminal length 0`), Juniper Junos (`set cli screen-length 0`), Aruba AOS-CX / HP ProCurve (`no page`), Huawei VRP (`screen-length 0 temporary`), Alcatel AOS 7/8 (`session cli-paging disable`), with `.env` override via `WEBSSH_OS_INIT_COMMANDS` and zero config-mutating commands (FortiGate/Linux left untouched).
+  - Opt-in **Auto-disable pagination** preference in **My Settings** for interactive terminals.
+  - **Bulk Runner Interactive Shell Mode (`auto` / `shell` / `exec`):** Automatically falls back to interactive PTY shell when a switch refuses SSH `exec` or pauses on `--More--`, runs the OS init command, auto-advances `--More--` / `---(more)---` / `-> More <-` / `Press any key` prompts, and strips pager artifacts.
+- **Enhanced SSH Diagnostics Timeline:**
+  - Step-by-step connection diagnostic timeline (LibreNMS authorization, WebSocket handshake, DNS resolution, Jump tunnel, TCP port check, SSH algorithm negotiation, Authentication, PTY shell ready, Auto-pagination) with millisecond timings and actionable **Possible cause** hints on failure.
+
 ## v0.9.1
 
 - **Proxy Hardening (`proxy/src/ssh-bridge.js`, `proxy/src/server.js`):**

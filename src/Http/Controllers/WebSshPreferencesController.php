@@ -67,6 +67,8 @@ final class WebSshPreferencesController
             'theme',
             'copy_on_select',
             'danger_guard',
+            'auto_disable_paging',
+            'bell_mode',
         ]));
 
         return response()->json(['ok' => true, 'settings' => $saved]);

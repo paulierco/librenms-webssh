@@ -16,6 +16,7 @@ use Illuminate\Support\Facades\Http;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
 use LibreNMS\Plugins\WebSsh\Services\KeyVault;
+use LibreNMS\Plugins\WebSsh\Services\SessionInitProfiles;
 use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
 use LibreNMS\Plugins\WebSsh\Services\UserPreferences;
 use LibreNMS\Plugins\WebSsh\WebSshServiceProvider;
@@ -124,6 +125,13 @@ final class WebSshBulkController
         $passphrase = (string) $request->input('passphrase', '');
         $legacy = (bool) config('webssh.allow_legacy_crypto', true) && filter_var($request->input('legacy', false), FILTER_VALIDATE_BOOLEAN);
         $jumpId = trim((string) $request->input('jump_id', ''));
+        $execMode = strtolower(trim((string) $request->input('exec_mode', 'auto')));
+        if (! in_array($execMode, ['auto', 'exec', 'shell'], true)) {
+            $execMode = 'auto';
+        }
+        $autoDisablePaging = $request->has('auto_disable_paging')
+            ? filter_var($request->input('auto_disable_paging'), FILTER_VALIDATE_BOOLEAN)
+            : true;
 
         if ($username === '') {
             return response()->json(['error' => 'SSH username is required.'], 422);
@@ -198,13 +206,17 @@ final class WebSshBulkController
                 $batchJti,
                 $passphrase,
                 $command,
-                $jumpClaim
+                $jumpClaim,
+                $execMode,
+                $autoDisablePaging
             ): array {
                 $reqs = [];
                 foreach ($batch as $idx => $job) {
                     $t = $job['target'];
+                    $dev = $job['device'];
+                    $initCmd = $autoDisablePaging ? SessionInitProfiles::resolve($dev->os ?? null) : '';
                     $reqs[] = $pool->as((string) $idx)
-                        ->timeout(20)
+                        ->timeout(25)
                         ->withHeaders(['X-WebSSH-Secret' => $secret])
                         ->post($proxyUrl.'/internal/exec', [
                             'host' => $t['host'],
@@ -213,6 +225,8 @@ final class WebSshBulkController
                             'username' => $username,
                             'password' => $password,
                             'privateKey' => $privateKey,
+                            'mode' => $execMode,
+                            'initCommand' => $initCmd,
                             'sealedKey' => $sealedKey,
                             'jti' => $batchJti,
                             'passphrase' => $passphrase,

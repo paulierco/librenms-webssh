@@ -61,6 +61,19 @@
                             <input id="wssh-pref-danger" type="checkbox" @checked($userSettings['danger_guard'] ?? true)> Confirm dangerous commands
                         </label>
                     </div>
+                    <div class="checkbox" style="margin-bottom:5px">
+                        <label style="font-size:12px" title="Automatically send OS-specific disable-paging command (e.g. terminal length 0, no page, set cli screen-length 0) on SSH connect">
+                            <input id="wssh-pref-paging" type="checkbox" @checked(!empty($userSettings['auto_disable_paging']))> Auto-disable pagination
+                        </label>
+                    </div>
+                    <div class="form-group">
+                        <label for="wssh-pref-bell" style="display:block;font-size:11px">Bell notifications</label>
+                        <select id="wssh-pref-bell" class="form-control input-sm">
+                            <option value="off" @selected(($userSettings['bell_mode'] ?? 'visual') === 'off')>Off</option>
+                            <option value="visual" @selected(($userSettings['bell_mode'] ?? 'visual') === 'visual')>Visual tab flash</option>
+                            <option value="sound" @selected(($userSettings['bell_mode'] ?? 'visual') === 'sound')>Visual + subtle beep</option>
+                        </select>
+                    </div>
                     <button type="submit" class="btn btn-primary btn-sm">Save preferences</button>
                     <span id="wssh-prefs-msg" class="text-success" style="font-size:12px"></span>
                 </form>
@@ -438,6 +451,8 @@
                     scrollback: Number(document.getElementById('wssh-pref-scrollback')?.value) || 20000,
                     copy_on_select: document.getElementById('wssh-pref-copy').checked,
                     danger_guard: document.getElementById('wssh-pref-danger')?.checked ?? true,
+                    auto_disable_paging: document.getElementById('wssh-pref-paging')?.checked ?? false,
+                    bell_mode: document.getElementById('wssh-pref-bell')?.value || 'visual',
                 }),
             });
             const data = await resp.json();

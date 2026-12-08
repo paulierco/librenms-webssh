@@ -10,6 +10,7 @@ require_once __DIR__.'/../src/Services/AuditLogReader.php';
 require_once __DIR__.'/../src/Services/UserPreferences.php';
 require_once __DIR__.'/../src/Services/KeyVault.php';
 require_once __DIR__.'/../src/Services/JumpHostStore.php';
+require_once __DIR__.'/../src/Services/SessionInitProfiles.php';
 require_once __DIR__.'/../src/Services/SettingsTemplates.php';
 
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
@@ -17,6 +18,7 @@ use LibreNMS\Plugins\WebSsh\Services\AuditLogReader;
 use LibreNMS\Plugins\WebSsh\Services\CommandSnippets;
 use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
 use LibreNMS\Plugins\WebSsh\Services\KeyVault;
+use LibreNMS\Plugins\WebSsh\Services\SessionInitProfiles;
 use LibreNMS\Plugins\WebSsh\Services\SettingsTemplates;
 use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
 use LibreNMS\Plugins\WebSsh\Services\TicketSigner;
@@ -402,5 +404,19 @@ ok(str_contains($wsBlade, 'data-webssh-workspace')
     'v0.9.1 Network SSH Workspace view contains sidebar, draggable tabs, named workspaces, WS protocol alignment, and OTP prompt handler');
 ok(str_contains($bulkBlade, 'groupBaseUrl') && str_contains($bulkBlade, 'ensureDeviceCheckbox'),
     'v0.9.1 Bulk Runner dynamically fetches Device Group members server-side beyond the initial 400 devices');
+
+// 18. v0.10.0: Auto-pagination OS profiles, Bulk shell mode, and Enhanced SSH Diagnostics Timeline.
+ok(SessionInitProfiles::resolve('ios') === 'terminal length 0'
+    && SessionInitProfiles::resolve('junos') === 'set cli screen-length 0'
+    && SessionInitProfiles::resolve('procurve') === 'no page'
+    && SessionInitProfiles::resolve('fortigate') === ''
+    && SessionInitProfiles::resolve('aos8', ['aos8' => 'no paging']) === 'no paging',
+    'v0.10.0 SessionInitProfiles resolves safe OS pagination-disable commands and supports overrides');
+$pSettings = UserPreferences::normalizeSettings(['auto_disable_paging' => true, 'bell_mode' => 'sound']);
+ok($pSettings['auto_disable_paging'] === true && $pSettings['bell_mode'] === 'sound',
+    'v0.10.0 UserPreferences normalizes auto_disable_paging and bell_mode');
+ok(str_contains($bulkBlade, 'wssh-bulk-mode') && str_contains($bulkBlade, 'wssh-bulk-autopaging')
+    && str_contains($wsBlade, 'wssh-ws-diag-card') && str_contains($wsBlade, 'Possible cause:'),
+    'v0.10.0 UI includes Bulk execution mode / auto-pagination and Workspace Connection Diagnostics Timeline');
 
 echo "All librenms-webssh PHP unit tests passed.\n";

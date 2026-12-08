@@ -58,6 +58,13 @@
         .wssh-ws-termbar[hidden] { display:none!important; }
         .wssh-ws-banner { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:7px 12px; background:#231e24; border-bottom:1px solid #5a343b; color:#f3d2d6; font-size:12px; flex-shrink:0; position:relative; z-index:20; }
         .wssh-ws-banner[hidden] { display:none!important; }
+        .wssh-ws-diag { padding:10px 14px; background:#141821; border-bottom:1px solid #2b3240; color:#dce4f0; font-size:12px; flex-shrink:0; max-height:260px; overflow-y:auto; }
+        .wssh-ws-diag[hidden] { display:none!important; }
+        .wssh-ws-diag-step { display:flex; align-items:flex-start; gap:8px; padding:3px 0; }
+        .wssh-ws-diag-icon { width:16px; text-align:center; flex-shrink:0; font-weight:700; }
+        .wssh-ws-diag-icon.is-ok { color:#22c55e; }
+        .wssh-ws-diag-icon.is-error { color:#ef4444; }
+        .wssh-ws-diag-hint { margin-top:8px; padding:8px 10px; background:#1e1b22; border:1px solid #5a343b; border-radius:6px; color:#f3d2d6; font-size:11px; }
         .wssh-ws-sftp { padding:8px 12px; background:#1a202c; border-bottom:1px solid var(--ws-border); max-height:220px; overflow-y:auto; font-size:12px; flex-shrink:0; position:relative; z-index:20; }
         .wssh-ws-sftp[hidden] { display:none!important; }
         .wssh-ws-sftp table { width:100%; font-size:11px; border-collapse:collapse; margin-top:6px; }
@@ -328,7 +335,20 @@
                 {{-- Reconnect Banner --}}
                 <div class="wssh-ws-banner" id="wssh-ws-reconnect-bar" hidden>
                     <span id="wssh-ws-reconnect-msg">Session disconnected.</span>
-                    <button type="button" class="wssh-ws-btn is-active" id="wssh-ws-reconnect-btn"><i class="fa fa-refresh"></i> Reconnect</button>
+                    <div style="display:flex;gap:6px">
+                        <button type="button" class="wssh-ws-btn" id="wssh-ws-diag-toggle"><i class="fa fa-stethoscope"></i> Diagnostics</button>
+                        <button type="button" class="wssh-ws-btn is-active" id="wssh-ws-reconnect-btn"><i class="fa fa-refresh"></i> Reconnect</button>
+                    </div>
+                </div>
+
+                {{-- Connection Diagnostics Timeline --}}
+                <div class="wssh-ws-diag" id="wssh-ws-diag-card" hidden>
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+                        <strong style="font-size:12px"><i class="fa fa-stethoscope" style="color:#58a6ff"></i> Connection Diagnostics — <span id="wssh-ws-diag-host"></span></strong>
+                        <button type="button" class="wssh-ws-btn" id="wssh-ws-diag-close">×</button>
+                    </div>
+                    <div id="wssh-ws-diag-steps"></div>
+                    <div class="wssh-ws-diag-hint" id="wssh-ws-diag-hint" hidden></div>
                 </div>
 
                 {{-- Host Key Mismatch Banner --}}
@@ -614,6 +634,9 @@
             transcript: '',
             lastReason: '',
             lastError: '',
+            diagSteps: [],
+            diagHint: '',
+            diagOpen: false,
             pendingHostKey: null,
             lastConnectPayload: null,
             sftpPath: '.',
@@ -862,6 +885,28 @@
             reconnectBar.hidden = true;
         }
 
+        const diagCard = document.getElementById('wssh-ws-diag-card');
+        if (diagCard) {
+            diagCard.hidden = !active.diagOpen || active.diagSteps.length === 0;
+            if (!diagCard.hidden) {
+                document.getElementById('wssh-ws-diag-host').textContent = active.device.hostname + ' (' + active.device.host + ':' + active.device.port + ')';
+                document.getElementById('wssh-ws-diag-steps').innerHTML = active.diagSteps.map(st =>
+                    '<div class="wssh-ws-diag-step">' +
+                        '<span class="wssh-ws-diag-icon ' + (st.status === 'error' ? 'is-error' : 'is-ok') + '">' + (st.status === 'error' ? '✗' : '✓') + '</span>' +
+                        '<div><strong>' + escapeHtml(st.label) + '</strong> <span style="color:#8b9bb4">(' + Number(st.ms || 0) + ' ms)</span>' +
+                        (st.detail ? '<div style="color:#94a3b8;font-size:11px">' + escapeHtml(st.detail) + '</div>' : '') + '</div>' +
+                    '</div>'
+                ).join('');
+                const hintEl = document.getElementById('wssh-ws-diag-hint');
+                if (active.diagHint) {
+                    hintEl.innerHTML = '<strong>Possible cause:</strong> ' + escapeHtml(active.diagHint);
+                    hintEl.hidden = false;
+                } else {
+                    hintEl.hidden = true;
+                }
+            }
+        }
+
         if (active.pendingHostKey) {
             hostkeyMsg.textContent = 'Host key mismatch for ' + active.device.host + ' — expected ' + active.pendingHostKey.expected + ', got ' + active.pendingHostKey.actual;
             hostkeyBar.hidden = false;
@@ -940,6 +985,9 @@
         disconnectSession(s);
         s.state = 'connecting';
         s.lastError = '';
+        s.diagSteps = [];
+        s.diagHint = '';
+        s.diagOpen = false;
         s.pendingHostKey = null;
         s.device.username = sshUser;
         s.device.port = port;
@@ -948,6 +996,7 @@
         syncUi();
         s.term.writeln('\x1b[36mConnecting to ' + s.device.hostname + ' (' + s.device.host + ':' + port + ')…\x1b[0m');
 
+        const authStartMs = Date.now();
         try {
             const ticketRes = await fetch(s.device.ticket_url, {
                 method: 'POST',
@@ -964,14 +1013,23 @@
             });
             const tData = await ticketRes.json();
             if (!ticketRes.ok || !tData.ticket) {
+                s.diagSteps.push({ step: 'authz', label: 'LibreNMS authorization', status: 'error', ms: Date.now() - authStartMs, detail: tData.error || ('HTTP ' + ticketRes.status) });
+                s.diagHint = 'Verify your LibreNMS role permissions and WEBSSH_SECRET configuration.';
+                s.diagOpen = true;
                 throw new Error(tData.error || ('Ticket request failed (HTTP ' + ticketRes.status + ')'));
             }
+            s.diagSteps.push({ step: 'authz', label: 'LibreNMS authorization', status: 'ok', ms: Date.now() - authStartMs, detail: 'Ticket minted' });
 
+            const wsStartMs = Date.now();
             const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
             const wsUrl = wsProto + '//' + window.location.host + (tData.ws_path || defaultWsPath) + '?ticket=' + encodeURIComponent(tData.ticket);
             const ws = new WebSocket(wsUrl);
             s.ws = ws;
             s.jumpLabel = tData.jump ? (tData.jump.host + ':' + tData.jump.port) : '';
+
+            ws.addEventListener('open', () => {
+                s.diagSteps.push({ step: 'ws', label: 'WebSocket handshake', status: 'ok', ms: Date.now() - wsStartMs, detail: 'Connected to proxy' });
+            });
 
             ws.addEventListener('message', (ev) => {
                 let msg;
@@ -1046,9 +1104,16 @@
                     requestSftpList(s, s.sftpPath);
                 } else if (msg.type === 'sftp_error') {
                     document.getElementById('wssh-ws-sftp-status').textContent = 'SFTP error: ' + (msg.message || 'failed');
+                } else if (msg.type === 'diag') {
+                    s.diagSteps.push({ step: msg.step, label: msg.label, status: msg.status, ms: msg.ms, detail: msg.detail });
+                    if (msg.hint) s.diagHint = msg.hint;
+                    if (msg.status === 'error') s.diagOpen = true;
+                    if (s.id === activeId) syncUi();
                 } else if (msg.type === 'error') {
                     s.state = 'error';
                     s.lastError = msg.message || 'SSH connection error.';
+                    if (msg.hint) s.diagHint = msg.hint;
+                    s.diagOpen = true;
                     s.term.writeln('\r\n\x1b[31m[Error: ' + s.lastError + ']\x1b[0m');
                     syncUi();
                 } else if (msg.type === 'closed') {
@@ -1312,6 +1377,8 @@
     document.getElementById('wssh-ws-jump')?.addEventListener('change', syncJumpCredsVisibility);
     connectForm.addEventListener('submit', (e) => { e.preventDefault(); connectActive(false); });
     document.getElementById('wssh-ws-reconnect-btn').addEventListener('click', () => connectActive(false));
+    document.getElementById('wssh-ws-diag-toggle')?.addEventListener('click', () => { const s = getActive(); if (s) { s.diagOpen = !s.diagOpen; syncUi(); } });
+    document.getElementById('wssh-ws-diag-close')?.addEventListener('click', () => { const s = getActive(); if (s) { s.diagOpen = false; syncUi(); } });
     document.getElementById('wssh-ws-trust-hostkey')?.addEventListener('click', () => connectActive(true));
     document.getElementById('wssh-ws-disconnect-btn').addEventListener('click', () => { disconnectSession(getActive()); syncUi(); });
     document.getElementById('wssh-ws-popout-btn').addEventListener('click', () => {
