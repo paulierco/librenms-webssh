@@ -419,4 +419,15 @@ ok(str_contains($bulkBlade, 'wssh-bulk-mode') && str_contains($bulkBlade, 'wssh-
     && str_contains($wsBlade, 'wssh-ws-diag-card') && str_contains($wsBlade, 'Possible cause:'),
     'v0.10.0 UI includes Bulk execution mode / auto-pagination and Workspace Connection Diagnostics Timeline');
 
+// 19. v0.11.0: Terminal UX Pack checks.
+ok(str_contains($wsBlade, 'confirmSafePaste')
+    && str_contains($wsBlade, 'wssh-ws-rtt-badge')
+    && str_contains($wsBlade, 'wssh-ws-find-all')
+    && str_contains($wsBlade, 'wssh-ws-history-bar')
+    && str_contains($wsBlade, 'wssh-ws-bookmark-btn')
+    && str_contains($wsBlade, 'wssh-ws-ts-btn')
+    && str_contains($wsBlade, 'playBellChime')
+    && str_contains($wsBlade, '-selection.log'),
+    'v0.11.0 Terminal UX Pack controls present (paste guard, RTT badge, all-tabs search, history, bookmarks, timestamps, bell, selection export)');
+
 echo "All librenms-webssh PHP unit tests passed.\n";

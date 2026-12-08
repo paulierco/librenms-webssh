@@ -44,6 +44,16 @@
         .wssh-ws-tab { display:inline-flex; align-items:center; gap:6px; padding:4px 8px; border-radius:5px; border:1px solid transparent; background:#191f2b; color:#9aa7bd; font-size:12px; cursor:grab; white-space:nowrap; user-select:none; }
         .wssh-ws-tab:hover { background:#232b3a; color:#dce4f0; }
         .wssh-ws-tab.is-active { background:#232c3e; border-color:#58a6ff; color:#fff; font-weight:600; }
+        .wssh-ws-tab.is-bell { animation:wsshBellPulse 1s ease-in-out 3; border-color:#f59e0b; }
+        @keyframes wsshBellPulse { 0%,100% { background:#191f2b; } 50% { background:#4b3614; } }
+        .wssh-ws-rtt { font-size:10px; padding:1px 6px; border-radius:999px; background:#14281d; color:#4ade80; font-variant-numeric:tabular-nums; }
+        .wssh-ws-rtt.is-warn { background:#332611; color:#fbbf24; }
+        .wssh-ws-rtt.is-slow { background:#3b181d; color:#f87171; }
+        .wssh-ws-histbar { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:6px 12px; background:#161c27; border-bottom:1px solid var(--ws-border); font-size:12px; flex-shrink:0; }
+        .wssh-ws-histbar[hidden] { display:none!important; }
+        .wssh-ws-hist-list { display:flex; flex-wrap:wrap; gap:4px; max-height:74px; overflow-y:auto; width:100%; }
+        .wssh-ws-hist-pill { background:#232b3a; color:#dce4f0; border:1px solid #364154; border-radius:4px; padding:2px 7px; font-size:11px; font-family:monospace; cursor:pointer; }
+        .wssh-ws-hist-pill:hover { background:#2f3c52; border-color:#58a6ff; }
         .wssh-ws-tab.is-drag-over { border-color:#f59e0b; box-shadow:inset 2px 0 0 #f59e0b; }
         .wssh-ws-tab .wssh-dot { width:7px; height:7px; border-radius:50%; background:#64748b; display:inline-block; }
         .wssh-ws-tab[data-state="connected"] .wssh-dot { background:#22c55e; }
@@ -282,31 +292,48 @@
                         <span id="wssh-ws-active-meta" style="color:#8b9bb4;font-size:11px"></span>
                         <span id="wssh-ws-jump-badge" class="label label-info" style="display:none;font-size:10px"></span>
                         <span id="wssh-ws-fp-badge" style="display:none;font-size:10px;color:#94a3b8;font-family:monospace"></span>
+                        <span id="wssh-ws-rtt-badge" class="wssh-ws-rtt" style="display:none" title="WebSocket/proxy round-trip latency"></span>
                         <span id="wssh-ws-watch-badge" class="label label-warning" style="display:none;font-size:10px"></span>
                         <span id="wssh-ws-timer" style="font-size:11px;color:#8b9bb4;font-variant-numeric:tabular-nums"></span>
                     </div>
                     <div class="wssh-ws-topbar-group">
-                        <select id="wssh-ws-snippets" class="wssh-ws-select" style="max-width:170px">
+                        <select id="wssh-ws-snippets" class="wssh-ws-select" style="max-width:155px">
                             <option value="">Quick commands…</option>
                         </select>
-                        <button type="button" class="wssh-ws-btn" id="wssh-ws-find-btn" title="Search terminal (Ctrl+F)"><i class="fa fa-search"></i></button>
-                        <button type="button" class="wssh-ws-btn" id="wssh-ws-paste-btn" title="Paste from clipboard"><i class="fa fa-clipboard"></i></button>
-                        <button type="button" class="wssh-ws-btn" id="wssh-ws-font-dec" title="Decrease font size">A−</button>
-                        <button type="button" class="wssh-ws-btn" id="wssh-ws-font-inc" title="Increase font size">A+</button>
+                        <button type="button" class="wssh-ws-btn" id="wssh-ws-history-btn" title="Searchable command history (Ctrl+Shift+H)"><i class="fa fa-history"></i></button>
+                        <button type="button" class="wssh-ws-btn" id="wssh-ws-bookmark-btn" title="Bookmark current terminal line"><i class="fa fa-bookmark-o"></i></button>
+                        <select id="wssh-ws-bookmarks" class="wssh-ws-select" style="max-width:125px;display:none" title="Jump to bookmarked output line">
+                            <option value="">Bookmarks…</option>
+                        </select>
+                        <button type="button" class="wssh-ws-btn" id="wssh-ws-ts-btn" title="Toggle [HH:MM:SS] timestamps in downloaded logs"><i class="fa fa-clock-o"></i></button>
+                        <button type="button" class="wssh-ws-btn" id="wssh-ws-find-btn" title="Search terminal or all open tabs (Ctrl+F)"><i class="fa fa-search"></i></button>
+                        <button type="button" class="wssh-ws-btn" id="wssh-ws-paste-btn" title="Paste from clipboard (with multi-line safety confirmation)"><i class="fa fa-clipboard"></i></button>
+                        <button type="button" class="wssh-ws-btn" id="wssh-ws-font-dec" title="Decrease font size (workspace-wide)">A−</button>
+                        <button type="button" class="wssh-ws-btn" id="wssh-ws-font-inc" title="Increase font size (workspace-wide)">A+</button>
                         <button type="button" class="wssh-ws-btn" id="wssh-ws-sftp-btn" title="SFTP File Manager"><i class="fa fa-folder-open-o"></i> Files</button>
                         <button type="button" class="wssh-ws-btn" id="wssh-ws-clear-btn" title="Clear terminal">Clear</button>
-                        <button type="button" class="wssh-ws-btn" id="wssh-ws-log-btn" title="Download session log"><i class="fa fa-download"></i></button>
+                        <button type="button" class="wssh-ws-btn" id="wssh-ws-log-btn" title="Download selected text (if highlighted) or full session log"><i class="fa fa-download"></i></button>
                         <button type="button" class="wssh-ws-btn" id="wssh-ws-popout-btn" title="Open device in separate browser window"><i class="fa fa-external-link"></i></button>
                         <button type="button" class="wssh-ws-btn is-danger" id="wssh-ws-disconnect-btn" title="Disconnect active tab"><i class="fa fa-power-off"></i> Disconnect</button>
                     </div>
                 </div>
 
-                {{-- Terminal Search Bar --}}
+                {{-- Terminal Search Bar (current tab + across all open tabs) --}}
                 <div class="wssh-ws-searchbar" id="wssh-ws-searchbar" hidden>
                     <input id="wssh-ws-find-input" type="text" class="wssh-ws-input" placeholder="Search terminal output…" style="width:220px">
                     <button type="button" class="wssh-ws-btn" id="wssh-ws-find-prev">Prev</button>
                     <button type="button" class="wssh-ws-btn" id="wssh-ws-find-next">Next</button>
+                    <button type="button" class="wssh-ws-btn" id="wssh-ws-find-all" title="Search across all open terminal tabs">Search all tabs</button>
                     <button type="button" class="wssh-ws-btn" id="wssh-ws-find-close">×</button>
+                    <div id="wssh-ws-find-all-results" style="display:flex;flex-wrap:wrap;gap:4px;width:100%" hidden></div>
+                </div>
+
+                {{-- Searchable Command History Bar --}}
+                <div class="wssh-ws-histbar" id="wssh-ws-history-bar" hidden>
+                    <input id="wssh-ws-history-filter" type="text" class="wssh-ws-input" placeholder="Filter command history…" style="width:220px">
+                    <span style="font-size:11px;color:#8b9bb4">Click a command to run it on the active tab</span>
+                    <button type="button" class="wssh-ws-btn" id="wssh-ws-history-close" style="margin-left:auto">×</button>
+                    <div class="wssh-ws-hist-list" id="wssh-ws-history-list"></div>
                 </div>
 
                 {{-- SFTP Drawer --}}
@@ -420,6 +447,42 @@
     const scrollbackLines = Number(serverSettings.scrollback || 20000);
     const copyOnSelect = Boolean(serverSettings.copy_on_select ?? true);
     const dangerGuard = Boolean(serverSettings.danger_guard ?? true);
+    const bellMode = String(serverSettings.bell_mode || 'visual');
+    let timestampLogs = false;
+    const TAB_COLORS = ['', '#ef4444', '#f59e0b', '#22c55e', '#3b82f6', '#a855f7'];
+    let cmdHistory = [];
+    try { cmdHistory = JSON.parse(localStorage.getItem('webssh_cmd_history') || '[]'); if (!Array.isArray(cmdHistory)) cmdHistory = []; } catch { cmdHistory = []; }
+    function recordCommandHistory(cmd) {
+        const clean = String(cmd || '').trim();
+        if (!clean || clean.length < 2 || clean.length > 300) return;
+        if (/(password|secret|passphrase|token)/i.test(clean)) return;
+        cmdHistory = [clean, ...cmdHistory.filter(c => c !== clean)].slice(0, 150);
+        try { localStorage.setItem('webssh_cmd_history', JSON.stringify(cmdHistory)); } catch {}
+    }
+    function playBellChime() {
+        try {
+            const ctx = new (window.AudioContext || window.webkitAudioContext)();
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.value = 660;
+            gain.gain.value = 0.06;
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start();
+            osc.stop(ctx.currentTime + 0.12);
+        } catch {}
+    }
+    function confirmSafePaste(text) {
+        const lines = String(text || '').split(/\r?\n/);
+        if (dangerGuard && DANGER_RE.test(text)) {
+            return window.confirm('WARNING: Pasted text contains a potentially destructive command (' + lines.length + ' lines).\n\nPreview:\n' + lines.slice(0, 4).join('\n') + '\n\nPaste anyway?');
+        }
+        if (lines.length > 5 || text.length > 500) {
+            return window.confirm('Large multi-line paste (' + lines.length + ' lines, ' + text.length + ' chars).\n\nPreview:\n' + lines.slice(0, 4).join('\n') + '\n…\n\nPaste into terminal?');
+        }
+        return true;
+    }
     const themeKey = String(serverSettings.theme || 'iterm2-dark');
     const activeTheme = (themeKey === 'custom' && customThemeData) ? customThemeData : (THEME_PALETTES[themeKey] || THEME_PALETTES['iterm2-dark']);
 
@@ -632,6 +695,14 @@
             jumpLabel: '',
             watchers: [],
             transcript: '',
+            timestampedLines: [],
+            customLabel: '',
+            tabColor: '',
+            bellActive: false,
+            rttMs: null,
+            lastPingAt: 0,
+            bookmarks: [],
+            cmdBuf: '',
             lastReason: '',
             lastError: '',
             diagSteps: [],
@@ -651,6 +722,14 @@
         });
 
         term.onData((data) => {
+            if (data === '\r' || data === '\n') {
+                if (session.cmdBuf.trim()) recordCommandHistory(session.cmdBuf);
+                session.cmdBuf = '';
+            } else if (data === '\x7f' || data === '\b') {
+                session.cmdBuf = session.cmdBuf.slice(0, -1);
+            } else if (data.length === 1 && data >= ' ' && data <= '~') {
+                session.cmdBuf = (session.cmdBuf + data).slice(0, 300);
+            }
             if (broadcastCb.checked) {
                 sessions.forEach(s => {
                     if (s.state === 'connected' && s.ws && s.ws.readyState === WebSocket.OPEN) {
@@ -660,6 +739,15 @@
             } else if (session.state === 'connected' && session.ws && session.ws.readyState === WebSocket.OPEN) {
                 session.ws.send(JSON.stringify({ type: 'input', data }));
             }
+        });
+
+        term.onBell(() => {
+            if (bellMode === 'off') return;
+            if (session.id !== activeId) {
+                session.bellActive = true;
+                renderTabs();
+            }
+            if (bellMode === 'sound') playBellChime();
         });
 
         term.onSelectionChange(() => {
@@ -725,21 +813,34 @@
         tabsEl.innerHTML = '';
         sessions.forEach(s => {
             const tab = document.createElement('div');
-            tab.className = 'wssh-ws-tab' + (s.id === activeId ? ' is-active' : '');
+            tab.className = 'wssh-ws-tab' + (s.id === activeId ? ' is-active' : '') + (s.bellActive ? ' is-bell' : '');
             tab.dataset.state = s.state;
             tab.dataset.tabId = s.id;
+            if (s.tabColor) tab.style.borderTop = '2px solid ' + s.tabColor;
             tab.setAttribute('draggable', 'true');
             tab.setAttribute('role', 'tab');
+            tab.title = 'Double-click to rename or recolor tab';
             tab.innerHTML =
                 '<span class="wssh-dot"></span>' +
-                '<span>' + escapeHtml(s.device.hostname) + '</span>' +
+                '<span>' + escapeHtml(s.customLabel || s.device.hostname) + '</span>' +
                 '<a href="' + escapeHtml(s.device.ssh_url) + '" target="_blank" rel="noopener" class="wssh-ws-tab-act" title="Open in separate browser window"><i class="fa fa-external-link"></i></a>' +
                 '<button type="button" class="wssh-ws-tab-act" data-close-tab="' + s.id + '" title="Close tab">×</button>';
 
             tab.addEventListener('click', (e) => {
                 if (e.target.closest('a') || e.target.closest('[data-close-tab]')) return;
                 activeId = s.id;
+                s.bellActive = false;
                 syncUi();
+            });
+            tab.addEventListener('dblclick', (e) => {
+                if (e.target.closest('a') || e.target.closest('[data-close-tab]')) return;
+                const nextName = window.prompt('Custom tab name (leave blank for hostname):', s.customLabel || s.device.hostname);
+                if (nextName !== null) {
+                    s.customLabel = nextName.trim() === s.device.hostname ? '' : nextName.trim().slice(0, 40);
+                }
+                const nextIdx = (TAB_COLORS.indexOf(s.tabColor) + 1) % TAB_COLORS.length;
+                s.tabColor = TAB_COLORS[nextIdx];
+                renderTabs();
             });
             tab.querySelector('[data-close-tab]').addEventListener('click', (e) => {
                 e.stopPropagation();
@@ -872,6 +973,26 @@
         if (active.jumpLabel) { jb.textContent = '⇄ via ' + active.jumpLabel; jb.style.display = ''; } else { jb.style.display = 'none'; }
         const fb = document.getElementById('wssh-ws-fp-badge');
         if (active.hostKeyFp) { fb.textContent = '🔒 ' + active.hostKeyFp; fb.style.display = ''; } else { fb.style.display = 'none'; }
+        const rb = document.getElementById('wssh-ws-rtt-badge');
+        if (rb) {
+            if (active.state === 'connected' && active.rttMs !== null) {
+                rb.textContent = active.rttMs + ' ms';
+                rb.className = 'wssh-ws-rtt' + (active.rttMs >= 150 ? ' is-slow' : (active.rttMs >= 60 ? ' is-warn' : ''));
+                rb.style.display = '';
+            } else {
+                rb.style.display = 'none';
+            }
+        }
+        const bmSel = document.getElementById('wssh-ws-bookmarks');
+        if (bmSel) {
+            if (active.bookmarks.length > 0) {
+                bmSel.style.display = '';
+                bmSel.innerHTML = '<option value="">Bookmarks (' + active.bookmarks.length + ')…</option>' +
+                    active.bookmarks.map((b, i) => '<option value="' + i + '">' + escapeHtml(b.label) + '</option>').join('');
+            } else {
+                bmSel.style.display = 'none';
+            }
+        }
         const wb = document.getElementById('wssh-ws-watch-badge');
         if (active.watchers.length > 0) { wb.textContent = '👁 ' + active.watchers.join(', '); wb.style.display = ''; } else { wb.style.display = 'none'; }
         document.getElementById('wssh-ws-disconnect-btn').disabled = active.state !== 'connected' && active.state !== 'connecting';
@@ -1063,9 +1184,15 @@
                     if (document.getElementById('wssh-ws-jump-pass')) document.getElementById('wssh-ws-jump-pass').value = '';
                     s.pingTimer = setInterval(() => {
                         if (ws.readyState === WebSocket.OPEN) {
+                            s.lastPingAt = performance.now();
                             ws.send(JSON.stringify({ type: 'ping' }));
                         }
-                    }, 25000);
+                    }, 15000);
+                } else if (msg.type === 'pong') {
+                    if (s.lastPingAt > 0) {
+                        s.rttMs = Math.max(1, Math.round(performance.now() - s.lastPingAt));
+                        if (s.id === activeId) syncUi();
+                    }
                 } else if (msg.type === 'kbd_interactive' && Array.isArray(msg.prompts)) {
                     const header = [msg.name, msg.instructions].filter(Boolean).join('\n');
                     const answers = msg.prompts.map((p) => {
@@ -1078,11 +1205,19 @@
                     s.term.write(msg.data);
                     s.transcript += msg.data;
                     if (s.transcript.length > 500000) s.transcript = s.transcript.slice(-500000);
+                    const nowStr = new Date().toTimeString().slice(0, 8);
+                    const cleanChunk = msg.data.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\r/g, '');
+                    cleanChunk.split('\n').forEach((ln) => {
+                        if (ln !== '') s.timestampedLines.push('[' + nowStr + '] ' + ln);
+                    });
+                    if (s.timestampedLines.length > 10000) s.timestampedLines = s.timestampedLines.slice(-10000);
                 } else if (msg.type === 'connected') {
                     s.state = 'connected';
                     s.connectedAt = Date.now();
                     s.sessionId = msg.session_id || '';
                     s.term.reset();
+                    s.lastPingAt = performance.now();
+                    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'ping' }));
                     syncUi();
                     s.term.focus();
                 } else if (msg.type === 'hostkey') {
@@ -1404,6 +1539,7 @@
         if (dangerGuard && DANGER_RE.test(cmd) && !window.confirm('Dangerous command detected:\n\n' + cmd + '\n\nSend anyway?')) {
             return;
         }
+        recordCommandHistory(cmd);
         const payload = cmd + '\n';
         if (broadcastCb.checked) {
             sessions.forEach(x => { if (x.state === 'connected' && x.ws) x.ws.send(JSON.stringify({ type: 'input', data: payload })); });
@@ -1419,13 +1555,85 @@
         try {
             const text = await navigator.clipboard.readText();
             if (!text) return;
-            if (dangerGuard && DANGER_RE.test(text) && !window.confirm('Clipboard contains a potentially destructive command. Paste anyway?')) return;
+            if (!confirmSafePaste(text)) return;
             s.ws.send(JSON.stringify({ type: 'input', data: text }));
             s.term.focus();
         } catch (_) {
             showToast('Clipboard permission denied.');
         }
     });
+
+    // Guard direct browser paste into terminal viewport for large multi-line pastes
+    viewportEl.addEventListener('paste', (e) => {
+        const text = e.clipboardData ? e.clipboardData.getData('text') : '';
+        if (!text) return;
+        const lines = text.split(/\r?\n/);
+        if ((lines.length > 5 || text.length > 500 || (dangerGuard && DANGER_RE.test(text))) && !confirmSafePaste(text)) {
+            e.preventDefault();
+            e.stopPropagation();
+        }
+    }, true);
+
+    document.getElementById('wssh-ws-bookmark-btn').addEventListener('click', () => {
+        const s = getActive();
+        if (!s || !s.opened) return;
+        const line = s.term.buffer.active.baseY + s.term.buffer.active.cursorY;
+        const ts = new Date().toTimeString().slice(0, 8);
+        const label = window.prompt('Bookmark label:', 'Marker @ ' + ts);
+        if (label === null) return;
+        s.bookmarks.push({ line, label: (label.trim() || ('Marker @ ' + ts)).slice(0, 48) });
+        syncUi();
+        showToast('Bookmarked line ' + line);
+    });
+    document.getElementById('wssh-ws-bookmarks').addEventListener('change', (e) => {
+        const idx = Number(e.target.value);
+        e.target.value = '';
+        const s = getActive();
+        if (!s || Number.isNaN(idx) || !s.bookmarks[idx]) return;
+        s.term.scrollToLine(s.bookmarks[idx].line);
+        s.term.focus();
+    });
+
+    document.getElementById('wssh-ws-ts-btn').addEventListener('click', (e) => {
+        timestampLogs = !timestampLogs;
+        e.currentTarget.classList.toggle('is-active', timestampLogs);
+        showToast(timestampLogs ? 'Timestamped log export ON' : 'Timestamped log export OFF');
+    });
+
+    // Searchable command history bar
+    const histBar = document.getElementById('wssh-ws-history-bar');
+    const histFilter = document.getElementById('wssh-ws-history-filter');
+    const histList = document.getElementById('wssh-ws-history-list');
+    function renderCommandHistory() {
+        const q = (histFilter.value || '').trim().toLowerCase();
+        const items = cmdHistory.filter(c => !q || c.toLowerCase().includes(q)).slice(0, 40);
+        histList.innerHTML = '';
+        if (items.length === 0) {
+            histList.innerHTML = '<span style="font-size:11px;color:#64748b">No matching commands yet.</span>';
+            return;
+        }
+        items.forEach((cmd) => {
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'wssh-ws-hist-pill';
+            b.textContent = cmd;
+            b.addEventListener('click', () => {
+                const s = getActive();
+                if (!s || s.state !== 'connected' || !s.ws) { showToast('Connect to a device first.'); return; }
+                if (dangerGuard && DANGER_RE.test(cmd) && !window.confirm('Run potentially dangerous command?\n\n' + cmd)) return;
+                s.ws.send(JSON.stringify({ type: 'input', data: cmd + '\n' }));
+                histBar.hidden = true;
+                s.term.focus();
+            });
+            histList.appendChild(b);
+        });
+    }
+    document.getElementById('wssh-ws-history-btn').addEventListener('click', () => {
+        histBar.hidden = !histBar.hidden;
+        if (!histBar.hidden) { renderCommandHistory(); histFilter.focus(); }
+    });
+    document.getElementById('wssh-ws-history-close').addEventListener('click', () => { histBar.hidden = true; });
+    histFilter.addEventListener('input', renderCommandHistory);
 
     document.getElementById('wssh-ws-font-dec').addEventListener('click', () => {
         currentFontSize = Math.max(10, currentFontSize - 1);
@@ -1441,29 +1649,72 @@
     document.getElementById('wssh-ws-log-btn').addEventListener('click', () => {
         const s = getActive();
         if (!s) return;
-        const clean = s.transcript.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '');
-        const blob = new Blob([clean], { type: 'text/plain;charset=utf-8' });
+        const selected = s.term.getSelection();
+        const isSel = Boolean(selected && selected.trim());
+        const content = isSel
+            ? selected
+            : (timestampLogs && s.timestampedLines.length > 0
+                ? s.timestampedLines.join('\n')
+                : s.transcript.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, ''));
+        const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = (s.device.hostname || 'session') + '-webssh.log';
+        a.download = (s.customLabel || s.device.hostname || 'session') + (isSel ? '-selection.log' : (timestampLogs ? '-timestamped.log' : '-webssh.log'));
         document.body.appendChild(a);
         a.click();
         a.remove();
         URL.revokeObjectURL(url);
+        showToast(isSel ? 'Downloaded selected output' : 'Downloaded session log');
     });
 
-    // Terminal search
+    // Terminal search (current tab + across all open tabs)
     const findInput = document.getElementById('wssh-ws-find-input');
+    const findAllRes = document.getElementById('wssh-ws-find-all-results');
     document.getElementById('wssh-ws-find-btn').addEventListener('click', () => { searchBar.hidden = !searchBar.hidden; if (!searchBar.hidden) findInput.focus(); });
-    document.getElementById('wssh-ws-find-close').addEventListener('click', () => { searchBar.hidden = true; });
+    document.getElementById('wssh-ws-find-close').addEventListener('click', () => { searchBar.hidden = true; findAllRes.hidden = true; });
     document.getElementById('wssh-ws-find-next').addEventListener('click', () => { const s = getActive(); if (s && findInput.value) s.searchAddon.findNext(findInput.value); });
     document.getElementById('wssh-ws-find-prev').addEventListener('click', () => { const s = getActive(); if (s && findInput.value) s.searchAddon.findPrevious(findInput.value); });
+    document.getElementById('wssh-ws-find-all').addEventListener('click', () => {
+        const q = (findInput.value || '').trim().toLowerCase();
+        if (!q) return;
+        findAllRes.innerHTML = '';
+        let totalTabs = 0;
+        sessions.forEach((s) => {
+            const plain = s.transcript.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').toLowerCase();
+            let count = 0;
+            let pos = 0;
+            while ((pos = plain.indexOf(q, pos)) !== -1) { count += 1; pos += q.length; }
+            if (count > 0) {
+                totalTabs += 1;
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'wssh-ws-hist-pill';
+                btn.textContent = (s.customLabel || s.device.hostname) + ' (' + count + ')';
+                btn.addEventListener('click', () => {
+                    activeId = s.id;
+                    syncUi();
+                    requestAnimationFrame(() => s.searchAddon.findNext(findInput.value));
+                });
+                findAllRes.appendChild(btn);
+            }
+        });
+        if (totalTabs === 0) {
+            findAllRes.innerHTML = '<span style="font-size:11px;color:#8b9bb4">No matches across open tabs.</span>';
+        }
+        findAllRes.hidden = false;
+    });
     findInput.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') { const s = getActive(); if (s && findInput.value) s.searchAddon.findNext(findInput.value); }
-        if (e.key === 'Escape') searchBar.hidden = true;
+        if (e.key === 'Escape') { searchBar.hidden = true; findAllRes.hidden = true; }
     });
     document.addEventListener('keydown', (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'h' && getActive()) {
+            e.preventDefault();
+            histBar.hidden = !histBar.hidden;
+            if (!histBar.hidden) { renderCommandHistory(); histFilter.focus(); }
+            return;
+        }
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && getActive()) {
             e.preventDefault();
             searchBar.hidden = false;

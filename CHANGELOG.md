@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.11.0
+
+- **Terminal UX Pack (Network SSH Workspace & Settings):**
+  - **Multi-line paste safety confirmation:** Prompts with line count and preview before pasting >5 lines or >500 chars (plus Danger Guard check), both via the Paste button and direct terminal paste.
+  - **Live SSH latency indicator (`ms`):** Color-coded RTT pill measured from WebSocket `ping`/`pong` round-trips.
+  - **Download selected output & timestamped logs:** Downloads only highlighted text when a selection is active (`-selection.log`), or full log with optional `[HH:MM:SS]` timestamps.
+  - **Custom tab names & color tags:** Double-click any Workspace tab to assign a custom label and color accent.
+  - **Search across all open terminals:** Click **Search all tabs** in the `Ctrl+F` bar to scan all open sessions and jump directly to matching tabs.
+  - **Searchable command history (`Ctrl+Shift+H`):** Filter and re-run previous commands with one click.
+  - **Terminal output bookmarks:** Drop named markers at any scroll position and jump back instantly.
+  - **Configurable bell notifications:** Choose *Off*, *Visual tab flash*, or *Visual + subtle beep* in **My Settings**.
+
 ## v0.10.0
 
 - **Auto-Pagination Management (`SessionInitProfiles` & Proxy):**
