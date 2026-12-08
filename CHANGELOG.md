@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.13.2
+
+- **Workspace Full-Pane Drag Outline & Resizable Splitters:**
+  - Dragging a terminal pane header now shows the **entire terminal pane** as the drag preview (`setDragImage(paneEl, ...)`) with an active drag outline on the source pane and dashed amber drop-target highlight on the destination pane.
+  - Added draggable **column & row resize splitters** in **Split** and **2×2 Grid** modes (`20%–80%`, double-click to reset to `50/50`) that live-refit all xterm.js terminals as you drag.
+
 ## v0.13.1
 
 - **Drag-and-Drop Terminal Pane Rearrangement (Workspace Split & 2×2 Grid):**

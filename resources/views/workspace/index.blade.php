@@ -96,7 +96,13 @@
         .wssh-ws-viewport.layout-grid { display:grid; grid-template-columns:1fr 1fr; grid-template-rows:1fr 1fr; gap:6px; }
         .wssh-ws-pane { display:flex; flex-direction:column; width:100%; height:100%; min-width:0; min-height:0; border:1px solid #262e3d; border-radius:6px; overflow:hidden; background:#151921; }
         .wssh-ws-pane.is-focused { border-color:#58a6ff; }
-        .wssh-ws-pane.is-drop-target { outline:2px dashed #f59e0b; outline-offset:-2px; }
+        .wssh-ws-pane.is-dragging { opacity:.45; outline:2px solid #58a6ff; outline-offset:-2px; }
+        .wssh-ws-pane.is-drop-target { outline:2px dashed #f59e0b; outline-offset:-2px; background:#1c2333; }
+        .wssh-ws-resizer { position:absolute; z-index:15; background:transparent; transition:background .15s ease; }
+        .wssh-ws-resizer:hover, .wssh-ws-resizer.is-active { background:rgba(88,166,255,.55); }
+        .wssh-ws-resizer-x { top:6px; bottom:6px; width:8px; cursor:col-resize; border-radius:4px; }
+        .wssh-ws-resizer-y { left:6px; right:6px; height:8px; cursor:row-resize; border-radius:4px; }
+        .wssh-ws-resizer[hidden] { display:none!important; }
         .wssh-ws-pane-head { display:none; align-items:center; justify-content:space-between; gap:6px; padding:4px 8px; background:#1a202c; border-bottom:1px solid #262e3d; font-size:11px; color:#cbd5e1; flex-shrink:0; cursor:grab; user-select:none; }
         .wssh-ws-pane-head:active { cursor:grabbing; }
         .wssh-ws-viewport.layout-split .wssh-ws-pane-head, .wssh-ws-viewport.layout-grid .wssh-ws-pane-head { display:flex; }
@@ -421,6 +427,8 @@
 
                 {{-- Multi-Pane Terminal Viewport --}}
                 <div class="wssh-ws-viewport" id="wssh-ws-viewport">
+                    <div class="wssh-ws-resizer wssh-ws-resizer-x" id="wssh-ws-resizer-x" title="Drag to resize columns (double-click to reset 50/50)" hidden></div>
+                    <div class="wssh-ws-resizer wssh-ws-resizer-y" id="wssh-ws-resizer-y" title="Drag to resize rows (double-click to reset 50/50)" hidden></div>
                     <div class="wssh-ws-empty" id="wssh-ws-empty">
                         <i class="fa fa-terminal" style="font-size:32px;color:#364154;margin-bottom:10px"></i>
                         <h4 style="color:#e2e8f0;margin:0 0 6px">Network SSH Workspace</h4>
@@ -570,6 +578,8 @@
     let activeId = null;
     let nextTabSeq = 1;
     let layoutMode = 'single'; // single | split | grid
+    let splitColPct = 50;
+    let splitRowPct = 50;
     let dragSrcId = null;
     let toastTimer = null;
     let snapshots = [];
@@ -857,9 +867,14 @@
             dragSrcId = session.id;
             e.dataTransfer.effectAllowed = 'move';
             e.dataTransfer.setData('text/plain', session.id);
+            if (typeof e.dataTransfer.setDragImage === 'function') {
+                e.dataTransfer.setDragImage(paneEl, 24, 16);
+            }
+            paneEl.classList.add('is-dragging');
         });
         paneHead.addEventListener('dragend', () => {
             dragSrcId = null;
+            paneEl.classList.remove('is-dragging');
             viewportEl.querySelectorAll('.is-drop-target').forEach(el => el.classList.remove('is-drop-target'));
         });
         paneEl.addEventListener('dragover', (e) => {
@@ -1097,8 +1112,26 @@
         emptyEl.style.display = sessions.length === 0 ? '' : 'none';
 
         viewportEl.classList.remove('layout-split', 'layout-grid');
-        if (layoutMode === 'split') viewportEl.classList.add('layout-split');
-        if (layoutMode === 'grid') viewportEl.classList.add('layout-grid');
+        const resX = document.getElementById('wssh-ws-resizer-x');
+        const resY = document.getElementById('wssh-ws-resizer-y');
+        if (layoutMode === 'split') {
+            viewportEl.classList.add('layout-split');
+            viewportEl.style.gridTemplateColumns = 'calc(' + splitColPct + '% - 3px) 1fr';
+            viewportEl.style.gridTemplateRows = '';
+            if (resX) { resX.hidden = sessions.length < 2; resX.style.left = 'calc(' + splitColPct + '% - 4px)'; }
+            if (resY) resY.hidden = true;
+        } else if (layoutMode === 'grid') {
+            viewportEl.classList.add('layout-grid');
+            viewportEl.style.gridTemplateColumns = 'calc(' + splitColPct + '% - 3px) 1fr';
+            viewportEl.style.gridTemplateRows = 'calc(' + splitRowPct + '% - 3px) 1fr';
+            if (resX) { resX.hidden = sessions.length < 2; resX.style.left = 'calc(' + splitColPct + '% - 4px)'; }
+            if (resY) { resY.hidden = sessions.length < 3; resY.style.top = 'calc(' + splitRowPct + '% - 4px)'; }
+        } else {
+            viewportEl.style.gridTemplateColumns = '';
+            viewportEl.style.gridTemplateRows = '';
+            if (resX) resX.hidden = true;
+            if (resY) resY.hidden = true;
+        }
 
         const vis = visibleSessions();
         const active = getActive();
@@ -2128,6 +2161,48 @@
     }, 1000);
 
     window.addEventListener('resize', () => fitVisiblePanes());
+
+    // Draggable pane resizers (Split & 2x2 Grid)
+    function bindResizer(el, axis) {
+        if (!el) return;
+        let dragging = false;
+        let rafPending = false;
+        el.addEventListener('mousedown', (e) => {
+            e.preventDefault();
+            dragging = true;
+            el.classList.add('is-active');
+            document.body.style.cursor = axis === 'x' ? 'col-resize' : 'row-resize';
+        });
+        el.addEventListener('dblclick', () => {
+            if (axis === 'x') splitColPct = 50; else splitRowPct = 50;
+            syncUi();
+        });
+        window.addEventListener('mousemove', (e) => {
+            if (!dragging) return;
+            const rect = viewportEl.getBoundingClientRect();
+            if (axis === 'x' && rect.width > 0) {
+                splitColPct = Math.max(20, Math.min(80, Math.round(((e.clientX - rect.left) / rect.width) * 1000) / 10));
+            } else if (axis === 'y' && rect.height > 0) {
+                splitRowPct = Math.max(20, Math.min(80, Math.round(((e.clientY - rect.top) / rect.height) * 1000) / 10));
+            }
+            if (!rafPending) {
+                rafPending = true;
+                requestAnimationFrame(() => {
+                    rafPending = false;
+                    syncUi();
+                });
+            }
+        });
+        window.addEventListener('mouseup', () => {
+            if (!dragging) return;
+            dragging = false;
+            el.classList.remove('is-active');
+            document.body.style.cursor = '';
+            fitVisiblePanes();
+        });
+    }
+    bindResizer(document.getElementById('wssh-ws-resizer-x'), 'x');
+    bindResizer(document.getElementById('wssh-ws-resizer-y'), 'y');
 
     // Initial render (+ optional ?device=&port= deep-link)
     renderSidebarLists();
