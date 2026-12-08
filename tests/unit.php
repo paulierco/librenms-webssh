@@ -361,4 +361,12 @@ ok($sbSettings['scrollback'] === 50000 && UserPreferences::defaults()['scrollbac
 ok(UserPreferences::resolveUsernameForDevice([$rAos], $baseSettings, 'aos6', 'paul.radius', null, 'custom-sw-user') === 'custom-sw-user',
     'v0.8.10 remembered per-device username takes top priority over OS/default rules');
 
+$adminTrustTicket = TicketSigner::issue([
+    'uid' => 1, 'user' => 'admin', 'device_id' => 42, 'hostname' => 'sw42',
+    'host' => '10.0.0.1', 'port' => 22, 'legacy' => false, 'allow_trust_new_hostkey' => true,
+], $GLOBALS['wssh_cfg']['webssh.secret'], 30);
+$verifiedTrust = TicketSigner::verify($adminTrustTicket['ticket'], $GLOBALS['wssh_cfg']['webssh.secret']);
+ok(! empty($verifiedTrust['allow_trust_new_hostkey']),
+    'v0.8.20 TicketSigner encodes server-side allow_trust_new_hostkey claim');
+
 echo "All librenms-webssh PHP unit tests passed.\n";

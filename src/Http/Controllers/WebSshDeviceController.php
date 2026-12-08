@@ -98,6 +98,7 @@ final class WebSshDeviceController
                 'legacy' => $legacy,
                 'jump' => $jumpClaim,
                 'reason' => $reason,
+                'allow_trust_new_hostkey' => AccessGuard::isAdmin($user),
             ],
             $secret,
             (int) config('webssh.ticket_ttl_seconds', 30)

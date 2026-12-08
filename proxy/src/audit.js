@@ -25,6 +25,11 @@ export class AuditLogger {
         }
         if (this.retentionDays > 0) {
           this.pruneOldTranscripts(this.retentionDays);
+          // Periodically prune old transcripts every 6 hours without blocking process exit.
+          this.pruneTimer = setInterval(() => this.pruneOldTranscripts(this.retentionDays), 6 * 60 * 60 * 1000);
+          if (typeof this.pruneTimer.unref === 'function') {
+            this.pruneTimer.unref();
+          }
         }
       } catch (err) {
         console.error(`[webssh-proxy] Audit directory unavailable (${this.auditDir}): ${err.message}`);
@@ -71,6 +76,12 @@ export class AuditLogger {
     let stream;
     try {
       stream = fs.createWriteStream(filePath, { flags: 'a', mode: 0o640 });
+      stream.on('error', (err) => {
+        console.error(`[webssh-proxy] Transcript stream error (${filePath}): ${err.message}`);
+        truncated = true;
+        try { stream?.destroy(); } catch {}
+        stream = null;
+      });
       const jumpNote = meta.jump_host ? ` | Jump: ${meta.jump_host}` : '';
       const reasonNote = meta.reason ? ` | Reason: ${meta.reason}` : '';
       const header = `# LibreNMS WebSSH Session ${safeId}\n# User: ${meta.user} | Device: ${meta.hostname} (${meta.host}:${meta.port})${jumpNote}${reasonNote} | Started: ${meta.started_at}\n\n`;

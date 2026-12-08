@@ -90,9 +90,14 @@ export function createProxyServer(options = {}) {
           res.end(JSON.stringify({ error: 'Invalid JSON' }));
           return;
         }
-        const result = await execSshCommand(body, { secret, allowLegacyCrypto });
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(result));
+        try {
+          const result = await execSshCommand(body, { secret, allowLegacyCrypto, hostKeys, strictHostKey });
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(result));
+        } catch (err) {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'Internal exec error' }));
+        }
       });
       return;
     }
@@ -170,6 +175,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   if (secret.length < 32) {
     console.error('[webssh-proxy] Refusing to start: WEBSSH_SECRET must be at least 32 characters.');
     process.exit(1);
+  }
+  if (!process.env.WEBSSH_ALLOWED_ORIGIN) {
+    console.warn('[webssh-proxy] WARNING: WEBSSH_ALLOWED_ORIGIN is not set; WebSocket Origin checks are disabled.');
   }
   const { httpServer } = createProxyServer();
   httpServer.listen(port, bind, () => {

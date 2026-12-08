@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { StringDecoder } from 'node:string_decoder';
 import { Client as SshClient } from 'ssh2';
 import { unsealKey } from './ticket.js';
 
@@ -97,10 +98,11 @@ export function attachSshBridge(ws, ticket, options) {
     sendJson(ws, { type: 'watchers', count: watchers.size, users });
   };
 
+  const MAX_WATCHER_BUFFERED = 512 * 1024;
   const broadcastOutput = (str) => {
     recentOutput = (recentOutput + str).slice(-16384);
     for (const w of watchers.keys()) {
-      if (w.readyState === 1) {
+      if (w.readyState === 1 && w.bufferedAmount <= MAX_WATCHER_BUFFERED) {
         sendJson(w, { type: 'output', data: str });
       }
     }
@@ -276,7 +278,7 @@ export function attachSshBridge(ws, ticket, options) {
       const cols = clampDim(msg.cols, 120, 20, 400);
       const rows = clampDim(msg.rows, 32, 5, 160);
 
-      const trustNewHostKey = Boolean(msg.trustNewHostKey);
+      const trustNewHostKey = Boolean(msg.trustNewHostKey) && (!options.strictHostKey || Boolean(ticket.allow_trust_new_hostkey));
       ssh = new SshClient();
       const connectCfg = {
         host: ticket.host,
@@ -288,13 +290,18 @@ export function attachSshBridge(ws, ticket, options) {
         tryKeyboard: !privateKey,
         hostVerifier: (keyMaterial) => {
           if (!options.hostKeys) return true;
-          const res = options.hostKeys.verify(ticket.host, ticket.port, keyMaterial, trustNewHostKey);
+          const res = options.hostKeys.verify(ticket.host, ticket.port, keyMaterial, trustNewHostKey, jumpHostLabel || '');
           sendJson(ws, {
             type: 'hostkey',
             status: res.status,
             fingerprint: res.fingerprint,
             previousFingerprint: res.previousFingerprint,
+            persisted: res.persisted,
+            error: res.error || null,
           });
+          if (res.status === 'error' && options.strictHostKey) {
+            return false;
+          }
           if (res.status === 'changed' && options.strictHostKey && !trustNewHostKey) {
             return false;
           }
@@ -339,22 +346,34 @@ export function attachSshBridge(ws, ticket, options) {
           resetIdle();
           sendJson(ws, { type: 'connected', session_id: sessionId });
 
+          const stdoutDecoder = new StringDecoder('utf8');
+          const stderrDecoder = new StringDecoder('utf8');
           stream.on('data', (chunk) => {
-            const str = chunk.toString('utf8');
+            const str = stdoutDecoder.write(chunk);
             bytesOut += chunk.length;
-            transcript.write(str);
-            sendJson(ws, { type: 'output', data: str });
-            broadcastOutput(str);
+            if (str) {
+              transcript.write(str);
+              sendJson(ws, { type: 'output', data: str });
+              broadcastOutput(str);
+            }
             resetIdle();
           });
           stream.stderr?.on('data', (chunk) => {
-            const str = chunk.toString('utf8');
+            const str = stderrDecoder.write(chunk);
             bytesOut += chunk.length;
-            transcript.write(str);
-            sendJson(ws, { type: 'output', data: str });
-            broadcastOutput(str);
+            if (str) {
+              transcript.write(str);
+              sendJson(ws, { type: 'output', data: str });
+              broadcastOutput(str);
+            }
           });
           stream.on('close', () => {
+            const tail = stdoutDecoder.end() + stderrDecoder.end();
+            if (tail) {
+              transcript.write(tail);
+              sendJson(ws, { type: 'output', data: tail });
+              broadcastOutput(tail);
+            }
             status = 'closed';
             sendJson(ws, { type: 'closed', message: 'Remote SSH session closed.' });
             cleanup();
@@ -408,6 +427,27 @@ export function attachSshBridge(ws, ticket, options) {
           keepaliveInterval: sshKeepaliveMs,
           keepaliveCountMax: 20,
           tryKeyboard: !jKey,
+          hostVerifier: (keyMaterial) => {
+            if (!options.hostKeys) return true;
+            const res = options.hostKeys.verify(ticket.jump.host, ticket.jump.port, keyMaterial, trustNewHostKey, 'jump');
+            if (res.status === 'error' && options.strictHostKey) {
+              sendJson(ws, { type: 'error', message: `Jump host key verification error: ${res.error}` });
+              return false;
+            }
+            if (res.status === 'changed') {
+              sendJson(ws, {
+                type: 'hostkey',
+                status: 'changed',
+                fingerprint: res.fingerprint,
+                previousFingerprint: res.previousFingerprint,
+                scope: 'jump',
+              });
+              if (options.strictHostKey && !trustNewHostKey) {
+                return false;
+              }
+            }
+            return true;
+          },
         };
         if (jKey) {
           jumpCfg.privateKey = jKey;
@@ -521,15 +561,26 @@ export function attachSshBridge(ws, ticket, options) {
           }
           const chunks = [];
           let total = 0;
+          let aborted = false;
           const rs = sftp.createReadStream(filePath);
           rs.on('data', (chunk) => {
+            if (aborted) return;
             total += chunk.length;
-            if (total <= MAX_SFTP_BYTES) chunks.push(chunk);
+            if (total > MAX_SFTP_BYTES) {
+              aborted = true;
+              try { rs.destroy(); } catch {}
+              sendJson(ws, { type: 'sftp_error', message: 'File exceeded 10 MB SFTP download limit during transfer.' });
+              return;
+            }
+            chunks.push(chunk);
           });
           rs.on('error', (rErr) => {
+            if (aborted) return;
+            aborted = true;
             sendJson(ws, { type: 'sftp_error', message: `Download failed: ${rErr.message}` });
           });
           rs.on('end', () => {
+            if (aborted) return;
             const filename = filePath.split('/').filter(Boolean).pop() || 'download.bin';
             sendJson(ws, {
               type: 'sftp_file',
@@ -559,11 +610,16 @@ export function attachSshBridge(ws, ticket, options) {
           sendJson(ws, { type: 'sftp_error', message: `SFTP unavailable: ${err.message}` });
           return;
         }
+        let uploadDone = false;
         const wsStream = sftp.createWriteStream(filePath);
         wsStream.on('error', (wErr) => {
+          if (uploadDone) return;
+          uploadDone = true;
           sendJson(ws, { type: 'sftp_error', message: `Upload failed: ${wErr.message}` });
         });
         wsStream.on('close', () => {
+          if (uploadDone) return;
+          uploadDone = true;
           sendJson(ws, { type: 'sftp_uploaded', path: filePath, size: buf.length });
           resetIdle();
         });
@@ -595,7 +651,9 @@ export function execSshCommand(params, options = {}) {
     let jumpSsh = null;
     let stdout = '';
     let stderr = '';
+    let truncated = false;
     const MAX_OUT = 256 * 1024;
+    const jumpScope = params.jump && params.jump.host ? `${params.jump.host}:${Number(params.jump.port || 22)}` : '';
 
     const finish = (result) => {
       if (settled) return;
@@ -603,7 +661,15 @@ export function execSshCommand(params, options = {}) {
       clearTimeout(timer);
       try { ssh?.end(); } catch {}
       try { jumpSsh?.end(); } catch {}
-      resolve({ ...result, duration_ms: Date.now() - started });
+      resolve({ ...result, truncated, duration_ms: Date.now() - started });
+    };
+
+    const makeHostVerifier = (h, p, scope) => (keyMaterial) => {
+      if (!options.hostKeys) return true;
+      const res = options.hostKeys.verify(h, p, keyMaterial, false, scope);
+      if (res.status === 'error' && options.strictHostKey) return false;
+      if (res.status === 'changed' && options.strictHostKey) return false;
+      return true;
     };
 
     const timer = setTimeout(() => {
@@ -634,6 +700,7 @@ export function execSshCommand(params, options = {}) {
       username,
       readyTimeout: timeoutMs,
       tryKeyboard: !privateKey,
+      hostVerifier: makeHostVerifier(params.host, Number(params.port || 22), jumpScope),
     };
     if (privateKey) {
       cfg.privateKey = privateKey;
@@ -653,14 +720,31 @@ export function execSshCommand(params, options = {}) {
           finish({ ok: false, exit_code: null, stdout, stderr: err.message });
           return;
         }
+        const outDec = new StringDecoder('utf8');
+        const errDec = new StringDecoder('utf8');
         ch.on('data', (chunk) => {
-          if (stdout.length < MAX_OUT) stdout += chunk.toString('utf8').slice(0, MAX_OUT - stdout.length);
+          const text = outDec.write(chunk);
+          if (stdout.length + text.length > MAX_OUT) {
+            stdout += text.slice(0, Math.max(0, MAX_OUT - stdout.length));
+            truncated = true;
+          } else {
+            stdout += text;
+          }
         });
         ch.stderr?.on('data', (chunk) => {
-          if (stderr.length < MAX_OUT) stderr += chunk.toString('utf8').slice(0, MAX_OUT - stderr.length);
+          const text = errDec.write(chunk);
+          if (stderr.length + text.length > MAX_OUT) {
+            stderr += text.slice(0, Math.max(0, MAX_OUT - stderr.length));
+            truncated = true;
+          } else {
+            stderr += text;
+          }
         });
         ch.on('close', (code) => {
-          finish({ ok: true, exit_code: typeof code === 'number' ? code : 0, stdout, stderr });
+          stdout += outDec.end();
+          stderr += errDec.end();
+          const exitCode = typeof code === 'number' ? code : 0;
+          finish({ ok: exitCode === 0, exit_code: exitCode, stdout, stderr });
         });
       });
     });
@@ -687,6 +771,7 @@ export function execSshCommand(params, options = {}) {
         username: jUser,
         readyTimeout: timeoutMs,
         tryKeyboard: !jKey,
+        hostVerifier: makeHostVerifier(params.jump.host, Number(params.jump.port || 22), 'jump'),
       };
       if (jKey) {
         jCfg.privateKey = jKey;

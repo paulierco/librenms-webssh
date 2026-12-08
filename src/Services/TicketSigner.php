@@ -60,6 +60,10 @@ final class TicketSigner
             }
         }
 
+        if (! empty($claims['allow_trust_new_hostkey'])) {
+            $payload['allow_trust_new_hostkey'] = true;
+        }
+
         $encoded = self::base64UrlEncode((string) json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
         $sig = self::base64UrlEncode(hash_hmac('sha256', $encoded, $secret, true));
 

@@ -7,6 +7,8 @@ namespace LibreNMS\Plugins\WebSsh\Http\Controllers;
 use App\Models\Device;
 use App\Models\DeviceGroup;
 use App\Models\Eventlog;
+use Illuminate\Http\Client\Pool;
+use Illuminate\Http\Client\Response as HttpClientResponse;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
@@ -154,8 +156,9 @@ final class WebSshBulkController
 
         $proxyUrl = (string) config('webssh.proxy_internal_url', 'http://127.0.0.1:8765');
         $results = [];
+        $jobs = [];
 
-        foreach (Device::query()->whereIn('device_id', $deviceIds)->orderBy('hostname')->get() as $dev) {
+        foreach (Device::query()->whereIn('device_id', $deviceIds)->where('disabled', 0)->orderBy('hostname')->get() as $dev) {
             if (! Gate::allows('view', $dev)) {
                 continue;
             }
@@ -169,61 +172,108 @@ final class WebSshBulkController
                     'exit_code' => null,
                     'stdout' => '',
                     'stderr' => 'No resolvable IP/hostname.',
+                    'truncated' => false,
                     'duration_ms' => 0,
                 ];
                 continue;
             }
+            $jobs[] = ['device' => $dev, 'target' => $target];
+        }
 
-            if (config('webssh.eventlog_enabled', true) && class_exists(Eventlog::class)) {
-                try {
-                    Eventlog::log(
-                        'WebSSH bulk command executed by '.((string) ($user->username ?? 'user')).': '.substr(str_replace("\n", '; ', $command), 0, 120),
-                        $dev,
-                        'webssh'
-                    );
-                } catch (Throwable) {
+        // Execute in bounded parallel batches of 5 to avoid sequential PHP-FPM/Nginx timeouts.
+        $cmdSummary = substr(str_replace("\n", '; ', $command), 0, 120);
+        $actorName = (string) ($user->username ?? 'user');
+        foreach (array_chunk($jobs, 5) as $batch) {
+            $responses = Http::pool(static function (Pool $pool) use (
+                $batch,
+                $proxyUrl,
+                $secret,
+                $legacy,
+                $username,
+                $password,
+                $privateKey,
+                $sealedKey,
+                $batchJti,
+                $passphrase,
+                $command,
+                $jumpClaim
+            ): array {
+                $reqs = [];
+                foreach ($batch as $idx => $job) {
+                    $t = $job['target'];
+                    $reqs[] = $pool->as((string) $idx)
+                        ->timeout(20)
+                        ->withHeaders(['X-WebSSH-Secret' => $secret])
+                        ->post($proxyUrl.'/internal/exec', [
+                            'host' => $t['host'],
+                            'port' => $t['port'],
+                            'legacy' => $legacy || ! empty($t['legacy']),
+                            'username' => $username,
+                            'password' => $password,
+                            'privateKey' => $privateKey,
+                            'sealedKey' => $sealedKey,
+                            'jti' => $batchJti,
+                            'passphrase' => $passphrase,
+                            'command' => $command,
+                            'jump' => $jumpClaim,
+                            'jumpAuth' => ['sameAsTarget' => true],
+                        ]);
                 }
-            }
 
-            try {
-                $resp = Http::timeout(20)
-                    ->withHeaders(['X-WebSSH-Secret' => $secret])
-                    ->post($proxyUrl.'/internal/exec', [
-                        'host' => $target['host'],
-                        'port' => $target['port'],
-                        'legacy' => $legacy || ! empty($target['legacy']),
-                        'username' => $username,
-                        'password' => $password,
-                        'privateKey' => $privateKey,
-                        'sealedKey' => $sealedKey,
-                        'jti' => $batchJti,
-                        'passphrase' => $passphrase,
-                        'command' => $command,
-                        'jump' => $jumpClaim,
-                        'jumpAuth' => ['sameAsTarget' => true],
-                    ]);
-                $json = $resp->json();
-                $results[] = [
-                    'device_id' => (int) $dev->device_id,
-                    'hostname' => (string) $dev->hostname,
-                    'host' => $target['host'].':'.$target['port'],
-                    'ok' => (bool) ($json['ok'] ?? false),
-                    'exit_code' => $json['exit_code'] ?? null,
-                    'stdout' => (string) ($json['stdout'] ?? ''),
-                    'stderr' => (string) ($json['stderr'] ?? ($resp->ok() ? '' : 'Proxy error HTTP '.$resp->status())),
-                    'duration_ms' => (int) ($json['duration_ms'] ?? 0),
-                ];
-            } catch (Throwable $e) {
-                $results[] = [
-                    'device_id' => (int) $dev->device_id,
-                    'hostname' => (string) $dev->hostname,
-                    'host' => $target['host'].':'.$target['port'],
-                    'ok' => false,
-                    'exit_code' => null,
-                    'stdout' => '',
-                    'stderr' => 'Proxy unreachable: '.$e->getMessage(),
-                    'duration_ms' => 0,
-                ];
+                return $reqs;
+            });
+
+            foreach ($batch as $idx => $job) {
+                $dev = $job['device'];
+                $target = $job['target'];
+                $resp = $responses[(string) $idx] ?? null;
+
+                if ($resp instanceof HttpClientResponse) {
+                    $json = $resp->json();
+                    $ok = $resp->ok() && (bool) ($json['ok'] ?? false);
+                    $exitCode = $json['exit_code'] ?? null;
+                    $row = [
+                        'device_id' => (int) $dev->device_id,
+                        'hostname' => (string) $dev->hostname,
+                        'host' => $target['host'].':'.$target['port'],
+                        'ok' => $ok,
+                        'exit_code' => $exitCode,
+                        'stdout' => (string) ($json['stdout'] ?? ''),
+                        'stderr' => (string) ($json['stderr'] ?? ($resp->ok() ? '' : 'Proxy error HTTP '.$resp->status())),
+                        'truncated' => (bool) ($json['truncated'] ?? false),
+                        'duration_ms' => (int) ($json['duration_ms'] ?? 0),
+                    ];
+                } else {
+                    $errMsg = $resp instanceof Throwable ? $resp->getMessage() : 'Proxy unreachable';
+                    $row = [
+                        'device_id' => (int) $dev->device_id,
+                        'hostname' => (string) $dev->hostname,
+                        'host' => $target['host'].':'.$target['port'],
+                        'ok' => false,
+                        'exit_code' => null,
+                        'stdout' => '',
+                        'stderr' => 'Proxy unreachable: '.$errMsg,
+                        'truncated' => false,
+                        'duration_ms' => 0,
+                    ];
+                }
+
+                $results[] = $row;
+
+                // Log Eventlog AFTER execution with actual outcome.
+                if (config('webssh.eventlog_enabled', true) && class_exists(Eventlog::class)) {
+                    try {
+                        $outcome = $row['ok']
+                            ? 'succeeded'
+                            : ('failed'.($row['exit_code'] !== null ? ' (exit '.$row['exit_code'].')' : ''));
+                        Eventlog::log(
+                            'WebSSH bulk command by '.$actorName.' '.$outcome.': '.$cmdSummary,
+                            $dev,
+                            'webssh'
+                        );
+                    } catch (Throwable) {
+                    }
+                }
             }
         }
 

@@ -135,6 +135,7 @@
     if (!root) return;
 
     const runUrl = @json(route('webssh.bulk.run'));
+    const searchDevicesUrl = @json(route('webssh.devices.search'));
     const csrfToken = @json(csrf_token());
     const groups = @json($groups);
     const maxDevices = @json($maxDevices);
@@ -185,12 +186,35 @@
         });
         updateCount();
     });
+    let bulkSearchTimer = null;
     document.getElementById('wssh-bulk-filter')?.addEventListener('input', (e) => {
         const q = e.target.value.trim().toLowerCase();
         root.querySelectorAll('.wssh-bulk-dev-row').forEach((row) => {
             const match = !q || row.dataset.hostname.includes(q) || row.dataset.os.includes(q);
             row.style.display = match ? 'flex' : 'none';
         });
+        if (bulkSearchTimer) clearTimeout(bulkSearchTimer);
+        if (q.length >= 2) {
+            bulkSearchTimer = setTimeout(async () => {
+                try {
+                    const resp = await fetch(searchDevicesUrl + '?q=' + encodeURIComponent(q), { headers: { 'Accept': 'application/json' } });
+                    if (!resp.ok) return;
+                    const data = await resp.json();
+                    const box = document.getElementById('wssh-bulk-devices');
+                    if (!box) return;
+                    (data.devices || []).forEach((dev) => {
+                        if (box.querySelector('.wssh-bulk-cb[value="' + dev.device_id + '"]')) return;
+                        const lbl = document.createElement('label');
+                        lbl.className = 'wssh-bulk-dev-row';
+                        lbl.dataset.hostname = String(dev.hostname || '').toLowerCase();
+                        lbl.dataset.os = String(dev.os || '').toLowerCase();
+                        lbl.style.cssText = 'display:flex;justify-content:space-between;align-items:center;font-weight:normal;margin:2px 0;cursor:pointer';
+                        lbl.innerHTML = `<span><input type="checkbox" class="wssh-bulk-cb" value="${Number(dev.device_id)}"> <strong>${esc(dev.hostname)}</strong></span><small class="text-muted">${esc(dev.os || 'unknown')}</small>`;
+                        box.appendChild(lbl);
+                    });
+                } catch {}
+            }, 220);
+        }
     });
     document.getElementById('wssh-bulk-snip')?.addEventListener('change', (e) => {
         if (e.target.value) {
@@ -245,10 +269,11 @@
 
             resultsEl.innerHTML = lastResults.map((r) => {
                 const badge = r.ok ? '<span class="label label-success">OK</span>' : '<span class="label label-danger">Failed</span>';
+                const truncBadge = r.truncated ? ' <span class="label label-warning">Truncated</span>' : '';
                 const outText = (r.stdout || '') + (r.stderr ? '\n[stderr]\n' + r.stderr : '');
                 return `<details open style="border:1px solid #d7dde6;border-radius:6px;margin-bottom:10px;padding:8px 12px">
                     <summary style="cursor:pointer;display:flex;justify-content:space-between;align-items:center">
-                        <span><strong>${esc(r.hostname)}</strong> <code style="margin-left:6px">${esc(r.host)}</code> ${badge}</span>
+                        <span><strong>${esc(r.hostname)}</strong> <code style="margin-left:6px">${esc(r.host)}</code> ${badge}${truncBadge}</span>
                         <small class="text-muted">${esc(r.duration_ms)} ms</small>
                     </summary>
                     <pre style="margin:8px 0 0;max-height:260px;overflow:auto;background:#15191f;color:#dcdcdc;font-size:11px;padding:8px 10px;border-radius:4px">${esc(outText.trim() || '(no output)')}</pre>

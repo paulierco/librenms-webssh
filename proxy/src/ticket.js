@@ -175,6 +175,7 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
     legacy: Boolean(payload.legacy),
     jump,
     reason,
+    allow_trust_new_hostkey: Boolean(payload.allow_trust_new_hostkey),
     exp,
   };
 }

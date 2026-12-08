@@ -502,3 +502,69 @@ test('watch ticket verifies cleanly and attaches read-only watcher to live sessi
   watchWs.close();
   clientWs.close();
 });
+
+test('HostKeyStore detects corrupted known_hosts.json and scopes overlapping IPs by jump host', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-hk2-'));
+  try {
+    fs.writeFileSync(path.join(tmpDir, 'known_hosts.json'), '{not-valid-json');
+    const badStore = new HostKeyStore({ auditDir: tmpDir });
+    assert.equal(badStore.corrupted, true);
+    const badRes = badStore.verify('10.0.0.1', 22, Buffer.from('key1'));
+    assert.equal(badRes.status, 'error');
+
+    fs.unlinkSync(path.join(tmpDir, 'known_hosts.json'));
+    const store = new HostKeyStore({ auditDir: tmpDir });
+    const a = store.verify('10.0.0.1', 22, Buffer.from('key-site-a'), false, 'jump-a:22');
+    const b = store.verify('10.0.0.1', 22, Buffer.from('key-site-b'), false, 'jump-b:22');
+    assert.equal(a.status, 'tofu');
+    assert.equal(b.status, 'tofu');
+    assert.equal(store.verify('10.0.0.1', 22, Buffer.from('key-site-a'), false, 'jump-a:22').status, 'verified');
+    assert.equal(store.verify('10.0.0.1', 22, Buffer.from('key-site-b'), false, 'jump-b:22').status, 'verified');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('/internal/exec reports ok=false when remote command exits non-zero', async (t) => {
+  const { privateKey: hostKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  const sshServer = new SshServer({ hostKeys: [hostKey] }, (client) => {
+    client.on('authentication', (ctx) => ctx.accept());
+    client.on('ready', () => {
+      client.on('session', (accept) => {
+        const session = accept();
+        session.on('exec', (acceptExec) => {
+          const ch = acceptExec();
+          ch.stderr.write('command failed\n');
+          ch.exit(2);
+          ch.end();
+        });
+      });
+    });
+  });
+  await new Promise((r) => sshServer.listen(0, '127.0.0.1', r));
+  const sshPort = sshServer.address().port;
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-exec2-'));
+  const { httpServer } = createProxyServer({ secret: SECRET, auditDir: tmpDir, recordTranscripts: false });
+  await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
+  const proxyPort = httpServer.address().port;
+  t.after(() => {
+    httpServer.close();
+    sshServer.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const resp = await fetch(`http://127.0.0.1:${proxyPort}/internal/exec`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-WebSSH-Secret': SECRET },
+    body: JSON.stringify({ host: '127.0.0.1', port: sshPort, username: 'netops', password: 'pw', command: 'false' }),
+  });
+  const data = await resp.json();
+  assert.equal(data.ok, false);
+  assert.equal(data.exit_code, 2);
+  assert.match(data.stderr, /command failed/);
+});

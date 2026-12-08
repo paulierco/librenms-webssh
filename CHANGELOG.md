@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.8.20
+
+- **Security & Stability Hardening (Proxy):**
+  - `hostkeys.js`: Atomic temp+rename writes for `known_hosts.json`, fail-closed detection on corrupted/unreadable files (never silently resets trust), 24-hour `last_seen` debounce to avoid synchronous disk rewrites on every login, and jump-host scoped keys (`jump|host:port`) to prevent overlapping RFC1918 IP collisions.
+  - `ssh-bridge.js` & `ticket.js`: Add host key verification to **jump hosts** and **Bulk `/internal/exec`** connections; enforce server-side admin-only `allow_trust_new_hostkey` ticket claim in strict mode (`WEBSSH_STRICT_HOSTKEY=true`).
+  - `ssh-bridge.js`: Use `StringDecoder('utf8')` for split multibyte UTF-8 safety, add watcher `bufferedAmount` backpressure guard, abort SFTP downloads exceeding 10 MB instead of silently truncating, guard SFTP upload `error`/`close` against double responses, and report accurate `ok` / `exit_code` / `truncated` status in `/internal/exec`.
+  - `audit.js` & `server.js`: Attach `error` handlers to transcript write streams (prevents unhandled crashes on disk-full), run periodic 6-hour transcript retention pruning, wrap `/internal/exec` in `try/catch`, and warn at startup if `WEBSSH_ALLOWED_ORIGIN` is unset.
+- **Bulk Runner Hardening (`WebSshBulkController.php` & `bulk/index.blade.php`):**
+  - Execute bulk commands in **bounded parallel batches of 5** (`Http::pool`) instead of sequentially.
+  - Add live server-side device search in Bulk Runner so installations with 3,000–10,000+ devices are not limited to the initial 400 devices.
+  - Exclude `disabled = 1` devices in `run()`, show `Truncated` badge when output hits 256 KB, and write LibreNMS Eventlog entries **after** execution with the actual outcome (`succeeded` / `failed`).
+
 ## v0.8.19
 
 - Add `ssh-dss` (DSA) host key format plus `aes192-cbc`, `hmac-md5`, `hmac-sha1-96`, and `hmac-md5-96` to **Legacy switch crypto** in `proxy/src/ssh-bridge.js` to fix `SSH error: Handshake failed: no matching host key format` on very old network switches.
