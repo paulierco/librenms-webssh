@@ -129,7 +129,9 @@ final class WebSshShareController
             (string) $invite['session_id'],
             ($invite['access'] ?? 'ro') === 'rw' ? 'rw' : 'ro',
             $secret,
-            30
+            30,
+            null,
+            (int) ($invite['iat'] ?? 0)
         );
 
         return response()->json([

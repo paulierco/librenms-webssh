@@ -20,6 +20,12 @@ export function createProxyServer(options = {}) {
   const allowedOrigin = (options.allowedOrigin ?? process.env.WEBSSH_ALLOWED_ORIGIN ?? '').replace(/\/$/, '');
   const idleTimeoutSeconds = Number(options.idleTimeoutSeconds ?? process.env.WEBSSH_IDLE_TIMEOUT ?? 3600);
   const maxSessionSeconds = Number(options.maxSessionSeconds ?? process.env.WEBSSH_MAX_SESSION_SECONDS ?? 0);
+  const maxSessionsPerUser = Math.max(1, Number(options.maxSessionsPerUser ?? process.env.WEBSSH_MAX_SESSIONS_PER_USER ?? 8));
+  const maxTotalSessions = Math.max(1, Number(options.maxTotalSessions ?? process.env.WEBSSH_MAX_TOTAL_SESSIONS ?? 100));
+  const maxCollabsPerSession = Math.max(1, Number(options.maxCollabsPerSession ?? process.env.WEBSSH_MAX_COLLABS_PER_SESSION ?? 4));
+  const maxPendingCollabs = Math.max(1, Number(options.maxPendingCollabs ?? process.env.WEBSSH_MAX_PENDING_COLLABS ?? 5));
+  const maxConcurrentBulk = Math.max(1, Number(options.maxConcurrentBulk ?? process.env.WEBSSH_MAX_CONCURRENT_BULK ?? 20));
+  let activeBulkCount = 0;
   const allowLegacyCrypto = options.allowLegacyCrypto ?? (process.env.WEBSSH_ALLOW_LEGACY_CRYPTO !== 'false');
   const strictHostKey = options.strictHostKey ?? (process.env.WEBSSH_STRICT_HOSTKEY === 'true');
   const auditDir = options.auditDir ?? process.env.WEBSSH_AUDIT_DIR ?? '/var/log/librenms-webssh';
@@ -91,6 +97,12 @@ export function createProxyServer(options = {}) {
           res.end(JSON.stringify({ error: 'Invalid JSON' }));
           return;
         }
+        if (activeBulkCount >= maxConcurrentBulk) {
+          res.writeHead(429, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: `Proxy bulk concurrency limit reached (${maxConcurrentBulk}). Try again shortly.` }));
+          return;
+        }
+        activeBulkCount += 1;
         try {
           const result = await execSshCommand(body, { secret, allowLegacyCrypto, hostKeys, strictHostKey });
           res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -98,6 +110,8 @@ export function createProxyServer(options = {}) {
         } catch (err) {
           res.writeHead(500, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'Internal exec error' }));
+        } finally {
+          activeBulkCount = Math.max(0, activeBulkCount - 1);
         }
       });
       return;
@@ -150,7 +164,7 @@ export function createProxyServer(options = {}) {
           ws.close();
           return;
         }
-        target.requestCollab(ws, ticket.user, ticket.access);
+        target.requestCollab(ws, ticket.user, ticket.access, ticket.uid, ticket.invite_iat);
         return;
       }
       if (ticket.mode === 'watch') {
@@ -163,10 +177,26 @@ export function createProxyServer(options = {}) {
         target.addWatcher(ws, ticket.user);
         return;
       }
+      if (activeSessions.size >= maxTotalSessions) {
+        ws.send(JSON.stringify({ type: 'error', message: `Proxy session limit reached (${maxTotalSessions}).` }));
+        ws.close(1013, 'server_busy');
+        return;
+      }
+      let userSessCount = 0;
+      for (const entry of activeSessions.values()) {
+        if (entry.snapshot().uid === ticket.uid) userSessCount += 1;
+      }
+      if (userSessCount >= maxSessionsPerUser) {
+        ws.send(JSON.stringify({ type: 'error', message: `Maximum concurrent SSH sessions per user reached (${maxSessionsPerUser}).` }));
+        ws.close(1008, 'user_limit');
+        return;
+      }
       attachSshBridge(ws, ticket, {
         secret,
         idleTimeoutSeconds,
         maxSessionSeconds,
+        maxCollabsPerSession,
+        maxPendingCollabs,
         allowLegacyCrypto,
         strictHostKey,
         hostKeys,
@@ -188,8 +218,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     console.error('[webssh-proxy] Refusing to start: WEBSSH_SECRET must be at least 32 characters.');
     process.exit(1);
   }
-  if (!process.env.WEBSSH_ALLOWED_ORIGIN) {
-    console.warn('[webssh-proxy] WARNING: WEBSSH_ALLOWED_ORIGIN is not set; WebSocket Origin checks are disabled.');
+  if (!process.env.WEBSSH_ALLOWED_ORIGIN && process.env.WEBSSH_ALLOW_UNRESTRICTED_ORIGIN !== 'true') {
+    console.error('[webssh-proxy] Refusing to start: set WEBSSH_ALLOWED_ORIGIN (e.g. https://librenms.example.com), or WEBSSH_ALLOW_UNRESTRICTED_ORIGIN=true for dev.');
+    process.exit(1);
   }
   const { httpServer } = createProxyServer();
   httpServer.listen(port, bind, () => {

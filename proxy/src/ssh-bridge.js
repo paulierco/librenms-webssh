@@ -7,6 +7,12 @@ import { unsealKey } from './ticket.js';
 
 const PAGER_RE = /(--\s*more\s*--|---\(more(?:\s+\d+%)?\)---|->\s*more\s*<-|press any key to continue|\[more\]|\bmore:\s*$)/i;
 
+export function isReadOnlyCommand(cmd) {
+  const c = String(cmd || '').trim();
+  if (!c || /[;&|`$<>]/.test(c)) return false;
+  return /^(show|display|get|cat|uname|uptime|whoami|id|df|free|ls|ps|ip\s+(addr|route|link|neigh|br)|\/system\s+\S+\s+print|\/interface\s+.*print|\/ip\s+.*print|\/log\s+print)\b/i.test(c);
+}
+
 export function classifySshError(message) {
   const m = String(message || '').toLowerCase();
   if (m.includes('no matching host key') || m.includes('no matching key exchange') || m.includes('no matching cipher') || m.includes('handshake failed')) {
@@ -124,11 +130,28 @@ export function attachSshBridge(ws, ticket, options) {
   const reasonLabel = ticket.reason || null;
   const MAX_SFTP_BYTES = 10 * 1024 * 1024;
   const MAX_CLIENT_BUFFERED = 1024 * 1024;
+  const maxCollabsPerSession = Math.max(1, Number(options.maxCollabsPerSession || 4));
+  const maxPendingCollabs = Math.max(1, Number(options.maxPendingCollabs || 5));
   const watchers = new Map();
   const watcherDropCounts = new Map();
-  const collaborators = new Map(); // ws -> { id, user, access }
-  const pendingCollabs = new Map(); // reqId -> { ws, user, access, timer }
+  const collaborators = new Map(); // ws -> { id, user, uid, access, cmdBuf }
+  const pendingCollabs = new Map(); // reqId -> { ws, user, uid, access, timer }
+  let shareRevokedBefore = 0;
   let recentOutput = '';
+
+  const auditCollab = (event, details = {}) => {
+    options.audit?.record({
+      event,
+      session_id: sessionId,
+      owner_uid: ticket.uid,
+      owner_user: ticket.user,
+      device_id: ticket.device_id,
+      hostname: ticket.hostname,
+      host: ticket.host,
+      at: new Date().toISOString(),
+      ...details,
+    });
+  };
 
   const notifyWatchers = () => {
     const users = Array.from(new Set(watchers.values())).filter(Boolean);
@@ -352,9 +375,24 @@ export function attachSshBridge(ws, ticket, options) {
       watcherWs.on('close', remove);
       watcherWs.on('error', remove);
     },
-    requestCollab: (collabWs, collabUser, access = 'ro') => {
+    requestCollab: (collabWs, collabUser, access = 'ro', collabUid = 0, inviteIat = 0) => {
       if (closed || status !== 'connected') {
         sendJson(collabWs, { type: 'error', message: 'Target session is not connected.' });
+        try { collabWs.close(); } catch {}
+        return;
+      }
+      if (shareRevokedBefore > 0 && Number(inviteIat || 0) <= shareRevokedBefore) {
+        sendJson(collabWs, { type: 'error', message: 'This share invitation was revoked by the session owner.' });
+        try { collabWs.close(); } catch {}
+        return;
+      }
+      if (collaborators.size >= maxCollabsPerSession) {
+        sendJson(collabWs, { type: 'error', message: `Session collaborator limit reached (${maxCollabsPerSession}).` });
+        try { collabWs.close(); } catch {}
+        return;
+      }
+      if (pendingCollabs.size >= maxPendingCollabs) {
+        sendJson(collabWs, { type: 'error', message: `Too many pending join requests (${maxPendingCollabs}).` });
         try { collabWs.close(); } catch {}
         return;
       }
@@ -364,10 +402,12 @@ export function attachSshBridge(ws, ticket, options) {
         const p = pendingCollabs.get(reqId);
         if (!p) return;
         pendingCollabs.delete(reqId);
+        auditCollab('collab_timeout', { collab_user: p.user, collab_uid: p.uid, access: p.access });
         sendJson(p.ws, { type: 'error', message: 'Join request timed out waiting for owner approval.' });
         try { p.ws.close(); } catch {}
       }, 60000);
-      pendingCollabs.set(reqId, { ws: collabWs, user: String(collabUser || 'user'), access: mode, timer: reqTimer });
+      pendingCollabs.set(reqId, { ws: collabWs, user: String(collabUser || 'user'), uid: Number(collabUid || 0), access: mode, timer: reqTimer });
+      auditCollab('collab_request', { collab_user: String(collabUser || 'user'), collab_uid: Number(collabUid || 0), access: mode });
       sendJson(collabWs, {
         type: 'collab_waiting',
         hostname: ticket.hostname,
@@ -475,10 +515,10 @@ export function attachSshBridge(ws, ticket, options) {
             persisted: res.persisted,
             error: res.error || null,
           });
-          if (res.status === 'error' && options.strictHostKey) {
+          if (res.status === 'error') {
             return false;
           }
-          if (res.status === 'changed' && options.strictHostKey && !trustNewHostKey) {
+          if (res.status === 'changed' && !trustNewHostKey) {
             return false;
           }
           return true;
@@ -714,7 +754,7 @@ export function attachSshBridge(ws, ticket, options) {
           hostVerifier: (keyMaterial) => {
             if (!options.hostKeys) return true;
             const res = options.hostKeys.verify(ticket.jump.host, ticket.jump.port, keyMaterial, trustNewHostKey, 'jump');
-            if (res.status === 'error' && options.strictHostKey) {
+            if (res.status === 'error') {
               sendJson(ws, { type: 'error', message: `Jump host key verification error: ${res.error}` });
               return false;
             }
@@ -726,7 +766,7 @@ export function attachSshBridge(ws, ticket, options) {
                 previousFingerprint: res.previousFingerprint,
                 scope: 'jump',
               });
-              if (options.strictHostKey && !trustNewHostKey) {
+              if (!trustNewHostKey) {
                 return false;
               }
             }
@@ -802,13 +842,20 @@ export function attachSshBridge(ws, ticket, options) {
       clearTimeout(pending.timer);
       pendingCollabs.delete(msg.req_id);
       if (!msg.approve) {
+        auditCollab('collab_denied', { collab_user: pending.user, collab_uid: pending.uid, access: pending.access });
         sendJson(pending.ws, { type: 'error', message: 'Join request denied by session owner.' });
         try { pending.ws.close(); } catch {}
         return;
       }
+      if (collaborators.size >= maxCollabsPerSession) {
+        sendJson(pending.ws, { type: 'error', message: `Session collaborator limit reached (${maxCollabsPerSession}).` });
+        try { pending.ws.close(); } catch {}
+        return;
+      }
       const collabId = crypto.randomBytes(6).toString('hex');
-      const entry = { id: collabId, user: pending.user, access: pending.access };
+      const entry = { id: collabId, user: pending.user, uid: pending.uid, access: pending.access, cmdBuf: '' };
       collaborators.set(pending.ws, entry);
+      auditCollab('collab_approved', { collab_id: collabId, collab_user: entry.user, collab_uid: entry.uid, access: entry.access });
       notifyCollaborators();
       sendJson(pending.ws, {
         type: 'collab_joined',
@@ -824,11 +871,21 @@ export function attachSshBridge(ws, ticket, options) {
         sendJson(pending.ws, { type: 'output', data: recentOutput });
       }
       pending.ws.on('message', (cRaw) => {
-        if (entry.access !== 'rw' || !stream || closed) return;
+        if (!collaborators.has(pending.ws) || entry.access !== 'rw' || !stream || closed) return;
         let cMsg;
         try { cMsg = JSON.parse(typeof cRaw === 'string' ? cRaw : cRaw.toString('utf8')); } catch { return; }
         if (cMsg && cMsg.type === 'input' && typeof cMsg.data === 'string') {
+          if (!collaborators.has(pending.ws)) return;
           bytesIn += Buffer.byteLength(cMsg.data, 'utf8');
+          if (cMsg.data.includes('\r') || cMsg.data.includes('\n')) {
+            const line = (entry.cmdBuf + cMsg.data).replace(/[\r\n]+/g, ' ').trim().slice(0, 200);
+            if (line) {
+              transcript.write(`\n[collab:${entry.user}] ${line}\n`);
+            }
+            entry.cmdBuf = '';
+          } else {
+            entry.cmdBuf = (entry.cmdBuf + cMsg.data).slice(0, 200);
+          }
           stream.write(cMsg.data);
           resetIdle();
         } else if (cMsg && cMsg.type === 'ping') {
@@ -837,6 +894,7 @@ export function attachSshBridge(ws, ticket, options) {
       });
       const removeCollab = () => {
         if (collaborators.delete(pending.ws)) {
+          auditCollab('collab_left', { collab_id: entry.id, collab_user: entry.user, collab_uid: entry.uid, access: entry.access });
           notifyCollaborators();
         }
       };
@@ -847,9 +905,19 @@ export function attachSshBridge(ws, ticket, options) {
 
     if (msg.type === 'collab_revoke' || msg.type === 'collab_revoke_all') {
       const targetId = typeof msg.collab_id === 'string' ? msg.collab_id : '';
+      if (msg.type === 'collab_revoke_all') {
+        shareRevokedBefore = Math.floor(Date.now() / 1000);
+        for (const [reqId, pending] of Array.from(pendingCollabs.entries())) {
+          clearTimeout(pending.timer);
+          pendingCollabs.delete(reqId);
+          sendJson(pending.ws, { type: 'closed', message: 'Pending join request cancelled by session owner.' });
+          try { pending.ws.close(); } catch {}
+        }
+      }
       for (const [cw, info] of Array.from(collaborators.entries())) {
         if (msg.type === 'collab_revoke_all' || info.id === targetId) {
           collaborators.delete(cw);
+          auditCollab('collab_revoked', { collab_id: info.id, collab_user: info.user, collab_uid: info.uid, access: info.access });
           sendJson(cw, { type: 'closed', message: 'Access revoked by session owner.' });
           try { cw.close(); } catch {}
         }
@@ -1033,8 +1101,8 @@ export function execSshCommand(params, options = {}) {
     const makeHostVerifier = (h, p, scope) => (keyMaterial) => {
       if (!options.hostKeys) return true;
       const res = options.hostKeys.verify(h, p, keyMaterial, false, scope);
-      if (res.status === 'error' && options.strictHostKey) return false;
-      if (res.status === 'changed' && options.strictHostKey) return false;
+      if (res.status === 'error') return false;
+      if (res.status === 'changed') return false;
       return true;
     };
 
@@ -1212,7 +1280,7 @@ export function execSshCommand(params, options = {}) {
         ch.on('close', (code) => {
           stdout += outDec.end();
           stderr += errDec.end();
-          if (execMode === 'auto' && PAGER_RE.test(stdout)) {
+          if (execMode === 'auto' && PAGER_RE.test(stdout) && isReadOnlyCommand(bulkCmd)) {
             stdout = '';
             stderr = '';
             runViaShell();

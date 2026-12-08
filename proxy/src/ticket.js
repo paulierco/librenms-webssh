@@ -131,6 +131,7 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
       user: String(payload.user).slice(0, 128),
       collab_session_id: collabSessionId,
       access: payload.access === 'rw' ? 'rw' : 'ro',
+      invite_iat: Number(payload.invite_iat ?? payload.iat ?? 0),
       exp,
     };
   }

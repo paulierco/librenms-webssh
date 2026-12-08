@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.12.1
+
+- **Collaborative Session Security & Audit Hardening (`proxy/src/ssh-bridge.js`, `TicketSigner.php`, `WebSshShareController.php`):**
+  - Re-verify `collaborators.has(ws)` inside the RW message handler to eliminate any revocation race condition.
+  - Cancel all pending join requests on `collab_revoke_all` and invalidate previously generated share invite links (`invite_iat <= shareRevokedBefore`).
+  - Record dedicated audit events (`collab_request`, `collab_approved`, `collab_denied`, `collab_revoked`, `collab_left`, `collab_timeout`) in `audit.jsonl` and tag collaborator RW commands in session transcripts (`[collab:<user>]`).
+- **Host-Key & Proxy Hardening (`proxy/src/ssh-bridge.js`, `proxy/src/server.js`):**
+  - Always block **changed** (previously trusted) host keys unless explicitly approved, and always block corrupted `known_hosts.json` even when first-time TOFU is allowed.
+  - Require `WEBSSH_ALLOWED_ORIGIN` at standalone proxy startup unless `WEBSSH_ALLOW_UNRESTRICTED_ORIGIN=true` is explicitly set for dev.
+  - Restrict Bulk `auto` mode post-exec `--More--` shell fallback strictly to read-only commands (`isReadOnlyCommand`) so mutating commands can never be executed twice.
+  - Enforce configurable concurrency & sharing caps (`WEBSSH_MAX_SESSIONS_PER_USER=8`, `WEBSSH_MAX_TOTAL_SESSIONS=100`, `WEBSSH_MAX_COLLABS_PER_SESSION=4`, `WEBSSH_MAX_PENDING_COLLABS=5`, `WEBSSH_MAX_CONCURRENT_BULK=20`).
+
 ## v0.12.0
 
 - **Collaborative Session Sharing (Explicit Owner Consent & Instant Revoke):**

@@ -9,7 +9,7 @@ import WebSocket from 'ws';
 import { AuditLogger, stripAnsi } from '../src/audit.js';
 import { HostKeyStore } from '../src/hostkeys.js';
 import { createProxyServer } from '../src/server.js';
-import { classifySshError } from '../src/ssh-bridge.js';
+import { classifySshError, isReadOnlyCommand } from '../src/ssh-bridge.js';
 import { ReplayGuard, signTicket, unsealKey, verifyTicket } from '../src/ticket.js';
 
 const { Server: SshServer } = ssh2;
@@ -738,5 +738,26 @@ test('collaborative session sharing requires explicit owner approval and support
   ownerWs.send(JSON.stringify({ type: 'collab_revoke_all' }));
   const revoked = await revokedPromise;
   assert.match(revoked.message, /revoked/i);
+
+  // Invitations created before revoke_all must be rejected.
+  const staleCollabToken = signTicket({
+    mode: 'collab', jti: 'jti-collab-stale-2', uid: 3, user: 'bob',
+    collab_session_id: sessionId, access: 'rw',
+    invite_iat: Math.floor(Date.now() / 1000) - 10,
+    iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 30,
+  }, SECRET);
+  const staleWs = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(staleCollabToken)}`);
+  const staleErr = await new Promise((resolve) => {
+    staleWs.on('message', (raw) => resolve(JSON.parse(raw.toString('utf8'))));
+  });
+  assert.equal(staleErr.type, 'error');
+  assert.match(staleErr.message, /revoked/i);
+
+  // Verify read-only command guard for Bulk auto fallback.
+  assert.equal(isReadOnlyCommand('show interfaces status'), true);
+  assert.equal(isReadOnlyCommand('/system resource print'), true);
+  assert.equal(isReadOnlyCommand('reload'), false);
+  assert.equal(isReadOnlyCommand('show version; reboot'), false);
+
   ownerWs.close();
 });

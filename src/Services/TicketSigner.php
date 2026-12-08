@@ -178,7 +178,8 @@ final class TicketSigner
         string $access,
         string $secret,
         int $ttlSeconds = 30,
-        ?int $now = null
+        ?int $now = null,
+        int $inviteIat = 0
     ): array {
         if (strlen($secret) < 32) {
             throw new InvalidArgumentException('WEBSSH_SECRET must be at least 32 characters');
@@ -196,6 +197,7 @@ final class TicketSigner
             'user' => substr(trim($user), 0, 128),
             'collab_session_id' => $sessionId,
             'access' => $mode,
+            'invite_iat' => $inviteIat > 0 ? $inviteIat : $now,
             'iat' => $now,
             'exp' => $exp,
         ];
