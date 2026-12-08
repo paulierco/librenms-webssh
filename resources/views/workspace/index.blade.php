@@ -96,7 +96,9 @@
         .wssh-ws-viewport.layout-grid { display:grid; grid-template-columns:1fr 1fr; grid-template-rows:1fr 1fr; gap:6px; }
         .wssh-ws-pane { display:flex; flex-direction:column; width:100%; height:100%; min-width:0; min-height:0; border:1px solid #262e3d; border-radius:6px; overflow:hidden; background:#151921; }
         .wssh-ws-pane.is-focused { border-color:#58a6ff; }
-        .wssh-ws-pane-head { display:none; align-items:center; justify-content:space-between; gap:6px; padding:4px 8px; background:#1a202c; border-bottom:1px solid #262e3d; font-size:11px; color:#cbd5e1; flex-shrink:0; }
+        .wssh-ws-pane.is-drop-target { outline:2px dashed #f59e0b; outline-offset:-2px; }
+        .wssh-ws-pane-head { display:none; align-items:center; justify-content:space-between; gap:6px; padding:4px 8px; background:#1a202c; border-bottom:1px solid #262e3d; font-size:11px; color:#cbd5e1; flex-shrink:0; cursor:grab; user-select:none; }
+        .wssh-ws-pane-head:active { cursor:grabbing; }
         .wssh-ws-viewport.layout-split .wssh-ws-pane-head, .wssh-ws-viewport.layout-grid .wssh-ws-pane-head { display:flex; }
         .wssh-ws-pane-term { flex:1; min-height:0; padding:4px 6px; overflow:hidden; }
         .wssh-ws-empty { margin:auto; text-align:center; color:var(--ws-muted); max-width:440px; padding:24px; }
@@ -782,8 +784,8 @@
         paneEl.className = 'wssh-ws-pane';
         paneEl.dataset.tabId = id;
         paneEl.innerHTML =
-            '<div class="wssh-ws-pane-head">' +
-                '<span><strong class="wssh-pane-title">' + escapeHtml(dev.hostname) + '</strong> <span style="color:#8b9bb4">· ' + escapeHtml(dev.os || dev.host) + '</span></span>' +
+            '<div class="wssh-ws-pane-head" draggable="true" title="Drag pane header onto another pane to rearrange">' +
+                '<span style="display:inline-flex;align-items:center;gap:6px"><i class="fa fa-th" style="color:#64748b;font-size:10px"></i><strong class="wssh-pane-title">' + escapeHtml(dev.hostname) + '</strong> <span style="color:#8b9bb4">· ' + escapeHtml(dev.os || dev.host) + '</span></span>' +
                 '<span style="display:inline-flex;gap:6px;align-items:center">' +
                     '<a href="' + escapeHtml(dev.ssh_url) + '" target="_blank" rel="noopener" class="wssh-ws-tab-act" title="Open in separate window"><i class="fa fa-external-link"></i></a>' +
                 '</span>' +
@@ -847,6 +849,40 @@
                 activeId = session.id;
                 syncUi();
             }
+        });
+
+        // Drag-and-drop pane rearrangement (Split & 2x2 Grid — swap/move without detaching xterm DOM)
+        const paneHead = paneEl.querySelector('.wssh-ws-pane-head');
+        paneHead.addEventListener('dragstart', (e) => {
+            dragSrcId = session.id;
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('text/plain', session.id);
+        });
+        paneHead.addEventListener('dragend', () => {
+            dragSrcId = null;
+            viewportEl.querySelectorAll('.is-drop-target').forEach(el => el.classList.remove('is-drop-target'));
+        });
+        paneEl.addEventListener('dragover', (e) => {
+            if (!dragSrcId || dragSrcId === session.id) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+            paneEl.classList.add('is-drop-target');
+        });
+        paneEl.addEventListener('dragleave', (e) => {
+            if (!paneEl.contains(e.relatedTarget)) paneEl.classList.remove('is-drop-target');
+        });
+        paneEl.addEventListener('drop', (e) => {
+            e.preventDefault();
+            paneEl.classList.remove('is-drop-target');
+            if (!dragSrcId || dragSrcId === session.id) return;
+            const fromIdx = sessions.findIndex(x => x.id === dragSrcId);
+            const toIdx = sessions.findIndex(x => x.id === session.id);
+            if (fromIdx === -1 || toIdx === -1) return;
+            const tmp = sessions[fromIdx];
+            sessions[fromIdx] = sessions[toIdx];
+            sessions[toIdx] = tmp;
+            dragSrcId = null;
+            syncUi();
         });
 
         term.onData((data) => {
@@ -1068,9 +1104,13 @@
         const active = getActive();
 
         sessions.forEach(s => {
-            const isVis = vis.includes(s);
+            const visIdx = vis.indexOf(s);
+            const isVis = visIdx !== -1;
             s.paneEl.style.display = isVis ? '' : 'none';
+            s.paneEl.style.order = isVis ? String(visIdx) : '';
             s.paneEl.classList.toggle('is-focused', active && s.id === active.id);
+            const titleEl = s.paneEl.querySelector('.wssh-pane-title');
+            if (titleEl) titleEl.textContent = s.customLabel || s.device.hostname;
             if (isVis && !s.opened) {
                 s.term.open(s.termContainer);
                 s.opened = true;

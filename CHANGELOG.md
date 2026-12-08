@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.13.1
+
+- **Drag-and-Drop Terminal Pane Rearrangement (Workspace Split & 2×2 Grid):**
+  - Drag any terminal pane's header bar directly onto another pane to swap/move windows across slots (left ↔ right, top-left ↔ bottom-right, etc.) with a dashed drop-target indicator.
+  - Uses CSS Grid `order` so reordering tabs or panes never detaches xterm.js DOM nodes or interrupts live SSH output/scrollback.
+
 ## v0.13.0
 
 - **NOC Troubleshooting Suite (Network SSH Workspace):**
