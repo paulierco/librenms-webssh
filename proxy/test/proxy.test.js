@@ -642,3 +642,101 @@ test('classifySshError produces actionable hints and /internal/exec shell mode a
   assert.match(data.stdout, /page-2-output/);
   assert.doesNotMatch(data.stdout, /--More--/);
 });
+
+test('collaborative session sharing requires explicit owner approval and supports instant revoke', async (t) => {
+  const { privateKey: hostKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  const sshServer = new SshServer({ hostKeys: [hostKey] }, (client) => {
+    client.on('authentication', (ctx) => ctx.accept());
+    client.on('ready', () => {
+      client.on('session', (accept) => {
+        const session = accept();
+        session.on('pty', (acceptPty) => acceptPty());
+        session.on('shell', (acceptShell) => {
+          const ch = acceptShell();
+          ch.write('core01# ');
+          ch.on('data', (chunk) => ch.write(chunk));
+        });
+      });
+    });
+  });
+  await new Promise((r) => sshServer.listen(0, '127.0.0.1', r));
+  const sshPort = sshServer.address().port;
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-collab-'));
+  const { httpServer } = createProxyServer({ secret: SECRET, auditDir: tmpDir, recordTranscripts: false });
+  await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
+  const proxyPort = httpServer.address().port;
+  t.after(() => {
+    httpServer.close();
+    sshServer.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const ownerToken = signTicket({
+    jti: 'jti-owner-collab-1', uid: 1, user: 'paul', device_id: 5,
+    hostname: 'core01', host: '127.0.0.1', port: sshPort, legacy: false,
+    iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 30,
+  }, SECRET);
+  const ownerWs = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(ownerToken)}`);
+  let sessionId = '';
+  const ownerMsgs = [];
+  await new Promise((resolve) => {
+    ownerWs.on('message', (raw) => {
+      const m = JSON.parse(raw.toString('utf8'));
+      ownerMsgs.push(m);
+      if (m.type === 'ready') {
+        sessionId = m.session_id;
+        ownerWs.send(JSON.stringify({ type: 'auth', username: 'netops', password: 'pw', cols: 80, rows: 24 }));
+      } else if (m.type === 'connected') {
+        resolve();
+      }
+    });
+  });
+
+  const collabToken = signTicket({
+    mode: 'collab', jti: 'jti-collab-peer-1', uid: 2, user: 'alice',
+    collab_session_id: sessionId, access: 'ro',
+    iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 30,
+  }, SECRET);
+  const collabWs = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(collabToken)}`);
+  const collabMsgs = [];
+  const joinedPromise = new Promise((resolve) => {
+    collabWs.on('message', (raw) => {
+      const m = JSON.parse(raw.toString('utf8'));
+      collabMsgs.push(m);
+      if (m.type === 'collab_joined') resolve(m);
+    });
+  });
+
+  const reqMsg = await new Promise((resolve) => {
+    const check = (raw) => {
+      const m = JSON.parse(raw.toString('utf8'));
+      if (m.type === 'collab_request') {
+        ownerWs.off('message', check);
+        resolve(m);
+      }
+    };
+    ownerWs.on('message', check);
+  });
+  assert.equal(reqMsg.user, 'alice');
+  assert.equal(reqMsg.access, 'ro');
+  ownerWs.send(JSON.stringify({ type: 'collab_decision', req_id: reqMsg.req_id, approve: true }));
+
+  const joined = await joinedPromise;
+  assert.equal(joined.access, 'ro');
+
+  const revokedPromise = new Promise((resolve) => {
+    collabWs.on('message', (raw) => {
+      const m = JSON.parse(raw.toString('utf8'));
+      if (m.type === 'closed') resolve(m);
+    });
+  });
+  ownerWs.send(JSON.stringify({ type: 'collab_revoke_all' }));
+  const revoked = await revokedPromise;
+  assert.match(revoked.message, /revoked/i);
+  ownerWs.close();
+});

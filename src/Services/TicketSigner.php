@@ -63,6 +63,12 @@ final class TicketSigner
         if (! empty($claims['allow_trust_new_hostkey'])) {
             $payload['allow_trust_new_hostkey'] = true;
         }
+        if (isset($claims['init_command']) && is_string($claims['init_command'])) {
+            $ic = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', $claims['init_command']));
+            if ($ic !== '') {
+                $payload['init_command'] = substr($ic, 0, 128);
+            }
+        }
 
         $encoded = self::base64UrlEncode((string) json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
         $sig = self::base64UrlEncode(hash_hmac('sha256', $encoded, $secret, true));
@@ -101,6 +107,95 @@ final class TicketSigner
             'uid' => $uid,
             'user' => substr(trim($user), 0, 128),
             'watch_session_id' => $watchSessionId,
+            'iat' => $now,
+            'exp' => $exp,
+        ];
+        $encoded = self::base64UrlEncode((string) json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
+        $sig = self::base64UrlEncode(hash_hmac('sha256', $encoded, $secret, true));
+
+        return [
+            'ticket' => $encoded.'.'.$sig,
+            'expires_at' => $exp,
+            'jti' => $payload['jti'],
+        ];
+    }
+
+    /**
+     * Mint a time-limited HMAC share invite token (owner-created) for collaborative session sharing.
+     *
+     * @return array{token:string,expires_at:int}
+     */
+    public static function issueShareInvite(
+        int $ownerUid,
+        string $ownerUser,
+        string $sessionId,
+        int $deviceId,
+        string $hostname,
+        string $access,
+        string $secret,
+        int $ttlSeconds = 1800,
+        ?int $now = null
+    ): array {
+        if (strlen($secret) < 32) {
+            throw new InvalidArgumentException('WEBSSH_SECRET must be at least 32 characters');
+        }
+        if (! preg_match('/\A[a-f0-9-]{16,64}\z/i', $sessionId)) {
+            throw new InvalidArgumentException('Invalid session id');
+        }
+        $mode = $access === 'rw' ? 'rw' : 'ro';
+        $now ??= time();
+        $exp = $now + max(60, min(7200, $ttlSeconds));
+        $payload = [
+            'mode' => 'share_invite',
+            'jti' => bin2hex(random_bytes(12)),
+            'owner_uid' => $ownerUid,
+            'owner_user' => substr(trim($ownerUser), 0, 128),
+            'session_id' => $sessionId,
+            'device_id' => $deviceId,
+            'hostname' => substr(trim($hostname), 0, 255),
+            'access' => $mode,
+            'iat' => $now,
+            'exp' => $exp,
+        ];
+        $encoded = self::base64UrlEncode((string) json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
+        $sig = self::base64UrlEncode(hash_hmac('sha256', $encoded, $secret, true));
+
+        return [
+            'token' => $encoded.'.'.$sig,
+            'expires_at' => $exp,
+        ];
+    }
+
+    /**
+     * Mint a short-lived single-use collaborative join WebSocket ticket (requires live owner approval).
+     *
+     * @return array{ticket:string,expires_at:int,jti:string}
+     */
+    public static function issueCollabTicket(
+        int $uid,
+        string $user,
+        string $sessionId,
+        string $access,
+        string $secret,
+        int $ttlSeconds = 30,
+        ?int $now = null
+    ): array {
+        if (strlen($secret) < 32) {
+            throw new InvalidArgumentException('WEBSSH_SECRET must be at least 32 characters');
+        }
+        if (! preg_match('/\A[a-f0-9-]{16,64}\z/i', $sessionId)) {
+            throw new InvalidArgumentException('Invalid session id');
+        }
+        $mode = $access === 'rw' ? 'rw' : 'ro';
+        $now ??= time();
+        $exp = $now + max(10, min(120, $ttlSeconds));
+        $payload = [
+            'mode' => 'collab',
+            'jti' => bin2hex(random_bytes(16)),
+            'uid' => $uid,
+            'user' => substr(trim($user), 0, 128),
+            'collab_session_id' => $sessionId,
+            'access' => $mode,
             'iat' => $now,
             'exp' => $exp,
         ];

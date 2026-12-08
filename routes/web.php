@@ -8,6 +8,7 @@ use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshAuditController;
 use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshBulkController;
 use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshDeviceController;
 use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshPreferencesController;
+use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshShareController;
 use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshWorkspaceController;
 
 // Device tab view + short-lived signed WebSocket ticket endpoint.
@@ -121,6 +122,18 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::post('/plugin/webssh/active-sessions/{session}/watch', [WebSshAuditController::class, 'watchTicket'])
         ->where('session', '[a-f0-9-]{16,64}')
         ->name('webssh.active_sessions.watch');
+
+    Route::post('/plugin/webssh/active-sessions/{session}/share', [WebSshShareController::class, 'createInvite'])
+        ->where('session', '[a-f0-9-]{16,64}')
+        ->name('webssh.share.create');
+
+    Route::get('/plugin/webssh/join/{token}', [WebSshShareController::class, 'joinPage'])
+        ->where('token', '[A-Za-z0-9._-]{20,2048}')
+        ->name('webssh.share.join');
+
+    Route::post('/plugin/webssh/join/{token}/ticket', [WebSshShareController::class, 'joinTicket'])
+        ->where('token', '[A-Za-z0-9._-]{20,2048}')
+        ->name('webssh.share.ticket');
 
     Route::get('/plugin/webssh/history/{session}/transcript', [WebSshAuditController::class, 'transcript'])
         ->where('session', '[a-f0-9-]{16,64}')

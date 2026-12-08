@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.12.0
+
+- **Collaborative Session Sharing (Explicit Owner Consent & Instant Revoke):**
+  - Session owners can click **Share** in the Network SSH Workspace to mint a time-limited (30-minute) HMAC-signed invite link (`/plugin/webssh/join/{token}`) in **Read-Only** or **Read-Write** mode.
+  - Joining requires LibreNMS authentication, WebSSH access, and LibreNMS device view permission (`Gate::allows('view', $device)`), **plus explicit live owner approval** via an **Approve / Deny** consent banner in the owner's terminal.
+  - Live `👥` collaborator badge with one-click **Revoke sharing** to immediately disconnect all collaborators at any time.
+
 ## v0.11.0
 
 - **Terminal UX Pack (Network SSH Workspace & Settings):**

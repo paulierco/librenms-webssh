@@ -1,0 +1,158 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LibreNMS\Plugins\WebSsh\Http\Controllers;
+
+use App\Models\Device;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Http;
+use InvalidArgumentException;
+use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
+use LibreNMS\Plugins\WebSsh\Services\TicketSigner;
+use LibreNMS\Plugins\WebSsh\WebSshServiceProvider;
+use Throwable;
+
+final class WebSshShareController
+{
+    /**
+     * Mint a time-limited share invite URL for an active SSH session owned by the current user.
+     */
+    public function createInvite(string $session, Request $request): JsonResponse
+    {
+        $user = $request->user();
+        abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::canUse($user) && $user !== null, 403);
+
+        $secret = (string) config('webssh.secret', '');
+        $proxyUrl = (string) config('webssh.proxy_internal_url', 'http://127.0.0.1:8765');
+
+        $liveSession = null;
+        try {
+            $resp = Http::timeout(4)
+                ->withHeaders(['X-WebSSH-Secret' => $secret])
+                ->get($proxyUrl.'/internal/sessions');
+            if ($resp->ok()) {
+                foreach (($resp->json('sessions') ?? []) as $row) {
+                    if (($row['session_id'] ?? '') === $session) {
+                        $liveSession = $row;
+                        break;
+                    }
+                }
+            }
+        } catch (Throwable) {
+            return response()->json(['error' => 'Unable to reach WebSSH proxy.'], 502);
+        }
+
+        if ($liveSession === null) {
+            return response()->json(['error' => 'Active session not found.'], 404);
+        }
+
+        $uid = (int) ($user->user_id ?? $user->id ?? 0);
+        if ((int) ($liveSession['uid'] ?? -1) !== $uid) {
+            return response()->json(['error' => 'Only the session owner can share this session.'], 403);
+        }
+
+        $access = strtolower(trim((string) $request->input('access', 'ro'))) === 'rw' ? 'rw' : 'ro';
+        $ttlMin = max(5, min(60, (int) $request->input('ttl_minutes', 30)));
+
+        $invite = TicketSigner::issueShareInvite(
+            $uid,
+            (string) ($user->username ?? 'user'),
+            $session,
+            (int) ($liveSession['device_id'] ?? 0),
+            (string) ($liveSession['hostname'] ?? 'device'),
+            $access,
+            $secret,
+            $ttlMin * 60
+        );
+
+        return response()->json([
+            'ok' => true,
+            'access' => $access,
+            'expires_at' => $invite['expires_at'],
+            'share_url' => route('webssh.share.join', ['token' => $invite['token']]),
+        ]);
+    }
+
+    /**
+     * Collaborative join page opened by a colleague receiving a share invite URL.
+     */
+    public function joinPage(string $token, Request $request): mixed
+    {
+        $user = $request->user();
+        abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::canUse($user) && $user !== null, 403);
+
+        $invite = $this->verifyInvite($token);
+        if ($invite === null) {
+            abort(410, 'This WebSSH share link is invalid or has expired.');
+        }
+
+        $device = Device::query()->find((int) $invite['device_id']);
+        if ($device !== null && ! Gate::allows('view', $device)) {
+            abort(403, 'You do not have LibreNMS permission to access this device.');
+        }
+
+        return view('webssh::share.join', [
+            'token' => $token,
+            'hostname' => (string) ($invite['hostname'] ?? 'device'),
+            'owner' => (string) ($invite['owner_user'] ?? 'owner'),
+            'access' => ($invite['access'] ?? 'ro') === 'rw' ? 'rw' : 'ro',
+            'expiresAt' => (int) ($invite['exp'] ?? 0),
+            'wsPath' => (string) config('webssh.ws_path', '/plugin/webssh/ws'),
+        ]);
+    }
+
+    /**
+     * Mint a single-use 30s WebSocket ticket to request joining the shared session (owner must approve live).
+     */
+    public function joinTicket(string $token, Request $request): JsonResponse
+    {
+        $user = $request->user();
+        abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::canUse($user) && $user !== null, 403);
+
+        $invite = $this->verifyInvite($token);
+        if ($invite === null) {
+            return response()->json(['error' => 'Share link is invalid or expired.'], 410);
+        }
+
+        $device = Device::query()->find((int) $invite['device_id']);
+        if ($device !== null && ! Gate::allows('view', $device)) {
+            return response()->json(['error' => 'You do not have permission to view this device.'], 403);
+        }
+
+        $secret = (string) config('webssh.secret', '');
+        $issued = TicketSigner::issueCollabTicket(
+            (int) ($user->user_id ?? $user->id ?? 0),
+            (string) ($user->username ?? 'user'),
+            (string) $invite['session_id'],
+            ($invite['access'] ?? 'ro') === 'rw' ? 'rw' : 'ro',
+            $secret,
+            30
+        );
+
+        return response()->json([
+            'ticket' => $issued['ticket'],
+            'ws_path' => (string) config('webssh.ws_path', '/plugin/webssh/ws'),
+            'access' => ($invite['access'] ?? 'ro') === 'rw' ? 'rw' : 'ro',
+            'hostname' => (string) ($invite['hostname'] ?? 'device'),
+            'owner' => (string) ($invite['owner_user'] ?? 'owner'),
+        ]);
+    }
+
+    /** @return array<string, mixed>|null */
+    private function verifyInvite(string $token): ?array
+    {
+        try {
+            $decoded = TicketSigner::verify($token, (string) config('webssh.secret', ''));
+        } catch (InvalidArgumentException) {
+            return null;
+        }
+        if (($decoded['mode'] ?? '') !== 'share_invite' || empty($decoded['session_id'])) {
+            return null;
+        }
+
+        return $decoded;
+    }
+}

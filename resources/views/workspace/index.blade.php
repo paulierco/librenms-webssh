@@ -294,6 +294,8 @@
                         <span id="wssh-ws-fp-badge" style="display:none;font-size:10px;color:#94a3b8;font-family:monospace"></span>
                         <span id="wssh-ws-rtt-badge" class="wssh-ws-rtt" style="display:none" title="WebSocket/proxy round-trip latency"></span>
                         <span id="wssh-ws-watch-badge" class="label label-warning" style="display:none;font-size:10px"></span>
+                        <span id="wssh-ws-collab-badge" class="label label-success" style="display:none;font-size:10px"></span>
+                        <button type="button" class="wssh-ws-btn is-danger" id="wssh-ws-collab-revoke" style="display:none;padding:2px 6px;font-size:10px" title="Immediately disconnect all collaborators">Revoke sharing</button>
                         <span id="wssh-ws-timer" style="font-size:11px;color:#8b9bb4;font-variant-numeric:tabular-nums"></span>
                     </div>
                     <div class="wssh-ws-topbar-group">
@@ -311,6 +313,7 @@
                         <button type="button" class="wssh-ws-btn" id="wssh-ws-font-dec" title="Decrease font size (workspace-wide)">A−</button>
                         <button type="button" class="wssh-ws-btn" id="wssh-ws-font-inc" title="Increase font size (workspace-wide)">A+</button>
                         <button type="button" class="wssh-ws-btn" id="wssh-ws-sftp-btn" title="SFTP File Manager"><i class="fa fa-folder-open-o"></i> Files</button>
+                        <button type="button" class="wssh-ws-btn" id="wssh-ws-share-btn" title="Create temporary collaborative share link (requires your live approval)"><i class="fa fa-share-alt"></i> Share</button>
                         <button type="button" class="wssh-ws-btn" id="wssh-ws-clear-btn" title="Clear terminal">Clear</button>
                         <button type="button" class="wssh-ws-btn" id="wssh-ws-log-btn" title="Download selected text (if highlighted) or full session log"><i class="fa fa-download"></i></button>
                         <button type="button" class="wssh-ws-btn" id="wssh-ws-popout-btn" title="Open device in separate browser window"><i class="fa fa-external-link"></i></button>
@@ -357,6 +360,15 @@
                         <thead><tr><th>Name</th><th>Size</th><th>Modified</th><th>Action</th></tr></thead>
                         <tbody id="wssh-ws-sftp-tbody"></tbody>
                     </table>
+                </div>
+
+                {{-- Collaborative Join Consent Banner (Owner-only) --}}
+                <div class="wssh-ws-banner" id="wssh-ws-collab-req-bar" style="background:#1c2536;border-color:#3b82f6;color:#dbeafe" hidden>
+                    <span id="wssh-ws-collab-req-msg"></span>
+                    <div style="display:flex;gap:6px">
+                        <button type="button" class="wssh-ws-btn is-active" id="wssh-ws-collab-approve"><i class="fa fa-check"></i> Approve</button>
+                        <button type="button" class="wssh-ws-btn is-danger" id="wssh-ws-collab-deny"><i class="fa fa-times"></i> Deny</button>
+                    </div>
                 </div>
 
                 {{-- Reconnect Banner --}}
@@ -420,6 +432,7 @@
     const favoriteBaseUrl = @json(url('/plugin/webssh/workspace/favorites'));
     const saveLayoutUrl = @json(route('webssh.workspace.save'));
     const deleteLayoutBaseUrl = @json(url('/plugin/webssh/workspace/layouts'));
+    const shareBaseUrl = @json(url('/plugin/webssh/active-sessions'));
     const defaultWsPath = @json($wsPath);
     const maxTabs = @json($maxTabs);
     const isAdmin = @json($isAdmin);
@@ -694,6 +707,9 @@
             hostKeyFp: '',
             jumpLabel: '',
             watchers: [],
+            collaborators: [],
+            pendingCollabReq: null,
+            sessionId: '',
             transcript: '',
             timestampedLines: [],
             customLabel: '',
@@ -995,8 +1011,33 @@
         }
         const wb = document.getElementById('wssh-ws-watch-badge');
         if (active.watchers.length > 0) { wb.textContent = '👁 ' + active.watchers.join(', '); wb.style.display = ''; } else { wb.style.display = 'none'; }
+        const cb = document.getElementById('wssh-ws-collab-badge');
+        const revokeBtn = document.getElementById('wssh-ws-collab-revoke');
+        if (cb && revokeBtn) {
+            if (active.collaborators.length > 0) {
+                cb.textContent = '👥 ' + active.collaborators.map(c => c.user + ' (' + c.access.toUpperCase() + ')').join(', ');
+                cb.style.display = '';
+                revokeBtn.style.display = '';
+            } else {
+                cb.style.display = 'none';
+                revokeBtn.style.display = 'none';
+            }
+        }
+        const reqBar = document.getElementById('wssh-ws-collab-req-bar');
+        if (reqBar) {
+            if (active.pendingCollabReq) {
+                document.getElementById('wssh-ws-collab-req-msg').textContent =
+                    active.pendingCollabReq.user + ' requests to join this session (' +
+                    (active.pendingCollabReq.access === 'rw' ? 'Read-Write' : 'Read-Only') + ').';
+                reqBar.hidden = false;
+            } else {
+                reqBar.hidden = true;
+            }
+        }
         document.getElementById('wssh-ws-disconnect-btn').disabled = active.state !== 'connected' && active.state !== 'connecting';
         document.getElementById('wssh-ws-sftp-btn').disabled = active.state !== 'connected';
+        const shareBtn = document.getElementById('wssh-ws-share-btn');
+        if (shareBtn) shareBtn.disabled = active.state !== 'connected' || !active.sessionId;
         populateSnippetsFor(active.device.os);
 
         if (active.lastError && active.state === 'error') {
@@ -1230,6 +1271,14 @@
                 } else if (msg.type === 'watchers') {
                     s.watchers = Array.isArray(msg.users) ? msg.users : [];
                     if (s.id === activeId) syncUi();
+                } else if (msg.type === 'collaborators') {
+                    s.collaborators = Array.isArray(msg.list) ? msg.list : [];
+                    if (s.id === activeId) syncUi();
+                } else if (msg.type === 'collab_request') {
+                    s.pendingCollabReq = { req_id: msg.req_id, user: msg.user || 'colleague', access: msg.access || 'ro' };
+                    activeId = s.id;
+                    syncUi();
+                    showToast((msg.user || 'Someone') + ' wants to join ' + s.device.hostname);
                 } else if (msg.type === 'sftp_list') {
                     if (s.id === activeId) renderSftpList(s, msg);
                 } else if (msg.type === 'sftp_download') {
@@ -1516,6 +1565,50 @@
     document.getElementById('wssh-ws-diag-close')?.addEventListener('click', () => { const s = getActive(); if (s) { s.diagOpen = false; syncUi(); } });
     document.getElementById('wssh-ws-trust-hostkey')?.addEventListener('click', () => connectActive(true));
     document.getElementById('wssh-ws-disconnect-btn').addEventListener('click', () => { disconnectSession(getActive()); syncUi(); });
+    document.getElementById('wssh-ws-share-btn')?.addEventListener('click', async () => {
+        const s = getActive();
+        if (!s || s.state !== 'connected' || !s.sessionId) return;
+        const allowWrite = window.confirm('Allow Read-Write access?\n\nClick OK for Read-Write (shared input), or Cancel for Read-Only.');
+        try {
+            const resp = await fetch(shareBaseUrl + '/' + encodeURIComponent(s.sessionId) + '/share', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrfToken, 'Accept': 'application/json' },
+                body: JSON.stringify({ access: allowWrite ? 'rw' : 'ro', ttl_minutes: 30 }),
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.share_url) {
+                showToast(data.error || 'Unable to create share link');
+                return;
+            }
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(data.share_url).catch(() => {});
+            }
+            window.prompt('Share this temporary link (valid 30 min; you must approve each join request):', data.share_url);
+            showToast('Share link created (' + (allowWrite ? 'Read-Write' : 'Read-Only') + ')');
+        } catch (_) {
+            showToast('Failed to create share link');
+        }
+    });
+    document.getElementById('wssh-ws-collab-approve')?.addEventListener('click', () => {
+        const s = getActive();
+        if (!s || !s.pendingCollabReq || !s.ws) return;
+        s.ws.send(JSON.stringify({ type: 'collab_decision', req_id: s.pendingCollabReq.req_id, approve: true }));
+        s.pendingCollabReq = null;
+        syncUi();
+    });
+    document.getElementById('wssh-ws-collab-deny')?.addEventListener('click', () => {
+        const s = getActive();
+        if (!s || !s.pendingCollabReq || !s.ws) return;
+        s.ws.send(JSON.stringify({ type: 'collab_decision', req_id: s.pendingCollabReq.req_id, approve: false }));
+        s.pendingCollabReq = null;
+        syncUi();
+    });
+    document.getElementById('wssh-ws-collab-revoke')?.addEventListener('click', () => {
+        const s = getActive();
+        if (!s || !s.ws) return;
+        s.ws.send(JSON.stringify({ type: 'collab_revoke_all' }));
+        showToast('Revoked all collaborative access');
+    });
     document.getElementById('wssh-ws-popout-btn').addEventListener('click', () => {
         const s = getActive();
         if (s && s.device.ssh_url) window.open(s.device.ssh_url, '_blank', 'noopener');

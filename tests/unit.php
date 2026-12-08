@@ -430,4 +430,18 @@ ok(str_contains($wsBlade, 'confirmSafePaste')
     && str_contains($wsBlade, '-selection.log'),
     'v0.11.0 Terminal UX Pack controls present (paste guard, RTT badge, all-tabs search, history, bookmarks, timestamps, bell, selection export)');
 
+// 20. v0.12.0: Collaborative session sharing tickets and explicit consent UI.
+$shareInv = TicketSigner::issueShareInvite(1, 'paul', '12345678-1234-1234-1234-1234567890ab', 42, 'core-sw1', 'rw', $GLOBALS['wssh_cfg']['webssh.secret'], 1800);
+$verifiedInv = TicketSigner::verify($shareInv['token'], $GLOBALS['wssh_cfg']['webssh.secret']);
+ok(($verifiedInv['mode'] ?? '') === 'share_invite' && ($verifiedInv['access'] ?? '') === 'rw' && ($verifiedInv['device_id'] ?? 0) === 42,
+    'v0.12.0 TicketSigner::issueShareInvite signs and verifies temporary share invite token');
+$collabTkt = TicketSigner::issueCollabTicket(7, 'colleague', '12345678-1234-1234-1234-1234567890ab', 'ro', $GLOBALS['wssh_cfg']['webssh.secret'], 30);
+$verifiedCollab = TicketSigner::verify($collabTkt['ticket'], $GLOBALS['wssh_cfg']['webssh.secret']);
+ok(($verifiedCollab['mode'] ?? '') === 'collab' && ($verifiedCollab['access'] ?? '') === 'ro',
+    'v0.12.0 TicketSigner::issueCollabTicket signs and verifies single-use collaborative WS ticket');
+$joinBlade = (string) file_get_contents(__DIR__.'/../resources/views/share/join.blade.php');
+ok(str_contains($joinBlade, 'data-webssh-collab-page') && str_contains($wsBlade, 'wssh-ws-share-btn')
+    && str_contains($wsBlade, 'wssh-ws-collab-approve') && str_contains($wsBlade, 'wssh-ws-collab-revoke'),
+    'v0.12.0 Collaborative sharing UI includes Share link, explicit owner Approve/Deny consent, Revoke, and join page');
+
 echo "All librenms-webssh PHP unit tests passed.\n";

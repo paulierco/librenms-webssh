@@ -143,6 +143,16 @@ export function createProxyServer(options = {}) {
     }
 
     wss.handleUpgrade(req, socket, head, (ws) => {
+      if (ticket.mode === 'collab') {
+        const target = activeSessions.get(ticket.collab_session_id);
+        if (!target) {
+          ws.send(JSON.stringify({ type: 'error', message: 'Shared session is no longer active.' }));
+          ws.close();
+          return;
+        }
+        target.requestCollab(ws, ticket.user, ticket.access);
+        return;
+      }
       if (ticket.mode === 'watch') {
         const target = activeSessions.get(ticket.watch_session_id);
         if (!target) {

@@ -126,11 +126,18 @@ export function attachSshBridge(ws, ticket, options) {
   const MAX_CLIENT_BUFFERED = 1024 * 1024;
   const watchers = new Map();
   const watcherDropCounts = new Map();
+  const collaborators = new Map(); // ws -> { id, user, access }
+  const pendingCollabs = new Map(); // reqId -> { ws, user, access, timer }
   let recentOutput = '';
 
   const notifyWatchers = () => {
     const users = Array.from(new Set(watchers.values())).filter(Boolean);
     sendJson(ws, { type: 'watchers', count: watchers.size, users });
+  };
+
+  const notifyCollaborators = () => {
+    const list = Array.from(collaborators.values()).map((c) => ({ id: c.id, user: c.user, access: c.access }));
+    sendJson(ws, { type: 'collaborators', count: list.length, list });
   };
 
   const emitDiag = (step, label, stepStatus, ms = 0, detail = '', hint = '') => {
@@ -173,6 +180,11 @@ export function attachSshBridge(ws, ticket, options) {
           } catch {}
           notifyWatchers();
         }
+      }
+    }
+    for (const cw of Array.from(collaborators.keys())) {
+      if (cw.readyState === 1 && cw.bufferedAmount <= MAX_WATCHER_BUFFERED) {
+        sendJson(cw, { type: 'output', data: str });
       }
     }
   };
@@ -256,6 +268,17 @@ export function attachSshBridge(ws, ticket, options) {
         try { w.close(); } catch {}
       }
       watchers.clear();
+      for (const cw of collaborators.keys()) {
+        sendJson(cw, { type: 'closed', message: 'Shared SSH session ended.' });
+        try { cw.close(); } catch {}
+      }
+      collaborators.clear();
+      for (const pending of pendingCollabs.values()) {
+        clearTimeout(pending.timer);
+        sendJson(pending.ws, { type: 'closed', message: 'Shared SSH session ended.' });
+        try { pending.ws.close(); } catch {}
+      }
+      pendingCollabs.clear();
     } catch {}
     try {
       if (ws.readyState === 0 || ws.readyState === 1) {
@@ -328,6 +351,45 @@ export function attachSshBridge(ws, ticket, options) {
       };
       watcherWs.on('close', remove);
       watcherWs.on('error', remove);
+    },
+    requestCollab: (collabWs, collabUser, access = 'ro') => {
+      if (closed || status !== 'connected') {
+        sendJson(collabWs, { type: 'error', message: 'Target session is not connected.' });
+        try { collabWs.close(); } catch {}
+        return;
+      }
+      const reqId = crypto.randomBytes(8).toString('hex');
+      const mode = access === 'rw' ? 'rw' : 'ro';
+      const reqTimer = setTimeout(() => {
+        const p = pendingCollabs.get(reqId);
+        if (!p) return;
+        pendingCollabs.delete(reqId);
+        sendJson(p.ws, { type: 'error', message: 'Join request timed out waiting for owner approval.' });
+        try { p.ws.close(); } catch {}
+      }, 60000);
+      pendingCollabs.set(reqId, { ws: collabWs, user: String(collabUser || 'user'), access: mode, timer: reqTimer });
+      sendJson(collabWs, {
+        type: 'collab_waiting',
+        hostname: ticket.hostname,
+        owner: ticket.user,
+        access: mode,
+        message: `Waiting for ${ticket.user} to approve your join request…`,
+      });
+      sendJson(ws, {
+        type: 'collab_request',
+        req_id: reqId,
+        user: String(collabUser || 'user'),
+        access: mode,
+      });
+      const cancelPending = () => {
+        const p = pendingCollabs.get(reqId);
+        if (p) {
+          clearTimeout(p.timer);
+          pendingCollabs.delete(reqId);
+        }
+      };
+      collabWs.once('close', cancelPending);
+      collabWs.once('error', cancelPending);
     },
   });
 
@@ -731,6 +793,68 @@ export function attachSshBridge(ws, ticket, options) {
       } else {
         connectTargetDirect();
       }
+      return;
+    }
+
+    if (msg.type === 'collab_decision' && typeof msg.req_id === 'string') {
+      const pending = pendingCollabs.get(msg.req_id);
+      if (!pending) return;
+      clearTimeout(pending.timer);
+      pendingCollabs.delete(msg.req_id);
+      if (!msg.approve) {
+        sendJson(pending.ws, { type: 'error', message: 'Join request denied by session owner.' });
+        try { pending.ws.close(); } catch {}
+        return;
+      }
+      const collabId = crypto.randomBytes(6).toString('hex');
+      const entry = { id: collabId, user: pending.user, access: pending.access };
+      collaborators.set(pending.ws, entry);
+      notifyCollaborators();
+      sendJson(pending.ws, {
+        type: 'collab_joined',
+        collab_id: collabId,
+        session_id: sessionId,
+        hostname: ticket.hostname,
+        host: ticket.host,
+        port: ticket.port,
+        owner: ticket.user,
+        access: entry.access,
+      });
+      if (recentOutput) {
+        sendJson(pending.ws, { type: 'output', data: recentOutput });
+      }
+      pending.ws.on('message', (cRaw) => {
+        if (entry.access !== 'rw' || !stream || closed) return;
+        let cMsg;
+        try { cMsg = JSON.parse(typeof cRaw === 'string' ? cRaw : cRaw.toString('utf8')); } catch { return; }
+        if (cMsg && cMsg.type === 'input' && typeof cMsg.data === 'string') {
+          bytesIn += Buffer.byteLength(cMsg.data, 'utf8');
+          stream.write(cMsg.data);
+          resetIdle();
+        } else if (cMsg && cMsg.type === 'ping') {
+          sendJson(pending.ws, { type: 'pong' });
+        }
+      });
+      const removeCollab = () => {
+        if (collaborators.delete(pending.ws)) {
+          notifyCollaborators();
+        }
+      };
+      pending.ws.on('close', removeCollab);
+      pending.ws.on('error', removeCollab);
+      return;
+    }
+
+    if (msg.type === 'collab_revoke' || msg.type === 'collab_revoke_all') {
+      const targetId = typeof msg.collab_id === 'string' ? msg.collab_id : '';
+      for (const [cw, info] of Array.from(collaborators.entries())) {
+        if (msg.type === 'collab_revoke_all' || info.id === targetId) {
+          collaborators.delete(cw);
+          sendJson(cw, { type: 'closed', message: 'Access revoked by session owner.' });
+          try { cw.close(); } catch {}
+        }
+      }
+      notifyCollaborators();
       return;
     }
 

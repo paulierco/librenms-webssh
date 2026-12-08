@@ -110,6 +110,31 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
   if (!Number.isFinite(exp) || exp <= nowSec || (iat > 0 && iat > nowSec + 30)) {
     throw new Error('Ticket expired');
   }
+  if (payload.mode === 'collab') {
+    const collabSessionId = typeof payload.collab_session_id === 'string' ? payload.collab_session_id.trim() : '';
+    if (!/^[a-f0-9-]{16,64}$/i.test(collabSessionId)) {
+      throw new Error('Invalid collab session id');
+    }
+    if (typeof payload.jti !== 'string' || payload.jti.length < 8 || payload.jti.length > 128) {
+      throw new Error('Missing ticket nonce');
+    }
+    if (typeof payload.user !== 'string' || payload.user.trim() === '') {
+      throw new Error('Missing user');
+    }
+    if (replayGuard && !replayGuard.consume(payload.jti, exp, nowSec)) {
+      throw new Error('Ticket already used');
+    }
+    return {
+      mode: 'collab',
+      jti: payload.jti,
+      uid: Number(payload.uid ?? 0),
+      user: String(payload.user).slice(0, 128),
+      collab_session_id: collabSessionId,
+      access: payload.access === 'rw' ? 'rw' : 'ro',
+      exp,
+    };
+  }
+
   if (payload.mode === 'watch') {
     const watchSessionId = typeof payload.watch_session_id === 'string' ? payload.watch_session_id.trim() : '';
     if (!/^[a-f0-9-]{16,64}$/i.test(watchSessionId)) {
@@ -164,6 +189,10 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
     ? payload.reason.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 120)
     : '';
 
+  const initCommand = typeof payload.init_command === 'string'
+    ? payload.init_command.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 128)
+    : '';
+
   return {
     jti: payload.jti,
     uid: Number(payload.uid ?? 0),
@@ -175,6 +204,7 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
     legacy: Boolean(payload.legacy),
     jump,
     reason,
+    init_command: initCommand,
     allow_trust_new_hostkey: Boolean(payload.allow_trust_new_hostkey),
     exp,
   };
