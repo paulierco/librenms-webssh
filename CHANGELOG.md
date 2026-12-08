@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.9.1
+
+- **Proxy Hardening (`proxy/src/ssh-bridge.js`, `proxy/src/server.js`):**
+  - **Primary WebSocket backpressure & slow-watcher eviction:** Pause/resume the SSH PTY stream when the client WebSocket `bufferedAmount` exceeds 1 MB, and automatically disconnect watchers that stay backed up.
+  - **Keyboard-interactive OTP/MFA prompt forwarding:** Only auto-submit the password for a single standard password prompt; forward OTP, MFA, password-expiry, and multi-prompt challenges to the browser (`kbd_interactive` / `kbd_interactive_response`).
+  - **Operator-activity idle timeout & max session cap:** Stop resetting the idle timer on remote terminal output (chatty switch logs can no longer keep unattended sessions open indefinitely); add optional `WEBSSH_MAX_SESSION_SECONDS` hard session cap.
+- **Bulk Runner & Device Search Scaling:**
+  - Use LibreNMS `Device::hasAccess($user)` SQL scoping before `limit()` in `WebSshBulkController` and `WebSshDeviceController::searchDevices()`.
+  - Fetch Device Group members dynamically server-side (`/plugin/webssh/workspace/group/{id}`) when selecting a group in Bulk Runner so devices beyond the initial 400 are always included.
+- **Workspace Protocol Fix:** Align `workspace/index.blade.php` WebSocket message types (`ready`, `connected`, `output`, `input`, `hostkey`, `closed`, `jumpAuth`) with the proxy protocol.
+
 ## v0.9.0
 
 - **Global Network SSH Workspace (`Overview → Plugins → WebSSH — Workspace`, `/plugin/webssh/workspace`):**

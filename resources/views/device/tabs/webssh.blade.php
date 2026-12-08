@@ -2079,6 +2079,14 @@
                     if (document.getElementById('wssh-jump-pass')) document.getElementById('wssh-jump-pass').value = '';
                     if (document.getElementById('wssh-jump-passphrase')) document.getElementById('wssh-jump-passphrase').value = '';
                     if (document.getElementById('wssh-jump-saved-passphrase')) document.getElementById('wssh-jump-saved-passphrase').value = '';
+                } else if (msg.type === 'kbd_interactive' && Array.isArray(msg.prompts)) {
+                    const header = [msg.name, msg.instructions].filter(Boolean).join('\n');
+                    const answers = msg.prompts.map((p) => {
+                        const label = (header ? header + '\n\n' : '') + (p.prompt || 'Authentication prompt:');
+                        const ans = window.prompt(label, '');
+                        return ans === null ? '' : ans;
+                    });
+                    sock.send(JSON.stringify({ type: 'kbd_interactive_response', responses: answers }));
                 } else if (msg.type === 'hostkey') {
                     s.hostKeyText = msg.status === 'changed' ? '⚠ Key changed' : '🔒 Verified';
                     s.hostKeyTitle = (msg.status === 'changed' ? 'Host key changed: ' : 'SSH host key: ') + (msg.fingerprint || '');

@@ -394,7 +394,13 @@ ok(str_contains($wsBlade, 'data-webssh-workspace')
     && str_contains($wsBlade, 'wssh-ws-saved')
     && str_contains($wsBlade, 'wssh-ws-disconnect-all')
     && str_contains($wsBlade, 'wssh-ws-close-all')
-    && str_contains($wsBlade, 'draggable'),
-    'v0.9.0 Network SSH Workspace view contains sidebar, draggable tabs, named workspaces, and disconnect/close all controls');
+    && str_contains($wsBlade, 'draggable')
+    && str_contains($wsBlade, "type: 'input'")
+    && str_contains($wsBlade, "msg.type === 'output'")
+    && str_contains($wsBlade, "msg.type === 'connected'")
+    && str_contains($wsBlade, 'kbd_interactive_response'),
+    'v0.9.1 Network SSH Workspace view contains sidebar, draggable tabs, named workspaces, WS protocol alignment, and OTP prompt handler');
+ok(str_contains($bulkBlade, 'groupBaseUrl') && str_contains($bulkBlade, 'ensureDeviceCheckbox'),
+    'v0.9.1 Bulk Runner dynamically fetches Device Group members server-side beyond the initial 400 devices');
 
 echo "All librenms-webssh PHP unit tests passed.\n";

@@ -136,6 +136,7 @@
 
     const runUrl = @json(route('webssh.bulk.run'));
     const searchDevicesUrl = @json(route('webssh.devices.search'));
+    const groupBaseUrl = @json(url('/plugin/webssh/workspace/group'));
     const csrfToken = @json(csrf_token());
     const groups = @json($groups);
     const maxDevices = @json($maxDevices);
@@ -171,17 +172,49 @@
         root.querySelectorAll('.wssh-bulk-cb').forEach((cb) => { cb.checked = false; });
         updateCount();
     });
-    document.getElementById('wssh-bulk-group')?.addEventListener('change', (e) => {
+    function ensureDeviceCheckbox(dev) {
+        const box = document.getElementById('wssh-bulk-devices');
+        if (!box) return null;
+        const existing = box.querySelector('.wssh-bulk-cb[value="' + Number(dev.device_id) + '"]');
+        if (existing) return existing;
+        const lbl = document.createElement('label');
+        lbl.className = 'wssh-bulk-dev-row';
+        lbl.dataset.hostname = String(dev.hostname || '').toLowerCase();
+        lbl.dataset.os = String(dev.os || '').toLowerCase();
+        lbl.style.cssText = 'display:flex;justify-content:space-between;align-items:center;font-weight:normal;margin:2px 0;cursor:pointer';
+        lbl.innerHTML = `<span><input type="checkbox" class="wssh-bulk-cb" value="${Number(dev.device_id)}"> <strong>${esc(dev.hostname)}</strong></span><small class="text-muted">${esc(dev.os || 'unknown')}</small>`;
+        box.appendChild(lbl);
+        return lbl.querySelector('.wssh-bulk-cb');
+    }
+
+    document.getElementById('wssh-bulk-group')?.addEventListener('change', async (e) => {
         const gid = Number(e.target.value);
         e.target.value = '';
+        if (!gid) return;
+        let selected = root.querySelectorAll('.wssh-bulk-cb:checked').length;
+        try {
+            const resp = await fetch(groupBaseUrl + '/' + encodeURIComponent(gid), { headers: { 'Accept': 'application/json' } });
+            if (resp.ok) {
+                const data = await resp.json();
+                for (const dev of (data.devices || [])) {
+                    if (selected >= maxDevices) break;
+                    const cb = ensureDeviceCheckbox(dev);
+                    if (cb && !cb.checked) {
+                        cb.checked = true;
+                        selected += 1;
+                    }
+                }
+                updateCount();
+                return;
+            }
+        } catch {}
         const grp = groups.find((g) => g.id === gid);
         if (!grp) return;
         const set = new Set(grp.device_ids);
-        let count = 0;
         root.querySelectorAll('.wssh-bulk-cb').forEach((cb) => {
-            if (set.has(Number(cb.value)) && count < maxDevices) {
+            if (set.has(Number(cb.value)) && !cb.checked && selected < maxDevices) {
                 cb.checked = true;
-                count += 1;
+                selected += 1;
             }
         });
         updateCount();

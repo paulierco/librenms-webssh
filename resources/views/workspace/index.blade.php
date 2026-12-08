@@ -629,16 +629,13 @@
 
         term.onData((data) => {
             if (broadcastCb.checked) {
-                if (dangerGuard && (data === '\r' || data === '\n')) {
-                    // Best-effort guard on pasted multi-line dangerous commands
-                }
                 sessions.forEach(s => {
                     if (s.state === 'connected' && s.ws && s.ws.readyState === WebSocket.OPEN) {
-                        s.ws.send(JSON.stringify({ type: 'data', data }));
+                        s.ws.send(JSON.stringify({ type: 'input', data }));
                     }
                 });
             } else if (session.state === 'connected' && session.ws && session.ws.readyState === WebSocket.OPEN) {
-                session.ws.send(JSON.stringify({ type: 'data', data }));
+                session.ws.send(JSON.stringify({ type: 'input', data }));
             }
         });
 
@@ -976,57 +973,69 @@
             s.ws = ws;
             s.jumpLabel = tData.jump ? (tData.jump.host + ':' + tData.jump.port) : '';
 
-            ws.addEventListener('open', () => {
-                s.fitAddon.fit();
-                const authMsg = {
-                    type: 'auth',
-                    username: sshUser,
-                    cols: s.term.cols || 120,
-                    rows: s.term.rows || 32,
-                    trustNewHostKey: Boolean(trustNewHostKey),
-                };
-                if (authMode === 'password') authMsg.password = password;
-                if (authMode === 'key') { authMsg.privateKey = privateKey; if (passphrase) authMsg.passphrase = passphrase; }
-                if (authMode === 'saved_key') { authMsg.sealedKey = tData.sealed_key; if (passphrase) authMsg.passphrase = passphrase; }
-                if (tData.jump) {
-                    authMsg.jumpUsername = jumpUser;
-                    if (tData.sealed_jump_key) {
-                        authMsg.sealedJumpKey = tData.sealed_jump_key;
-                    } else {
-                        authMsg.jumpPassword = jumpPassword;
-                    }
-                }
-                ws.send(JSON.stringify(authMsg));
-                s.pingTimer = setInterval(() => {
-                    if (ws.readyState === WebSocket.OPEN) {
-                        ws.send(JSON.stringify({ type: 'ping' }));
-                    }
-                }, 25000);
-            });
-
             ws.addEventListener('message', (ev) => {
                 let msg;
                 try { msg = JSON.parse(ev.data); } catch (_) { return; }
-                if (msg.type === 'data' && typeof msg.data === 'string') {
+                if (msg.type === 'ready') {
+                    s.fitAddon.fit();
+                    const authMsg = {
+                        type: 'auth',
+                        username: sshUser,
+                        cols: s.term.cols || 120,
+                        rows: s.term.rows || 32,
+                        trustNewHostKey: Boolean(trustNewHostKey),
+                    };
+                    if (authMode === 'password') authMsg.password = password;
+                    if (authMode === 'key') { authMsg.privateKey = privateKey; if (passphrase) authMsg.passphrase = passphrase; }
+                    if (authMode === 'saved_key') { authMsg.sealedKey = tData.sealed_key; if (passphrase) authMsg.passphrase = passphrase; }
+                    if (tData.jump) {
+                        const sameCreds = !savedJumpKeyId && jumpUser === sshUser && jumpPassword === password && authMode === 'password';
+                        authMsg.jumpAuth = sameCreds
+                            ? { sameAsTarget: true }
+                            : {
+                                sameAsTarget: false,
+                                username: jumpUser,
+                                password: savedJumpKeyId ? '' : jumpPassword,
+                                sealedKey: tData.sealed_jump_key || '',
+                            };
+                    }
+                    ws.send(JSON.stringify(authMsg));
+                    document.getElementById('wssh-ws-pass').value = '';
+                    document.getElementById('wssh-ws-passphrase').value = '';
+                    if (document.getElementById('wssh-ws-jump-pass')) document.getElementById('wssh-ws-jump-pass').value = '';
+                    s.pingTimer = setInterval(() => {
+                        if (ws.readyState === WebSocket.OPEN) {
+                            ws.send(JSON.stringify({ type: 'ping' }));
+                        }
+                    }, 25000);
+                } else if (msg.type === 'kbd_interactive' && Array.isArray(msg.prompts)) {
+                    const header = [msg.name, msg.instructions].filter(Boolean).join('\n');
+                    const answers = msg.prompts.map((p) => {
+                        const label = (header ? header + '\n\n' : '') + (p.prompt || 'Authentication prompt:');
+                        const ans = window.prompt(label, '');
+                        return ans === null ? '' : ans;
+                    });
+                    ws.send(JSON.stringify({ type: 'kbd_interactive_response', responses: answers }));
+                } else if (msg.type === 'output' && typeof msg.data === 'string') {
                     s.term.write(msg.data);
                     s.transcript += msg.data;
                     if (s.transcript.length > 500000) s.transcript = s.transcript.slice(-500000);
-                } else if (msg.type === 'status') {
-                    if (msg.status === 'connected') {
-                        s.state = 'connected';
-                        s.connectedAt = Date.now();
-                        if (msg.fingerprint) s.hostKeyFp = msg.fingerprint;
-                        syncUi();
-                        s.term.focus();
-                    }
-                } else if (msg.type === 'hostkey_mismatch') {
-                    s.state = 'error';
-                    s.pendingHostKey = { expected: msg.expected || 'unknown', actual: msg.actual || 'unknown' };
-                    s.lastError = 'SSH host key mismatch detected.';
-                    s.term.writeln('\r\n\x1b[31m[Host key mismatch! Expected ' + s.pendingHostKey.expected + ', got ' + s.pendingHostKey.actual + ']\x1b[0m');
+                } else if (msg.type === 'connected') {
+                    s.state = 'connected';
+                    s.connectedAt = Date.now();
+                    s.sessionId = msg.session_id || '';
+                    s.term.reset();
                     syncUi();
-                } else if (msg.type === 'watchers' && Array.isArray(msg.watchers)) {
-                    s.watchers = msg.watchers;
+                    s.term.focus();
+                } else if (msg.type === 'hostkey') {
+                    if (msg.fingerprint) s.hostKeyFp = msg.fingerprint;
+                    if (msg.status === 'changed') {
+                        s.pendingHostKey = { expected: msg.previousFingerprint || 'unknown', actual: msg.fingerprint || 'unknown' };
+                        s.term.writeln('\r\n\x1b[31m[Host key mismatch! Expected ' + s.pendingHostKey.expected + ', got ' + s.pendingHostKey.actual + ']\x1b[0m');
+                    }
+                    if (s.id === activeId) syncUi();
+                } else if (msg.type === 'watchers') {
+                    s.watchers = Array.isArray(msg.users) ? msg.users : [];
                     if (s.id === activeId) syncUi();
                 } else if (msg.type === 'sftp_list') {
                     if (s.id === activeId) renderSftpList(s, msg);
@@ -1042,12 +1051,12 @@
                     s.lastError = msg.message || 'SSH connection error.';
                     s.term.writeln('\r\n\x1b[31m[Error: ' + s.lastError + ']\x1b[0m');
                     syncUi();
-                } else if (msg.type === 'close') {
+                } else if (msg.type === 'closed') {
                     clearInterval(s.pingTimer);
                     s.pingTimer = null;
                     if (s.state !== 'error') {
                         s.state = 'idle';
-                        s.term.writeln('\r\n\x1b[33m[Session closed' + (msg.reason ? ': ' + msg.reason : '') + ']\x1b[0m');
+                        s.term.writeln('\r\n\x1b[33m[' + (msg.message || 'Session closed') + ']\x1b[0m');
                     }
                     s.connectedAt = null;
                     s.watchers = [];
@@ -1330,9 +1339,9 @@
         }
         const payload = cmd + '\n';
         if (broadcastCb.checked) {
-            sessions.forEach(x => { if (x.state === 'connected' && x.ws) x.ws.send(JSON.stringify({ type: 'data', data: payload })); });
+            sessions.forEach(x => { if (x.state === 'connected' && x.ws) x.ws.send(JSON.stringify({ type: 'input', data: payload })); });
         } else {
-            s.ws.send(JSON.stringify({ type: 'data', data: payload }));
+            s.ws.send(JSON.stringify({ type: 'input', data: payload }));
         }
         s.term.focus();
     });
@@ -1344,7 +1353,7 @@
             const text = await navigator.clipboard.readText();
             if (!text) return;
             if (dangerGuard && DANGER_RE.test(text) && !window.confirm('Clipboard contains a potentially destructive command. Paste anyway?')) return;
-            s.ws.send(JSON.stringify({ type: 'data', data: text }));
+            s.ws.send(JSON.stringify({ type: 'input', data: text }));
             s.term.focus();
         } catch (_) {
             showToast('Clipboard permission denied.');

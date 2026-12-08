@@ -19,6 +19,7 @@ export function createProxyServer(options = {}) {
   const wsPath = options.wsPath ?? process.env.WEBSSH_WS_PATH ?? '/plugin/webssh/ws';
   const allowedOrigin = (options.allowedOrigin ?? process.env.WEBSSH_ALLOWED_ORIGIN ?? '').replace(/\/$/, '');
   const idleTimeoutSeconds = Number(options.idleTimeoutSeconds ?? process.env.WEBSSH_IDLE_TIMEOUT ?? 3600);
+  const maxSessionSeconds = Number(options.maxSessionSeconds ?? process.env.WEBSSH_MAX_SESSION_SECONDS ?? 0);
   const allowLegacyCrypto = options.allowLegacyCrypto ?? (process.env.WEBSSH_ALLOW_LEGACY_CRYPTO !== 'false');
   const strictHostKey = options.strictHostKey ?? (process.env.WEBSSH_STRICT_HOSTKEY === 'true');
   const auditDir = options.auditDir ?? process.env.WEBSSH_AUDIT_DIR ?? '/var/log/librenms-webssh';
@@ -155,6 +156,7 @@ export function createProxyServer(options = {}) {
       attachSshBridge(ws, ticket, {
         secret,
         idleTimeoutSeconds,
+        maxSessionSeconds,
         allowLegacyCrypto,
         strictHostKey,
         hostKeys,

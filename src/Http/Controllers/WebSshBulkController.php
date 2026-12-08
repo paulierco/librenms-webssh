@@ -41,9 +41,11 @@ final class WebSshBulkController
         try {
             $query = Device::query()
                 ->select(['device_id', 'hostname', 'sysName', 'os', 'ip', 'status'])
-                ->where('disabled', 0)
-                ->orderBy('hostname')
-                ->limit(400);
+                ->where('disabled', 0);
+            if ($user !== null && method_exists(Device::class, 'scopeHasAccess')) {
+                $query->hasAccess($user);
+            }
+            $query->orderBy('hostname')->limit(400);
             foreach ($query->get() as $dev) {
                 if (Gate::allows('view', $dev)) {
                     $devices[] = [

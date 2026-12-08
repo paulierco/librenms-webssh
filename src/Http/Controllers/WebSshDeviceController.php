@@ -192,9 +192,11 @@ final class WebSshDeviceController
         $query = Device::query()
             ->with('location')
             ->select(['device_id', 'hostname', 'sysName', 'display', 'os', 'ip', 'location_id', 'status'])
-            ->where('disabled', 0)
-            ->orderBy('hostname')
-            ->limit(35);
+            ->where('disabled', 0);
+        if ($user !== null && method_exists(Device::class, 'scopeHasAccess')) {
+            $query->hasAccess($user);
+        }
+        $query->orderBy('hostname')->limit(35);
         if ($q !== '') {
             $like = '%'.$q.'%';
             $binIp = filter_var($q, FILTER_VALIDATE_IP) !== false ? @inet_pton($q) : false;

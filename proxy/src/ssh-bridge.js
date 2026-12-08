@@ -69,6 +69,7 @@ export function attachSshBridge(ws, ticket, options) {
   const startedMs = Date.now();
   const startedAt = new Date(startedMs).toISOString();
   const idleTimeoutMs = Math.max(60, Number(options.idleTimeoutSeconds || 3600)) * 1000;
+  const maxSessionSeconds = Math.max(0, Number(options.maxSessionSeconds ?? process.env.WEBSSH_MAX_SESSION_SECONDS ?? 0));
   const connectTimeoutMs = Math.max(3, Number(options.connectTimeoutSeconds || 15)) * 1000;
   // Many network switches (e.g. MikroTik RouterOS, OmniSwitch) ignore OpenSSH keepalive@openssh.com
   // global requests, which causes ssh2 to abort with "Keepalive timeout". Default to 0 (disabled).
@@ -86,11 +87,18 @@ export function attachSshBridge(ws, ticket, options) {
   let bytesIn = 0;
   let bytesOut = 0;
   let idleTimer = null;
+  let maxSessionTimer = null;
+  let backpressureTimer = null;
+  let pendingKiFinish = null;
+  let pendingKiTimer = null;
+  let kiAutoAnswered = false;
   let transcript = { write() {}, close() {}, recorded: false };
   const jumpHostLabel = ticket.jump ? `${ticket.jump.host}:${ticket.jump.port}` : null;
   const reasonLabel = ticket.reason || null;
   const MAX_SFTP_BYTES = 10 * 1024 * 1024;
+  const MAX_CLIENT_BUFFERED = 1024 * 1024;
   const watchers = new Map();
+  const watcherDropCounts = new Map();
   let recentOutput = '';
 
   const notifyWatchers = () => {
@@ -101,11 +109,64 @@ export function attachSshBridge(ws, ticket, options) {
   const MAX_WATCHER_BUFFERED = 512 * 1024;
   const broadcastOutput = (str) => {
     recentOutput = (recentOutput + str).slice(-16384);
-    for (const w of watchers.keys()) {
-      if (w.readyState === 1 && w.bufferedAmount <= MAX_WATCHER_BUFFERED) {
+    for (const w of Array.from(watchers.keys())) {
+      if (w.readyState !== 1) continue;
+      if (w.bufferedAmount <= MAX_WATCHER_BUFFERED) {
+        watcherDropCounts.set(w, 0);
         sendJson(w, { type: 'output', data: str });
+      } else {
+        const drops = (watcherDropCounts.get(w) || 0) + 1;
+        watcherDropCounts.set(w, drops);
+        if (drops >= 20 || w.bufferedAmount > MAX_WATCHER_BUFFERED * 8) {
+          watchers.delete(w);
+          watcherDropCounts.delete(w);
+          try {
+            sendJson(w, { type: 'error', message: 'Disconnected: watcher connection too slow.' });
+            w.close(1008, 'slow_watcher');
+          } catch {}
+          notifyWatchers();
+        }
       }
     }
+  };
+
+  const isSimplePasswordPrompt = (prompts) => {
+    if (!Array.isArray(prompts) || prompts.length !== 1) return false;
+    const text = String(prompts[0]?.prompt || '');
+    if (/(otp|token|code|verification|duo|2fa|mfa|authenticator|new\s+password|retype|confirm|challenge)/i.test(text)) {
+      return false;
+    }
+    return /(password|passcode)/i.test(text);
+  };
+
+  const handleKeyboardInteractive = (name, instructions, prompts, finish, fallbackPass) => {
+    if (!Array.isArray(prompts) || prompts.length === 0) {
+      finish([]);
+      return;
+    }
+    if (fallbackPass && !kiAutoAnswered && isSimplePasswordPrompt(prompts)) {
+      kiAutoAnswered = true;
+      finish([fallbackPass]);
+      return;
+    }
+    if (pendingKiTimer) clearTimeout(pendingKiTimer);
+    pendingKiFinish = finish;
+    sendJson(ws, {
+      type: 'kbd_interactive',
+      name: String(name || ''),
+      instructions: String(instructions || ''),
+      prompts: prompts.map((p) => ({
+        prompt: String(p?.prompt || 'Prompt:'),
+        echo: Boolean(p?.echo),
+      })),
+    });
+    pendingKiTimer = setTimeout(() => {
+      if (pendingKiFinish) {
+        const fn = pendingKiFinish;
+        pendingKiFinish = null;
+        fn(prompts.map(() => ''));
+      }
+    }, 60000);
   };
 
   const resetIdle = () => {
@@ -131,6 +192,11 @@ export function attachSshBridge(ws, ticket, options) {
     options.activeSessions?.delete(sessionId);
     clearTimeout(authTimer);
     if (idleTimer) clearTimeout(idleTimer);
+    if (maxSessionTimer) clearTimeout(maxSessionTimer);
+    if (backpressureTimer) clearInterval(backpressureTimer);
+    if (pendingKiTimer) clearTimeout(pendingKiTimer);
+    pendingKiFinish = null;
+    watcherDropCounts.clear();
     try { sftpClient?.end(); } catch {}
     try { stream?.end(); } catch {}
     try { ssh?.end(); } catch {}
@@ -318,13 +384,19 @@ export function attachSshBridge(ws, ticket, options) {
         connectCfg.algorithms = MODERN_AND_LEGACY_ALGORITHMS;
       }
 
-      ssh.on('keyboard-interactive', (_name, _instructions, _lang, prompts, finish) => {
-        // Answer standard switch RADIUS/TACACS+/PAM password prompts automatically.
-        finish(prompts.map(() => password));
+      ssh.on('keyboard-interactive', (name, instructions, _lang, prompts, finish) => {
+        handleKeyboardInteractive(name, instructions, prompts, finish, password);
       });
 
       ssh.on('ready', () => {
         status = 'connected';
+        if (maxSessionSeconds > 0 && !maxSessionTimer) {
+          maxSessionTimer = setTimeout(() => {
+            status = 'max_duration';
+            sendJson(ws, { type: 'error', message: 'Session closed: maximum session duration reached.' });
+            cleanup();
+          }, maxSessionSeconds * 1000);
+        }
         transcript = options.audit?.createTranscript(sessionId, {
           user: ticket.user,
           hostname: ticket.hostname,
@@ -356,7 +428,23 @@ export function attachSshBridge(ws, ticket, options) {
               sendJson(ws, { type: 'output', data: str });
               broadcastOutput(str);
             }
-            resetIdle();
+            if (ws.bufferedAmount > MAX_CLIENT_BUFFERED && stream && typeof stream.pause === 'function') {
+              stream.pause();
+              if (!backpressureTimer) {
+                backpressureTimer = setInterval(() => {
+                  if (closed || !stream) {
+                    clearInterval(backpressureTimer);
+                    backpressureTimer = null;
+                    return;
+                  }
+                  if (ws.bufferedAmount < MAX_CLIENT_BUFFERED / 2) {
+                    clearInterval(backpressureTimer);
+                    backpressureTimer = null;
+                    if (typeof stream.resume === 'function') stream.resume();
+                  }
+                }, 50);
+              }
+            }
           });
           stream.stderr?.on('data', (chunk) => {
             const str = stderrDecoder.write(chunk);
@@ -459,8 +547,8 @@ export function attachSshBridge(ws, ticket, options) {
           jumpCfg.algorithms = MODERN_AND_LEGACY_ALGORITHMS;
         }
 
-        jumpSsh.on('keyboard-interactive', (_n, _i, _l, prompts, finish) => {
-          finish(prompts.map(() => jPass));
+        jumpSsh.on('keyboard-interactive', (name, instructions, _lang, prompts, finish) => {
+          handleKeyboardInteractive(name, instructions, prompts, finish, jPass);
         });
         jumpSsh.on('ready', () => {
           jumpSsh.forwardOut('127.0.0.1', 0, ticket.host, ticket.port, (err, channel) => {
@@ -506,6 +594,18 @@ export function attachSshBridge(ws, ticket, options) {
       return;
     }
 
+    if (msg.type === 'kbd_interactive_response' && pendingKiFinish) {
+      const fn = pendingKiFinish;
+      pendingKiFinish = null;
+      if (pendingKiTimer) {
+        clearTimeout(pendingKiTimer);
+        pendingKiTimer = null;
+      }
+      const answers = Array.isArray(msg.responses) ? msg.responses.map((v) => String(v ?? '')) : [];
+      fn(answers);
+      return;
+    }
+
     if (msg.type === 'input' && stream && typeof msg.data === 'string') {
       bytesIn += Buffer.byteLength(msg.data, 'utf8');
       stream.write(msg.data);
@@ -514,9 +614,11 @@ export function attachSshBridge(ws, ticket, options) {
       const cols = clampDim(msg.cols, 120, 20, 400);
       const rows = clampDim(msg.rows, 32, 5, 160);
       stream.setWindow(rows, cols, 0, 0);
+      resetIdle();
     } else if (msg.type === 'ping') {
       sendJson(ws, { type: 'pong' });
     } else if (msg.type === 'sftp_list') {
+      resetIdle();
       const reqPath = typeof msg.path === 'string' && msg.path.trim() !== '' ? msg.path.trim() : '.';
       ensureSftp((err, sftp) => {
         if (err) {
