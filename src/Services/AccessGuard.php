@@ -47,6 +47,28 @@ final class AccessGuard
         return false;
     }
 
+    /** Separate permission gate for multi-terminal Broadcast input. */
+    public static function canBroadcast(?object $user): bool
+    {
+        if (! self::canUse($user) || ! (bool) config('webssh.allow_broadcast', true)) {
+            return false;
+        }
+        $roles = self::csvList((string) config('webssh.broadcast_roles', ''));
+        if ($roles === []) {
+            return true;
+        }
+        foreach ($roles as $role) {
+            if (method_exists($user, 'hasRole') && $user->hasRole($role)) {
+                return true;
+            }
+            if ($role === 'admin' && self::isAdmin($user)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /** True when the LibreNMS user is an administrator (can view all users' SSH audit logs). */
     public static function isAdmin(?object $user): bool
     {

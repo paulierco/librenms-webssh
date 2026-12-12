@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.13.4
+
+- **Explicit OS Registry & Distinct Vendor Playbook Profiles (`TroubleshootingPlaybooks.php`, `CommandSnippets.php`, `UserPreferences.php`):**
+  - Fixed prefix-matching bug where Aruba `aoscx` matched Alcatel `aos8`! Replaced broad prefix checks with an explicit `OS_REGISTRY` shared with the Workspace frontend.
+  - Added distinct troubleshooting playbook profiles for **Aruba AOS-CX (`aoscx`)**, **Cisco NX-OS (`nxos`)**, **Cisco IOS-XR (`iosxr`)**, and **Arista EOS (`eos`)** alongside `ios`, `aos6`, `aos8`, `procurve`, `junos`, `routeros`, and `linux`.
+  - Added an 18-OS regression test matrix verifying every LibreNMS OS slug resolves to its intended profile.
+- **Broadcast Input Operational Guardrails (`AccessGuard.php`, `config/webssh.php`, `workspace/index.blade.php`):**
+  - Persistent amber **Broadcast Active** banner showing exact target count, participating device hostnames, and a 1-click **Stop broadcast** button.
+  - Persistent amber border + `BROADCAST` badge on every participating pane.
+  - Automatic broadcast pause whenever the connected target set changes (tab connected, disconnected, or closed).
+  - Separate Broadcast permission controls via `WEBSSH_ALLOW_BROADCAST` and `WEBSSH_BROADCAST_ROLES`.
+
 ## v0.13.3
 
 - **Stable Workspace Layout When Switching Panes (`workspace/index.blade.php`):**

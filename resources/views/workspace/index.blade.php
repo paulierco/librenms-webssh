@@ -96,6 +96,11 @@
         .wssh-ws-viewport.layout-grid { display:grid; grid-template-columns:1fr 1fr; grid-template-rows:1fr 1fr; gap:6px; }
         .wssh-ws-pane { display:flex; flex-direction:column; width:100%; height:100%; min-width:0; min-height:0; border:1px solid #262e3d; border-radius:6px; overflow:hidden; background:#151921; }
         .wssh-ws-pane.is-focused { border-color:#58a6ff; }
+        .wssh-ws-pane.is-broadcast-target { border-color:#f59e0b; box-shadow:inset 0 0 0 1px rgba(245,158,11,.55); }
+        .wssh-ws-pane-bcast { display:none; font-size:9px; font-weight:700; letter-spacing:.04em; padding:1px 5px; border-radius:4px; background:#78350f; color:#fde68a; }
+        .wssh-ws-pane.is-broadcast-target .wssh-ws-pane-bcast { display:inline-block; }
+        .wssh-ws-bcast-banner { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:6px 12px; background:#451a03; border-bottom:1px solid #d97706; color:#fef3c7; font-size:12px; flex-shrink:0; }
+        .wssh-ws-bcast-banner[hidden] { display:none!important; }
         .wssh-ws-pane.is-dragging { opacity:.45; outline:2px solid #58a6ff; outline-offset:-2px; }
         .wssh-ws-pane.is-drop-target { outline:2px dashed #f59e0b; outline-offset:-2px; background:#1c2333; }
         .wssh-ws-resizer { position:absolute; z-index:15; background:transparent; transition:background .15s ease; }
@@ -146,9 +151,13 @@
 
                 <span style="width:1px;height:18px;background:#2b3240;margin:0 2px"></span>
 
+                @if(!empty($canBroadcast))
                 <label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#cbd5e1;margin:0;cursor:pointer" title="Send keystrokes to all connected sessions simultaneously">
                     <input type="checkbox" id="wssh-ws-broadcast" style="margin:0"> Broadcast
                 </label>
+                @else
+                <input type="checkbox" id="wssh-ws-broadcast" hidden disabled>
+                @endif
 
                 <button type="button" class="wssh-ws-btn" id="wssh-ws-fullscreen" title="Toggle fullscreen"><i class="fa fa-expand"></i></button>
                 <button type="button" class="wssh-ws-btn is-danger" id="wssh-ws-disconnect-all" title="Disconnect all active SSH sessions"><i class="fa fa-power-off"></i> Disconnect all</button>
@@ -394,6 +403,12 @@
                     </table>
                 </div>
 
+                {{-- Broadcast Active Operational Warning Banner --}}
+                <div class="wssh-ws-bcast-banner" id="wssh-ws-broadcast-banner" hidden>
+                    <span id="wssh-ws-broadcast-msg"></span>
+                    <button type="button" class="wssh-ws-btn is-danger" id="wssh-ws-broadcast-stop"><i class="fa fa-ban"></i> Stop broadcast</button>
+                </div>
+
                 {{-- Collaborative Join Consent Banner (Owner-only) --}}
                 <div class="wssh-ws-banner" id="wssh-ws-collab-req-bar" style="background:#1c2536;border-color:#3b82f6;color:#dbeafe" hidden>
                     <span id="wssh-ws-collab-req-msg"></span>
@@ -498,6 +513,8 @@
     const allUserSnippets = @json($allUserSnippets);
     const builtinSnippets = @json($builtinSnippets);
     const playbooksCatalog = @json($playbooks);
+    const osRegistry = @json($osRegistry);
+    const canBroadcast = @json(!empty($canBroadcast));
     const initialDevice = @json($initialDevice);
     const initialPort = @json($initialPort);
 
@@ -591,15 +608,37 @@
     const neighborsCache = new Map();
     let lastNeighborsDevId = 0;
 
+    let lastBroadcastTargetsSig = '';
+
+    function connectedBroadcastTargets() {
+        return sessions.filter(s => s.state === 'connected' && s.ws && s.ws.readyState === WebSocket.OPEN);
+    }
+
+    function cancelBroadcastIfTargetsChanged(reason) {
+        if (!broadcastCb || !broadcastCb.checked) return;
+        const targets = connectedBroadcastTargets();
+        const sig = targets.map(s => s.id).join(',');
+        if (sig !== lastBroadcastTargetsSig) {
+            broadcastCb.checked = false;
+            lastBroadcastTargetsSig = '';
+            showToast('Broadcast automatically paused: ' + (reason || 'connected target set changed'));
+        }
+    }
+
     function playbookProfile(os) {
-        const k = String(os || '').toLowerCase();
+        const k = String(os || '').toLowerCase().trim();
+        if (!k) return 'generic';
+        if (osRegistry && osRegistry[k]) return osRegistry[k];
+        if (k.includes('aoscx') || k.includes('arubaos-cx')) return 'aoscx';
+        if (k.includes('procurve') || k.includes('aruba')) return 'procurve';
         if (k === 'aos6' || k.startsWith('aos6')) return 'aos6';
-        if (k === 'aos8' || k === 'aos7' || k.startsWith('aos') || k.includes('alcatel') || k.includes('omniswitch')) return 'aos8';
-        if (['ios', 'iosxe', 'iosxr', 'nxos', 'cisco', 'arista_eos', 'eos'].includes(k) || k.startsWith('ios')) return 'ios';
+        if (k.startsWith('aos7') || k.startsWith('aos8') || k.includes('alcatel') || k.includes('omniswitch')) return 'aos8';
+        if (k.includes('nxos')) return 'nxos';
+        if (k.includes('iosxr')) return 'iosxr';
+        if (k.startsWith('ios')) return 'ios';
+        if (k.includes('arista')) return 'eos';
         if (k.includes('junos')) return 'junos';
-        if (k.includes('procurve') || k.includes('aruba') || k.includes('aoscx')) return 'procurve';
         if (k.includes('routeros') || k.includes('mikrotik')) return 'routeros';
-        if (['linux', 'ubuntu', 'debian', 'centos', 'rhel', 'proxmox', 'freebsd'].includes(k)) return 'linux';
         return 'generic';
     }
 
@@ -803,7 +842,7 @@
         paneEl.dataset.tabId = id;
         paneEl.innerHTML =
             '<div class="wssh-ws-pane-head" draggable="true" title="Drag pane header onto another pane to rearrange">' +
-                '<span style="display:inline-flex;align-items:center;gap:6px"><i class="fa fa-th" style="color:#64748b;font-size:10px"></i><strong class="wssh-pane-title">' + escapeHtml(dev.hostname) + '</strong> <span style="color:#8b9bb4">· ' + escapeHtml(dev.os || dev.host) + '</span></span>' +
+                '<span style="display:inline-flex;align-items:center;gap:6px"><i class="fa fa-th" style="color:#64748b;font-size:10px"></i><strong class="wssh-pane-title">' + escapeHtml(dev.hostname) + '</strong> <span style="color:#8b9bb4">· ' + escapeHtml(dev.os || dev.host) + '</span><span class="wssh-ws-pane-bcast">BROADCAST</span></span>' +
                 '<span style="display:inline-flex;gap:6px;align-items:center">' +
                     '<a href="' + escapeHtml(dev.ssh_url) + '" target="_blank" rel="noopener" class="wssh-ws-tab-act" title="Open in separate window"><i class="fa fa-external-link"></i></a>' +
                 '</span>' +
@@ -1144,12 +1183,28 @@
         const vis = visibleSessions();
         const active = getActive();
 
+        cancelBroadcastIfTargetsChanged('connected target set changed');
+        const bcastOn = Boolean(canBroadcast && broadcastCb && broadcastCb.checked);
+        const bcastTargets = bcastOn ? connectedBroadcastTargets() : [];
+        const bcastBanner = document.getElementById('wssh-ws-broadcast-banner');
+        const bcastMsg = document.getElementById('wssh-ws-broadcast-msg');
+        if (bcastBanner && bcastMsg) {
+            if (bcastOn && bcastTargets.length > 0) {
+                const names = bcastTargets.map(x => x.customLabel || x.device.hostname).join(', ');
+                bcastMsg.innerHTML = '<strong>⚠ BROADCAST ACTIVE (' + bcastTargets.length + ' device' + (bcastTargets.length === 1 ? '' : 's') + '):</strong> ' + escapeHtml(names);
+                bcastBanner.hidden = false;
+            } else {
+                bcastBanner.hidden = true;
+            }
+        }
+
         sessions.forEach(s => {
             const visIdx = vis.indexOf(s);
             const isVis = visIdx !== -1;
             s.paneEl.style.display = isVis ? '' : 'none';
             s.paneEl.style.order = isVis ? String(visIdx) : '';
             s.paneEl.classList.toggle('is-focused', active && s.id === active.id);
+            s.paneEl.classList.toggle('is-broadcast-target', bcastOn && s.state === 'connected');
             const titleEl = s.paneEl.querySelector('.wssh-pane-title');
             if (titleEl) titleEl.textContent = s.customLabel || s.device.hostname;
             if (isVis && !s.opened) {
@@ -1602,8 +1657,30 @@
     });
 
     broadcastCb.addEventListener('change', () => {
-        updateStatusBadges();
-        showToast(broadcastCb.checked ? 'Broadcast input ON (all connected tabs)' : 'Broadcast input OFF');
+        if (!canBroadcast) {
+            broadcastCb.checked = false;
+            return;
+        }
+        if (broadcastCb.checked) {
+            const targets = connectedBroadcastTargets();
+            if (targets.length < 2) {
+                broadcastCb.checked = false;
+                showToast('Connect at least 2 terminals before enabling Broadcast.');
+                return;
+            }
+            lastBroadcastTargetsSig = targets.map(s => s.id).join(',');
+            showToast('Broadcast ON (' + targets.length + ' devices)');
+        } else {
+            lastBroadcastTargetsSig = '';
+            showToast('Broadcast OFF');
+        }
+        syncUi();
+    });
+    document.getElementById('wssh-ws-broadcast-stop')?.addEventListener('click', () => {
+        broadcastCb.checked = false;
+        lastBroadcastTargetsSig = '';
+        syncUi();
+        showToast('Broadcast OFF');
     });
 
     document.getElementById('wssh-ws-fullscreen').addEventListener('click', () => {

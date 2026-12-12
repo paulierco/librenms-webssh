@@ -5,9 +5,8 @@ declare(strict_types=1);
 namespace LibreNMS\Plugins\WebSsh\Services;
 
 /**
- * Vendor-aware, read-only troubleshooting playbooks keyed by LibreNMS device OS.
- * Maintains separate command sets for Alcatel AOS 6 vs AOS 8, Cisco IOS, Junos,
- * HP ProCurve/Aruba, MikroTik RouterOS, and Linux.
+ * Vendor-aware, read-only troubleshooting playbooks keyed by explicit LibreNMS OS registry.
+ * Avoids broad prefix collisions (e.g. `aoscx` -> Aruba AOS-CX, never Alcatel `aos8`).
  */
 final class TroubleshootingPlaybooks
 {
@@ -24,7 +23,56 @@ final class TroubleshootingPlaybooks
     ];
 
     /**
-     * Normalize a LibreNMS OS slug into a playbook profile key.
+     * Explicit LibreNMS OS slug -> playbook profile registry.
+     *
+     * @var array<string, string>
+     */
+    public const OS_REGISTRY = [
+        // Alcatel-Lucent / ALE OmniSwitch
+        'aos6' => 'aos6',
+        'aos7' => 'aos8',
+        'aos8' => 'aos8',
+        'alcatel' => 'aos8',
+        'omniswitch' => 'aos8',
+
+        // Aruba AOS-CX vs HP ProCurve / ArubaOS-Switch
+        'aoscx' => 'aoscx',
+        'arubaos-cx' => 'aoscx',
+        'aruba-cx' => 'aoscx',
+        'procurve' => 'procurve',
+        'arubaos' => 'procurve',
+        'hp' => 'procurve',
+
+        // Cisco families (distinct profiles where CLI diverges)
+        'ios' => 'ios',
+        'iosxe' => 'ios',
+        'cisco' => 'ios',
+        'iosxr' => 'iosxr',
+        'nxos' => 'nxos',
+
+        // Arista EOS
+        'arista_eos' => 'eos',
+        'eos' => 'eos',
+
+        // Juniper Junos
+        'junos' => 'junos',
+
+        // MikroTik RouterOS
+        'routeros' => 'routeros',
+        'mikrotik' => 'routeros',
+
+        // Linux / Unix
+        'linux' => 'linux',
+        'ubuntu' => 'linux',
+        'debian' => 'linux',
+        'centos' => 'linux',
+        'rhel' => 'linux',
+        'proxmox' => 'linux',
+        'freebsd' => 'linux',
+    ];
+
+    /**
+     * Normalize a LibreNMS OS slug into an explicit playbook profile key.
      */
     public static function profileForOs(?string $deviceOs): string
     {
@@ -32,26 +80,39 @@ final class TroubleshootingPlaybooks
         if ($os === '') {
             return 'generic';
         }
+        if (isset(self::OS_REGISTRY[$os])) {
+            return self::OS_REGISTRY[$os];
+        }
+        // Check Aruba AOS-CX before any Alcatel matching.
+        if (str_contains($os, 'aoscx') || str_contains($os, 'arubaos-cx')) {
+            return 'aoscx';
+        }
+        if (str_contains($os, 'procurve') || str_contains($os, 'aruba')) {
+            return 'procurve';
+        }
         if ($os === 'aos6' || str_starts_with($os, 'aos6')) {
             return 'aos6';
         }
-        if ($os === 'aos8' || $os === 'aos7' || str_starts_with($os, 'aos') || str_contains($os, 'alcatel') || str_contains($os, 'omniswitch')) {
+        if (str_starts_with($os, 'aos7') || str_starts_with($os, 'aos8') || str_contains($os, 'alcatel') || str_contains($os, 'omniswitch')) {
             return 'aos8';
         }
-        if (in_array($os, ['ios', 'iosxe', 'iosxr', 'nxos', 'cisco', 'arista_eos', 'eos'], true) || str_starts_with($os, 'ios')) {
+        if (str_contains($os, 'nxos')) {
+            return 'nxos';
+        }
+        if (str_contains($os, 'iosxr')) {
+            return 'iosxr';
+        }
+        if (str_starts_with($os, 'ios')) {
             return 'ios';
+        }
+        if (str_contains($os, 'arista')) {
+            return 'eos';
         }
         if (str_contains($os, 'junos')) {
             return 'junos';
         }
-        if (str_contains($os, 'procurve') || str_contains($os, 'aruba') || str_contains($os, 'aoscx')) {
-            return 'procurve';
-        }
         if (str_contains($os, 'routeros') || str_contains($os, 'mikrotik')) {
             return 'routeros';
-        }
-        if (in_array($os, ['linux', 'ubuntu', 'debian', 'centos', 'rhel', 'proxmox', 'freebsd'], true)) {
-            return 'linux';
         }
 
         return 'generic';
@@ -119,6 +180,33 @@ final class TroubleshootingPlaybooks
                 'health' => ['show processes cpu history', 'show processes memory sorted | head 20', 'show environment all', 'show version | include uptime'],
                 'neighbors' => ['show lldp neighbors detail', 'show cdp neighbors detail'],
             ],
+            'nxos' => [
+                'port' => ['show interface {{port}}', 'show interface {{port}} counters errors', 'show running-config interface {{port}}'],
+                'nac' => ['show dot1x interface {{port}} details'],
+                'lacp' => ['show port-channel summary', 'show lacp neighbor'],
+                'stp' => ['show spanning-tree root', 'show spanning-tree summary', 'show spanning-tree inconsistentports'],
+                'optics' => ['show interface transceiver details'],
+                'vlan' => ['show vlan brief', 'show mac address-table'],
+                'health' => ['show system resources', 'show environment', 'show version | include uptime'],
+                'neighbors' => ['show lldp neighbors detail', 'show cdp neighbors detail'],
+            ],
+            'iosxr' => [
+                'port' => ['show interfaces {{port}}', 'show controllers {{port}} stats', 'show running-config interface {{port}}'],
+                'lacp' => ['show bundle', 'show lacp'],
+                'optics' => ['show controllers optics'],
+                'health' => ['show processes cpu', 'show memory summary', 'show platform', 'show version'],
+                'neighbors' => ['show lldp neighbors detail', 'show cdp neighbors detail'],
+            ],
+            'eos' => [
+                'port' => ['show interfaces {{port}}', 'show interfaces {{port}} counters errors', 'show running-config interfaces {{port}}'],
+                'nac' => ['show dot1x hosts interface {{port}}'],
+                'lacp' => ['show port-channel summary', 'show lacp neighbor'],
+                'stp' => ['show spanning-tree', 'show spanning-tree blockedports'],
+                'optics' => ['show interfaces transceiver'],
+                'vlan' => ['show vlan', 'show mac address-table'],
+                'health' => ['show processes top once', 'show system environment all', 'show version'],
+                'neighbors' => ['show lldp neighbors detail'],
+            ],
             'aos6' => [
                 'port' => ['show interfaces {{port}}', 'show interfaces {{port}} counters errors', 'show configuration snapshot vlan'],
                 'nac' => ['show 802.1x users', 'show aaa-device all-servers', 'show mac-address-table {{port}}'],
@@ -139,15 +227,15 @@ final class TroubleshootingPlaybooks
                 'health' => ['show health', 'show temperature', 'show system'],
                 'neighbors' => ['show lldp remote-system'],
             ],
-            'junos' => [
-                'port' => ['show interfaces {{port}} extensive', 'show configuration interfaces {{port}}'],
-                'nac' => ['show dot1x interface {{port}} detail', 'show ethernet-switching table interface {{port}}'],
-                'lacp' => ['show lacp interfaces', 'show interfaces ae* terse'],
-                'stp' => ['show spanning-tree bridge', 'show spanning-tree interface'],
-                'optics' => ['show interfaces diagnostics optics'],
-                'vlan' => ['show vlans', 'show ethernet-switching table'],
-                'health' => ['show chassis routing-engine', 'show chassis environment', 'show system uptime'],
-                'neighbors' => ['show lldp neighbors'],
+            'aoscx' => [
+                'port' => ['show interface {{port}}', 'show interface {{port}} extended', 'show running-config interface {{port}}'],
+                'nac' => ['show port-access clients interface {{port}} detail', 'show aaa authentication port-access interface {{port}}'],
+                'lacp' => ['show lacp interfaces', 'show lacp aggregates'],
+                'stp' => ['show spanning-tree', 'show spanning-tree summary root'],
+                'optics' => ['show interface transceiver detail'],
+                'vlan' => ['show vlan', 'show mac-address-table'],
+                'health' => ['show system', 'show system resource-utilization', 'show environment temperature'],
+                'neighbors' => ['show lldp neighbor-info detail'],
             ],
             'procurve' => [
                 'port' => ['show interfaces {{port}}', 'show interfaces counters {{port}}', 'show running-config interface {{port}}'],
@@ -158,6 +246,16 @@ final class TroubleshootingPlaybooks
                 'vlan' => ['show vlans', 'show mac-address'],
                 'health' => ['show system', 'show cpu', 'show system temperature'],
                 'neighbors' => ['show lldp info remote-device detail'],
+            ],
+            'junos' => [
+                'port' => ['show interfaces {{port}} extensive', 'show configuration interfaces {{port}}'],
+                'nac' => ['show dot1x interface {{port}} detail', 'show ethernet-switching table interface {{port}}'],
+                'lacp' => ['show lacp interfaces', 'show interfaces ae* terse'],
+                'stp' => ['show spanning-tree bridge', 'show spanning-tree interface'],
+                'optics' => ['show interfaces diagnostics optics'],
+                'vlan' => ['show vlans', 'show ethernet-switching table'],
+                'health' => ['show chassis routing-engine', 'show chassis environment', 'show system uptime'],
+                'neighbors' => ['show lldp neighbors'],
             ],
             'routeros' => [
                 'port' => ['/interface print detail where name="{{port}}"', '/interface ethernet monitor {{port}} once'],

@@ -296,7 +296,7 @@ final class UserPreferences
     {
         return match ($group) {
             'routeros' => str_contains($deviceOs, 'routeros') || str_contains($deviceOs, 'mikrotik'),
-            'aos' => str_starts_with($deviceOs, 'aos') || str_contains($deviceOs, 'alcatel') || str_contains($deviceOs, 'omniswitch'),
+            'aos' => ! str_contains($deviceOs, 'aoscx') && ! str_contains($deviceOs, 'aruba') && (str_starts_with($deviceOs, 'aos') || str_contains($deviceOs, 'alcatel') || str_contains($deviceOs, 'omniswitch')),
             'ios' => in_array($deviceOs, ['ios', 'iosxe', 'iosxr', 'nxos', 'cisco'], true) || str_starts_with($deviceOs, 'ios'),
             'junos' => str_contains($deviceOs, 'junos'),
             'linux' => in_array($deviceOs, ['linux', 'ubuntu', 'debian', 'centos', 'rhel', 'proxmox', 'freebsd'], true),

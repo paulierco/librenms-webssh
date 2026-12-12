@@ -27,7 +27,7 @@ final class CommandSnippets
             ];
         }
 
-        if (str_starts_with($key, 'aos') || str_contains($key, 'alcatel') || str_contains($key, 'omniswitch')) {
+        if (! str_contains($key, 'aoscx') && ! str_contains($key, 'aruba') && (str_starts_with($key, 'aos') || str_contains($key, 'alcatel') || str_contains($key, 'omniswitch'))) {
             return [
                 ['label' => 'System info', 'command' => 'show system'],
                 ['label' => 'Interface status', 'command' => 'show interfaces status'],

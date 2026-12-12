@@ -466,4 +466,42 @@ ok(str_contains($wsBlade, 'wssh-ws-playbooks')
     && str_contains($wsBlade, 'normalizeDiffLine'),
     'v0.13.0 Workspace UI includes playbooks, LLDP neighbors sidebar, snapshots, and side-by-side diff modal');
 
+// 22. v0.13.4: Explicit OS registry regression matrix (aoscx/nxos/iosxr/eos) + broadcast permission & safety controls.
+$osMatrix = [
+    'aos6' => 'aos6',
+    'aos7' => 'aos8',
+    'aos8' => 'aos8',
+    'aoscx' => 'aoscx',
+    'arubaos-cx' => 'aoscx',
+    'procurve' => 'procurve',
+    'ios' => 'ios',
+    'iosxe' => 'ios',
+    'iosxr' => 'iosxr',
+    'nxos' => 'nxos',
+    'arista_eos' => 'eos',
+    'eos' => 'eos',
+    'junos' => 'junos',
+    'routeros' => 'routeros',
+    'linux' => 'linux',
+    'ubuntu' => 'linux',
+    'proxmox' => 'linux',
+    'fortigate' => 'generic',
+];
+foreach ($osMatrix as $osSlug => $expectedProfile) {
+    ok(TroubleshootingPlaybooks::profileForOs($osSlug) === $expectedProfile,
+        "v0.13.4 OS registry maps {$osSlug} -> {$expectedProfile}");
+}
+ok(! UserPreferences::osMatchesFamily('aos', 'aoscx') && ! UserPreferences::osMatchesFamily('aos', 'arubaos-cx'),
+    'v0.13.4 UserPreferences::osMatchesFamily does not match Aruba AOS-CX as Alcatel AOS');
+$GLOBALS['wssh_cfg']['webssh.allow_broadcast'] = false;
+ok(! AccessGuard::canBroadcast($admin), 'v0.13.4 AccessGuard::canBroadcast respects WEBSSH_ALLOW_BROADCAST=false');
+$GLOBALS['wssh_cfg']['webssh.allow_broadcast'] = true;
+$GLOBALS['wssh_cfg']['webssh.broadcast_roles'] = 'admin';
+ok(AccessGuard::canBroadcast($admin) && ! AccessGuard::canBroadcast($explicitUser),
+    'v0.13.4 AccessGuard::canBroadcast enforces WEBSSH_BROADCAST_ROLES');
+ok(str_contains($wsBlade, 'wssh-ws-broadcast-banner')
+    && str_contains($wsBlade, 'is-broadcast-target')
+    && str_contains($wsBlade, 'cancelBroadcastIfTargetsChanged'),
+    'v0.13.4 Workspace includes persistent Broadcast warning banner, per-pane indicators, and auto-cancel on target change');
+
 echo "All librenms-webssh PHP unit tests passed.\n";

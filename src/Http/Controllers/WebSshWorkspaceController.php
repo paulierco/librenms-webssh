@@ -161,6 +161,8 @@ final class WebSshWorkspaceController
             'initialDevice' => $initialDevice,
             'initialPort' => $initialPort,
             'playbooks' => TroubleshootingPlaybooks::catalog(),
+            'osRegistry' => TroubleshootingPlaybooks::OS_REGISTRY,
+            'canBroadcast' => AccessGuard::canBroadcast($user),
             'savedKeys' => $savedKeys,
             'allowSavedKeys' => $allowSavedKeys,
             'jumpHosts' => $jumpHosts,
