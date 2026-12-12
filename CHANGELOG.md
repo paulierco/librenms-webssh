@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.14.0
+
+- **Historical Diagnostic Comparison (`SnapshotStore`, `WebSshWorkspaceController`, `workspace/index.blade.php`):**
+  - Save persistent, ANSI-stripped diagnostic snapshots per device on the server (`storage/app/webssh-snapshots`, configurable via `WEBSSH_SNAPSHOTS_DIR`) with custom labels and tags (`before`, `after`, `baseline`, `incident`, `recovery`, `other`) — ideal for firmware upgrades, SFP swaps, VLAN changes, and incident/recovery comparisons.
+  - Opening **Diff** in the Network SSH Workspace automatically loads all saved historical snapshots for open devices alongside live terminals, displays `+N / -M` diff line counts, supports timestamp & counter normalization, exports diff reports (`.txt`), and lets authors/admins delete old snapshots.
+  - Atomic temp+rename writes, strict 16-hex ID validation (zero path traversal), 256 KB per-snapshot cap, and automatic 50-snapshot per-device retention pruning.
+
 ## v0.13.4
 
 - **Explicit OS Registry & Distinct Vendor Playbook Profiles (`TroubleshootingPlaybooks.php`, `CommandSnippets.php`, `UserPreferences.php`):**

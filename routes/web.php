@@ -51,6 +51,18 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->whereNumber('device')
         ->name('webssh.workspace.neighbors');
 
+    Route::get('/plugin/webssh/workspace/device/{device}/snapshots', [WebSshWorkspaceController::class, 'listSnapshots'])
+        ->whereNumber('device')
+        ->name('webssh.workspace.snapshots.index');
+
+    Route::post('/plugin/webssh/workspace/device/{device}/snapshots', [WebSshWorkspaceController::class, 'storeSnapshot'])
+        ->whereNumber('device')
+        ->name('webssh.workspace.snapshots.store');
+
+    Route::delete('/plugin/webssh/workspace/snapshots/{id}', [WebSshWorkspaceController::class, 'destroySnapshot'])
+        ->where('id', '[a-f0-9]{16}')
+        ->name('webssh.workspace.snapshots.destroy');
+
     Route::post('/plugin/webssh/workspace/favorites/{device}', [WebSshWorkspaceController::class, 'toggleFavorite'])
         ->whereNumber('device')
         ->name('webssh.workspace.favorite');

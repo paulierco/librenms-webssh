@@ -470,15 +470,20 @@
         <div class="wssh-ws-modal">
             <div class="wssh-ws-topbar">
                 <div class="wssh-ws-topbar-group">
-                    <strong style="font-size:13px"><i class="fa fa-columns" style="color:#58a6ff"></i> Side-by-Side Output Comparison</strong>
-                    <select id="wssh-ws-diff-left" class="wssh-ws-select" style="max-width:210px"></select>
+                    <strong style="font-size:13px"><i class="fa fa-columns" style="color:#58a6ff"></i> Historical &amp; Live Comparison</strong>
+                    <select id="wssh-ws-diff-left" class="wssh-ws-select" style="max-width:230px"></select>
                     <span style="color:#8b9bb4">vs</span>
-                    <select id="wssh-ws-diff-right" class="wssh-ws-select" style="max-width:210px"></select>
+                    <select id="wssh-ws-diff-right" class="wssh-ws-select" style="max-width:230px"></select>
                     <label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#cbd5e1;margin:0;cursor:pointer">
-                        <input type="checkbox" id="wssh-ws-diff-norm" checked style="margin:0"> Normalize timestamps & counters
+                        <input type="checkbox" id="wssh-ws-diff-norm" checked style="margin:0"> Normalize timestamps &amp; counters
                     </label>
+                    <span id="wssh-ws-diff-stats" style="font-size:11px;color:#8b9bb4"></span>
                 </div>
-                <button type="button" class="wssh-ws-btn" id="wssh-ws-diff-close">×</button>
+                <div class="wssh-ws-topbar-group">
+                    <button type="button" class="wssh-ws-btn" id="wssh-ws-diff-export" title="Download side-by-side diff report (.txt)"><i class="fa fa-download"></i> Export diff</button>
+                    <button type="button" class="wssh-ws-btn is-danger" id="wssh-ws-diff-del-left" title="Delete left saved snapshot" hidden><i class="fa fa-trash"></i></button>
+                    <button type="button" class="wssh-ws-btn" id="wssh-ws-diff-close">×</button>
+                </div>
             </div>
             <div class="wssh-ws-diff-grid">
                 <div class="wssh-ws-diff-col" id="wssh-ws-diff-col-a"></div>
@@ -505,6 +510,7 @@
     const deleteLayoutBaseUrl = @json(url('/plugin/webssh/workspace/layouts'));
     const shareBaseUrl = @json(url('/plugin/webssh/active-sessions'));
     const neighborsBaseUrl = @json(url('/plugin/webssh/workspace/device'));
+    const deleteSnapshotBaseUrl = @json(url('/plugin/webssh/workspace/snapshots'));
     const defaultWsPath = @json($wsPath);
     const maxTabs = @json($maxTabs);
     const isAdmin = @json($isAdmin);
@@ -1928,7 +1934,8 @@
         s.term.focus();
     });
 
-    // Troubleshooting Snapshots & Side-by-Side Diff
+    // Historical Diagnostic Snapshots & Side-by-Side Diff
+    let lastDiffReport = '';
     function cleanTranscriptText(raw) {
         return String(raw || '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\r/g, '');
     }
@@ -1938,15 +1945,46 @@
             .replace(/\b\d{2}:\d{2}:\d{2}\b/g, '<TIME>')
             .replace(/\b\d+\s+(?:packets|bytes|errors|drops|days|hours|mins|seconds)\b/gi, '<CTR>');
     }
+    async function loadSavedSnapshotsForOpenDevices() {
+        const devIds = [...new Set(sessions.map(s => Number(s.device.device_id)).filter(id => id > 0))];
+        const merged = [];
+        const seen = new Set();
+        for (const devId of devIds) {
+            try {
+                const resp = await fetch(neighborsBaseUrl + '/' + encodeURIComponent(devId) + '/snapshots', { headers: { 'Accept': 'application/json' } });
+                if (!resp.ok) continue;
+                const data = await resp.json();
+                (data.snapshots || []).forEach((sn) => {
+                    if (sn && sn.id && !seen.has(sn.id)) {
+                        seen.add(sn.id);
+                        merged.push(sn);
+                    }
+                });
+            } catch (_) {}
+        }
+        snapshots = merged;
+    }
     function renderDiffModal() {
         const leftSel = document.getElementById('wssh-ws-diff-left');
         const rightSel = document.getElementById('wssh-ws-diff-right');
         const normCb = document.getElementById('wssh-ws-diff-norm');
         const colA = document.getElementById('wssh-ws-diff-col-a');
         const colB = document.getElementById('wssh-ws-diff-col-b');
+        const statsEl = document.getElementById('wssh-ws-diff-stats');
+        const delLeftBtn = document.getElementById('wssh-ws-diff-del-left');
         const sources = [
-            ...snapshots.map((sn, i) => ({ key: 'snap:' + i, label: '📷 ' + sn.label, text: sn.text })),
-            ...sessions.map((s) => ({ key: 'tab:' + s.id, label: '💻 Live: ' + (s.customLabel || s.device.hostname), text: cleanTranscriptText(s.transcript) })),
+            ...snapshots.map((sn) => ({
+                key: 'snap:' + sn.id,
+                id: sn.id,
+                label: '📷 [' + String(sn.tag || 'other').toUpperCase() + '] ' + (sn.hostname || '') + ' · ' + sn.label + ' (' + (sn.created_at || '') + ')',
+                text: String(sn.text || ''),
+            })),
+            ...sessions.map((s) => ({
+                key: 'tab:' + s.id,
+                id: null,
+                label: '💻 Live: ' + (s.customLabel || s.device.hostname),
+                text: cleanTranscriptText(s.transcript),
+            })),
         ];
         const prevL = leftSel.value;
         const prevR = rightSel.value;
@@ -1960,6 +1998,7 @@
 
         const aObj = sources.find(x => x.key === leftSel.value);
         const bObj = sources.find(x => x.key === rightSel.value);
+        if (delLeftBtn) delLeftBtn.hidden = !(aObj && aObj.id);
         const aLines = (aObj ? aObj.text : '').split('\n');
         const bLines = (bObj ? bObj.text : '').split('\n');
         const norm = normCb.checked;
@@ -1968,6 +2007,9 @@
         const maxLen = Math.max(aLines.length, bLines.length);
         let htmlA = '';
         let htmlB = '';
+        let delCount = 0;
+        let addCount = 0;
+        const reportLines = ['=== Left: ' + (aObj ? aObj.label : '') + ' ===', '=== Right: ' + (bObj ? bObj.label : '') + ' ===', ''];
         for (let i = 0; i < maxLen; i++) {
             const la = i < aLines.length ? aLines[i] : null;
             const lb = i < bLines.length ? bLines[i] : null;
@@ -1975,26 +2017,78 @@
             const kb = lb !== null ? (norm ? normalizeDiffLine(lb) : lb) : null;
             const clsA = la === null ? 'is-empty' : (kb === ka || bNormSet.has(ka) ? '' : 'is-del');
             const clsB = lb === null ? 'is-empty' : (ka === kb || aNormSet.has(kb) ? '' : 'is-add');
+            if (clsA === 'is-del') { delCount += 1; reportLines.push('- ' + la); }
+            if (clsB === 'is-add') { addCount += 1; reportLines.push('+ ' + lb); }
+            if (clsA === '' && la !== null && clsB === '') reportLines.push('  ' + la);
             htmlA += '<div class="wssh-ws-diff-line ' + clsA + '">' + (la === null ? ' ' : (clsA === 'is-del' ? '- ' : '  ') + escapeHtml(la)) + '</div>';
             htmlB += '<div class="wssh-ws-diff-line ' + clsB + '">' + (lb === null ? ' ' : (clsB === 'is-add' ? '+ ' : '  ') + escapeHtml(lb)) + '</div>';
         }
+        lastDiffReport = reportLines.join('\n');
+        if (statsEl) statsEl.innerHTML = '<span style="color:#86efac">+' + addCount + '</span> / <span style="color:#fca5a5">-' + delCount + '</span> diff lines';
         colA.innerHTML = htmlA || '<div class="wssh-ws-diff-line is-empty">(empty)</div>';
         colB.innerHTML = htmlB || '<div class="wssh-ws-diff-line is-empty">(empty)</div>';
     }
-    document.getElementById('wssh-ws-snap-btn')?.addEventListener('click', () => {
+    document.getElementById('wssh-ws-snap-btn')?.addEventListener('click', async () => {
         const s = getActive();
         if (!s) return;
+        const clean = cleanTranscriptText(s.transcript);
+        if (!clean.trim()) {
+            showToast('No terminal output to snapshot yet.');
+            return;
+        }
         const ts = new Date().toTimeString().slice(0, 8);
-        const label = window.prompt('Snapshot label:', (s.customLabel || s.device.hostname) + ' @ ' + ts);
-        if (label === null) return;
-        snapshots.push({ label: (label.trim() || (s.device.hostname + ' @ ' + ts)).slice(0, 60), text: cleanTranscriptText(s.transcript) });
-        showToast('Captured snapshot (' + snapshots.length + ' total)');
+        const label = window.prompt('Save historical diagnostic snapshot label (e.g. "Before firmware upgrade", "Pre-SFP swap"):', (s.customLabel || s.device.hostname) + ' @ ' + ts);
+        if (label === null || !label.trim()) return;
+        const tag = window.prompt('Tag (before / after / baseline / incident / recovery / other):', 'before') || 'other';
+        try {
+            const resp = await fetch(neighborsBaseUrl + '/' + encodeURIComponent(s.device.device_id) + '/snapshots', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrfToken, 'Accept': 'application/json' },
+                body: JSON.stringify({ label: label.trim().slice(0, 80), tag: tag.trim().toLowerCase(), text: clean }),
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.ok) throw new Error(data.error || 'Failed to save snapshot');
+            snapshots.unshift(data.snapshot);
+            showToast('Saved persistent snapshot "' + data.snapshot.label + '"');
+        } catch (err) {
+            showToast(err.message || 'Failed to save snapshot');
+        }
     });
     const diffModal = document.getElementById('wssh-ws-diff-modal');
-    document.getElementById('wssh-ws-diff-btn')?.addEventListener('click', () => {
-        if (snapshots.length + sessions.length < 1) { showToast('Open a tab or capture a snapshot first.'); return; }
+    document.getElementById('wssh-ws-diff-btn')?.addEventListener('click', async () => {
+        if (sessions.length < 1 && snapshots.length < 1) { showToast('Open a device tab first.'); return; }
+        await loadSavedSnapshotsForOpenDevices();
         renderDiffModal();
         diffModal.hidden = false;
+    });
+    document.getElementById('wssh-ws-diff-export')?.addEventListener('click', () => {
+        if (!lastDiffReport) return;
+        const blob = new Blob([lastDiffReport], { type: 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'webssh-diagnostic-diff.txt';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+    });
+    document.getElementById('wssh-ws-diff-del-left')?.addEventListener('click', async () => {
+        const val = document.getElementById('wssh-ws-diff-left')?.value || '';
+        if (!val.startsWith('snap:')) return;
+        const id = val.slice(5);
+        if (!window.confirm('Delete this saved historical snapshot?')) return;
+        try {
+            const resp = await fetch(deleteSnapshotBaseUrl + '/' + encodeURIComponent(id), {
+                method: 'DELETE',
+                headers: { 'X-CSRF-TOKEN': csrfToken, 'Accept': 'application/json' },
+            });
+            if (resp.ok) {
+                snapshots = snapshots.filter(sn => sn.id !== id);
+                renderDiffModal();
+                showToast('Deleted snapshot');
+            }
+        } catch (_) {}
     });
     document.getElementById('wssh-ws-diff-close')?.addEventListener('click', () => { diffModal.hidden = true; });
     document.getElementById('wssh-ws-diff-left')?.addEventListener('change', renderDiffModal);

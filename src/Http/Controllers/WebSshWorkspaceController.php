@@ -15,6 +15,7 @@ use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\CommandSnippets;
 use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
 use LibreNMS\Plugins\WebSsh\Services\KeyVault;
+use LibreNMS\Plugins\WebSsh\Services\SnapshotStore;
 use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
 use LibreNMS\Plugins\WebSsh\Services\TroubleshootingPlaybooks;
 use LibreNMS\Plugins\WebSsh\Services\UserPreferences;
@@ -369,6 +370,63 @@ final class WebSshWorkspaceController
         }
 
         return response()->json(['neighbors' => $out]);
+    }
+
+    /** List persistent historical diagnostic snapshots for a device. */
+    public function listSnapshots(Device $device, Request $request, SnapshotStore $store): JsonResponse
+    {
+        Gate::authorize('view', $device);
+        $user = $request->user();
+        abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::canUse($user), 403);
+
+        return response()->json(['snapshots' => $store->listForDevice((int) $device->device_id)]);
+    }
+
+    /** Save a persistent diagnostic snapshot for historical Before/After comparison. */
+    public function storeSnapshot(Device $device, Request $request, SnapshotStore $store): JsonResponse
+    {
+        Gate::authorize('view', $device);
+        $user = $request->user();
+        abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::canUse($user) && $user !== null, 403);
+
+        try {
+            $saved = $store->save([
+                'device_id' => (int) $device->device_id,
+                'hostname' => (string) $device->hostname,
+                'os' => (string) ($device->os ?? ''),
+                'label' => (string) $request->input('label', ''),
+                'tag' => (string) $request->input('tag', 'other'),
+                'uid' => (int) ($user->user_id ?? $user->id ?? 0),
+                'user' => (string) ($user->username ?? 'user'),
+                'text' => (string) $request->input('text', ''),
+            ]);
+        } catch (InvalidArgumentException $e) {
+            return response()->json(['error' => $e->getMessage()], 422);
+        }
+
+        return response()->json(['ok' => true, 'snapshot' => $saved], 201);
+    }
+
+    /** Delete a saved diagnostic snapshot (owner or admin only). */
+    public function destroySnapshot(string $id, Request $request, SnapshotStore $store): JsonResponse
+    {
+        $user = $request->user();
+        abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::canUse($user) && $user !== null, 403);
+
+        $snap = $store->find($id);
+        if ($snap === null) {
+            return response()->json(['error' => 'Snapshot not found.'], 404);
+        }
+        $device = Device::query()->find((int) ($snap['device_id'] ?? 0));
+        if ($device !== null && ! Gate::allows('view', $device)) {
+            abort(403);
+        }
+        $uid = (int) ($user->user_id ?? $user->id ?? 0);
+        if (! AccessGuard::isAdmin($user) && (int) ($snap['uid'] ?? -1) !== $uid) {
+            return response()->json(['error' => 'Only the snapshot author or an admin can delete it.'], 403);
+        }
+
+        return response()->json(['ok' => $store->delete($id)]);
     }
 
     /**

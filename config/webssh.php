@@ -54,6 +54,9 @@ return [
     // Optional path for shared team settings templates JSON (defaults to storage/app/webssh-templates.json).
     'templates_file' => (string) env('WEBSSH_TEMPLATES_FILE', ''),
 
+    // Optional directory for persistent historical diagnostic snapshots (defaults to storage/app/webssh-snapshots).
+    'snapshots_dir' => (string) env('WEBSSH_SNAPSHOTS_DIR', ''),
+
     // Log WebSSH session start entries into LibreNMS's native device Eventlog.
     'eventlog_enabled' => (bool) env('WEBSSH_EVENTLOG_ENABLED', true),
 

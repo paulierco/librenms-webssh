@@ -12,6 +12,7 @@ require_once __DIR__.'/../src/Services/KeyVault.php';
 require_once __DIR__.'/../src/Services/JumpHostStore.php';
 require_once __DIR__.'/../src/Services/SessionInitProfiles.php';
 require_once __DIR__.'/../src/Services/SettingsTemplates.php';
+require_once __DIR__.'/../src/Services/SnapshotStore.php';
 require_once __DIR__.'/../src/Services/TroubleshootingPlaybooks.php';
 
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
@@ -21,6 +22,7 @@ use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
 use LibreNMS\Plugins\WebSsh\Services\KeyVault;
 use LibreNMS\Plugins\WebSsh\Services\SessionInitProfiles;
 use LibreNMS\Plugins\WebSsh\Services\SettingsTemplates;
+use LibreNMS\Plugins\WebSsh\Services\SnapshotStore;
 use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
 use LibreNMS\Plugins\WebSsh\Services\TicketSigner;
 use LibreNMS\Plugins\WebSsh\Services\TroubleshootingPlaybooks;
@@ -503,5 +505,31 @@ ok(str_contains($wsBlade, 'wssh-ws-broadcast-banner')
     && str_contains($wsBlade, 'is-broadcast-target')
     && str_contains($wsBlade, 'cancelBroadcastIfTargetsChanged'),
     'v0.13.4 Workspace includes persistent Broadcast warning banner, per-pane indicators, and auto-cancel on target change');
+
+// 23. v0.14.0: Persistent Historical Diagnostic Snapshots (SnapshotStore) and Diff Export UI.
+$snapTmp = sys_get_temp_dir().'/webssh-snap-test-'.bin2hex(random_bytes(4));
+$snapStore = new SnapshotStore($snapTmp);
+$snapBefore = $snapStore->save([
+    'device_id' => 77, 'hostname' => 'core-sw1', 'os' => 'aos8',
+    'label' => 'Before firmware 8.9R4', 'tag' => 'before', 'uid' => 1, 'user' => 'paul',
+    'text' => "\x1b[32mSystem: 8.8R1\x1b[0m\r\nVLAN 100 active\r\n",
+]);
+$snapAfter = $snapStore->save([
+    'device_id' => 77, 'hostname' => 'core-sw1', 'os' => 'aos8',
+    'label' => 'After firmware 8.9R4', 'tag' => 'after', 'uid' => 1, 'user' => 'paul',
+    'text' => "System: 8.9R4\nVLAN 100 active\n",
+]);
+$snapList = $snapStore->listForDevice(77);
+ok(count($snapList) === 2 && $snapBefore['text'] === "System: 8.8R1\nVLAN 100 active\n" && $snapStore->find('../etc/passwd') === null,
+    'v0.14.0 SnapshotStore persists ANSI-stripped snapshots, lists per device, and blocks path traversal');
+ok($snapStore->delete($snapBefore['id']) && count($snapStore->listForDevice(77)) === 1,
+    'v0.14.0 SnapshotStore deletes snapshots cleanly');
+@unlink($snapTmp.'/'.$snapAfter['id'].'.json');
+@rmdir($snapTmp);
+ok(str_contains($wsBlade, 'loadSavedSnapshotsForOpenDevices')
+    && str_contains($wsBlade, 'wssh-ws-diff-export')
+    && str_contains($wsBlade, 'wssh-ws-diff-del-left')
+    && str_contains($wsBlade, 'wssh-ws-diff-stats'),
+    'v0.14.0 Workspace UI loads historical server snapshots, shows diff stats, exports diff, and deletes snapshots');
 
 echo "All librenms-webssh PHP unit tests passed.\n";

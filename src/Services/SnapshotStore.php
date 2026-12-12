@@ -1,0 +1,184 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LibreNMS\Plugins\WebSsh\Services;
+
+use InvalidArgumentException;
+
+/**
+ * Persistent per-device diagnostic snapshot storage for historical Before/After comparison.
+ * Stores ANSI-stripped snapshots in storage/app/webssh-snapshots using atomic writes.
+ */
+final class SnapshotStore
+{
+    public const MAX_TEXT_BYTES = 262144; // 256 KB
+    public const MAX_PER_DEVICE = 50;
+    public const TAGS = ['baseline', 'before', 'after', 'incident', 'recovery', 'other'];
+
+    private string $dir;
+
+    public function __construct(?string $dir = null)
+    {
+        if ($dir !== null && $dir !== '') {
+            $this->dir = rtrim($dir, '/');
+        } else {
+            $cfg = function_exists('config') ? (string) config('webssh.snapshots_dir', '') : '';
+            if ($cfg !== '') {
+                $this->dir = rtrim($cfg, '/');
+            } elseif (function_exists('storage_path')) {
+                $this->dir = rtrim(storage_path('app/webssh-snapshots'), '/');
+            } else {
+                $this->dir = rtrim(sys_get_temp_dir(), '/').'/librenms-webssh-snapshots';
+            }
+        }
+    }
+
+    /**
+     * Validate and persist a new diagnostic snapshot.
+     *
+     * @param array<string, mixed> $input
+     * @return array<string, mixed>
+     */
+    public function save(array $input): array
+    {
+        $deviceId = (int) ($input['device_id'] ?? 0);
+        if ($deviceId <= 0) {
+            throw new InvalidArgumentException('Valid device_id is required.');
+        }
+
+        $label = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', (string) ($input['label'] ?? '')));
+        if ($label === '' || strlen($label) > 80) {
+            throw new InvalidArgumentException('Snapshot label must be 1–80 printable characters.');
+        }
+
+        $tag = strtolower(trim((string) ($input['tag'] ?? 'other')));
+        if (! in_array($tag, self::TAGS, true)) {
+            $tag = 'other';
+        }
+
+        $rawText = (string) ($input['text'] ?? '');
+        // Strip ANSI escape codes and normalize line endings.
+        $clean = (string) preg_replace('/\x1b\[[0-9;?]*[ -\/]*[@-~]/', '', $rawText);
+        $clean = str_replace("\r", '', $clean);
+        if (strlen($clean) > self::MAX_TEXT_BYTES) {
+            $clean = substr($clean, -self::MAX_TEXT_BYTES);
+        }
+        if (trim($clean) === '') {
+            throw new InvalidArgumentException('Cannot save an empty diagnostic snapshot.');
+        }
+
+        $id = bin2hex(random_bytes(8));
+        $record = [
+            'id' => $id,
+            'device_id' => $deviceId,
+            'hostname' => substr(trim((string) ($input['hostname'] ?? 'device')), 0, 255),
+            'os' => substr(trim((string) ($input['os'] ?? '')), 0, 64),
+            'label' => $label,
+            'tag' => $tag,
+            'uid' => (int) ($input['uid'] ?? 0),
+            'user' => substr(trim((string) ($input['user'] ?? 'user')), 0, 128),
+            'created_at' => gmdate('Y-m-d H:i:s').' UTC',
+            'created_ts' => time(),
+            'size_bytes' => strlen($clean),
+            'text' => $clean,
+        ];
+
+        $this->ensureDir();
+        $path = $this->filePath($id);
+        $tmp = $path.'.'.bin2hex(random_bytes(4)).'.tmp';
+        $json = json_encode($record, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        if (@file_put_contents($tmp, $json, LOCK_EX) === false || ! @rename($tmp, $path)) {
+            @unlink($tmp);
+            throw new InvalidArgumentException('Failed to persist diagnostic snapshot.');
+        }
+
+        $this->pruneDevice($deviceId);
+
+        return $record;
+    }
+
+    /**
+     * List snapshots for a device (newest first).
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function listForDevice(int $deviceId): array
+    {
+        if ($deviceId <= 0 || ! is_dir($this->dir)) {
+            return [];
+        }
+        $rows = [];
+        foreach (glob($this->dir.'/*.json') ?: [] as $file) {
+            $raw = @file_get_contents($file);
+            if ($raw === false) {
+                continue;
+            }
+            $data = json_decode($raw, true);
+            if (! is_array($data) || (int) ($data['device_id'] ?? 0) !== $deviceId) {
+                continue;
+            }
+            $rows[] = $data;
+        }
+        usort($rows, static fn (array $a, array $b): int => ((int) ($b['created_ts'] ?? 0)) <=> ((int) ($a['created_ts'] ?? 0)));
+
+        return $rows;
+    }
+
+    /** @return array<string, mixed>|null */
+    public function find(string $id): ?array
+    {
+        if (! preg_match('/\A[a-f0-9]{16}\z/', $id)) {
+            return null;
+        }
+        $path = $this->filePath($id);
+        if (! is_file($path)) {
+            return null;
+        }
+        $raw = @file_get_contents($path);
+        if ($raw === false) {
+            return null;
+        }
+        $data = json_decode($raw, true);
+
+        return is_array($data) ? $data : null;
+    }
+
+    public function delete(string $id): bool
+    {
+        if (! preg_match('/\A[a-f0-9]{16}\z/', $id)) {
+            return false;
+        }
+        $path = $this->filePath($id);
+        if (! is_file($path)) {
+            return false;
+        }
+
+        return @unlink($path);
+    }
+
+    private function pruneDevice(int $deviceId): void
+    {
+        $all = $this->listForDevice($deviceId);
+        if (count($all) <= self::MAX_PER_DEVICE) {
+            return;
+        }
+        foreach (array_slice($all, self::MAX_PER_DEVICE) as $old) {
+            if (! empty($old['id']) && is_string($old['id'])) {
+                $this->delete($old['id']);
+            }
+        }
+    }
+
+    private function ensureDir(): void
+    {
+        if (! is_dir($this->dir)) {
+            @mkdir($this->dir, 0750, true);
+        }
+    }
+
+    private function filePath(string $id): string
+    {
+        return $this->dir.'/'.$id.'.json';
+    }
+}
