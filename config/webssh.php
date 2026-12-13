@@ -57,6 +57,13 @@ return [
     // Optional directory for persistent historical diagnostic snapshots (defaults to storage/app/webssh-snapshots).
     'snapshots_dir' => (string) env('WEBSSH_SNAPSHOTS_DIR', ''),
 
+    // Ad-hoc Quick Connect defaults (off by default; admins can toggle/update in WebSSH Settings).
+    'allow_adhoc' => (bool) env('WEBSSH_ALLOW_ADHOC', false),
+    'adhoc_allowed_cidrs' => (string) env('WEBSSH_ADHOC_ALLOWED_CIDRS', ''),
+    'adhoc_allowed_ports' => (string) env('WEBSSH_ADHOC_ALLOWED_PORTS', '22'),
+    'adhoc_roles' => (string) env('WEBSSH_ADHOC_ROLES', 'admin'),
+    'adhoc_policy_file' => (string) env('WEBSSH_ADHOC_POLICY_FILE', ''),
+
     // Log WebSSH session start entries into LibreNMS's native device Eventlog.
     'eventlog_enabled' => (bool) env('WEBSSH_EVENTLOG_ENABLED', true),
 

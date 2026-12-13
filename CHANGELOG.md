@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.15.0
+
+- **Admin-Configurable Ad-hoc Quick Connect (`AdhocPolicyStore`, `settings/index.blade.php`, `workspace/index.blade.php`):**
+  - New **Admin-only policy card** in **Overview → Plugins → WebSSH — My Settings** to enable/disable **Ad-hoc Quick Connect** on demand (disabled by default) and configure **Allowed target CIDRs**, **Allowed TCP ports**, **Allowed LibreNMS roles**, and **Require Reason / Ticket**.
+  - When enabled for an authorized user, a **`+ Quick Connect`** button appears in the Network SSH Workspace Device Explorer to open SSH tabs to non-LibreNMS devices (Day-0 switches, staging/OOB gear) with full KeyVault, Jump Host, SFTP, Diagnostics Timeline, and host-key verification support.
+  - Always hard-blocks loopback (`127.0.0.0/8`, `::1`) and link-local/metadata (`169.254.0.0/16`, `fe80::/10`), pins DNS resolution server-side before minting the HMAC ticket, and tags ad-hoc sessions with `ad_hoc: true` in `audit.jsonl`.
+
 ## v0.14.0
 
 - **Historical Diagnostic Comparison (`SnapshotStore`, `WebSshWorkspaceController`, `workspace/index.blade.php`):**

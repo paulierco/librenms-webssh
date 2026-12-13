@@ -12,11 +12,13 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use InvalidArgumentException;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
+use LibreNMS\Plugins\WebSsh\Services\AdhocPolicyStore;
 use LibreNMS\Plugins\WebSsh\Services\CommandSnippets;
 use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
 use LibreNMS\Plugins\WebSsh\Services\KeyVault;
 use LibreNMS\Plugins\WebSsh\Services\SnapshotStore;
 use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
+use LibreNMS\Plugins\WebSsh\Services\TicketSigner;
 use LibreNMS\Plugins\WebSsh\Services\TroubleshootingPlaybooks;
 use LibreNMS\Plugins\WebSsh\Services\UserPreferences;
 use LibreNMS\Plugins\WebSsh\WebSshServiceProvider;
@@ -153,6 +155,9 @@ final class WebSshWorkspaceController
             $initialPort = substr($initialPort, 0, 64);
         }
 
+        $adhocStore = app(AdhocPolicyStore::class);
+        $adhocPolicy = $adhocStore->get();
+
         return view('webssh::workspace.index', [
             'favorites' => $favorites,
             'favoriteIds' => array_map(static fn (array $d): int => (int) $d['device_id'], $favorites),
@@ -164,6 +169,8 @@ final class WebSshWorkspaceController
             'playbooks' => TroubleshootingPlaybooks::catalog(),
             'osRegistry' => TroubleshootingPlaybooks::OS_REGISTRY,
             'canBroadcast' => AccessGuard::canBroadcast($user),
+            'canAdhoc' => $adhocStore->canUser($user, $adhocPolicy),
+            'adhocPolicy' => $adhocPolicy,
             'savedKeys' => $savedKeys,
             'allowSavedKeys' => $allowSavedKeys,
             'jumpHosts' => $jumpHosts,
@@ -427,6 +434,104 @@ final class WebSshWorkspaceController
         }
 
         return response()->json(['ok' => $store->delete($id)]);
+    }
+
+    /**
+     * Mint a short-lived HMAC ticket for an Ad-hoc Quick Connect target (non-LibreNMS IP/host)
+     * strictly validated against the admin AdhocPolicyStore (role gate, CIDR allowlist, allowed ports, DNS pinning).
+     */
+    public function adhocTicket(Request $request, AdhocPolicyStore $adhocStore, JumpHostStore $jumps, KeyVault $vault): JsonResponse
+    {
+        $user = $request->user();
+        abort_unless(WebSshServiceProvider::isEnabled() && $user !== null, 403);
+
+        $policy = $adhocStore->get();
+        if (! $adhocStore->canUser($user, $policy)) {
+            return response()->json(['error' => 'Ad-hoc Quick Connect is disabled or not permitted for your role.'], 403);
+        }
+
+        $rawHost = trim((string) $request->input('host', ''));
+        $port = (int) $request->input('port', 22);
+        try {
+            $validated = $adhocStore->validateTarget($rawHost, $port, $policy);
+        } catch (InvalidArgumentException $e) {
+            return response()->json(['error' => $e->getMessage()], 422);
+        }
+
+        $reason = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', (string) $request->input('reason', '')));
+        if (strlen($reason) > 120) {
+            $reason = substr($reason, 0, 120);
+        }
+        if (! empty($policy['require_reason']) && $reason === '') {
+            return response()->json(['error' => 'A Reason / Ticket is required for ad-hoc Quick Connect sessions.'], 422);
+        }
+
+        $legacy = (bool) config('webssh.allow_legacy_crypto', true) && filter_var($request->input('legacy', false), FILTER_VALIDATE_BOOLEAN);
+        $secret = (string) config('webssh.secret', '');
+        $jumpClaim = null;
+        $jumpId = trim((string) $request->input('jump_id', ''));
+        if ($jumpId !== '') {
+            $resolvedJump = $jumps->findForUser($user, $jumpId);
+            if ($resolvedJump === null) {
+                return response()->json(['error' => 'Selected jump host not found.'], 404);
+            }
+            $jumpClaim = ['host' => $resolvedJump['host'], 'port' => $resolvedJump['port']];
+        }
+
+        $issued = TicketSigner::issue(
+            [
+                'uid' => (int) ($user->user_id ?? $user->id ?? 0),
+                'user' => (string) ($user->username ?? 'user'),
+                'device_id' => 0,
+                'hostname' => $validated['host'],
+                'host' => $validated['ip'],
+                'port' => $validated['port'],
+                'legacy' => $legacy,
+                'jump' => $jumpClaim,
+                'reason' => $reason,
+                'ad_hoc' => true,
+                'allow_trust_new_hostkey' => AccessGuard::isAdmin($user),
+            ],
+            $secret,
+            (int) config('webssh.ticket_ttl_seconds', 30)
+        );
+
+        $sealedKey = null;
+        $savedKeyId = trim((string) $request->input('saved_key_id', ''));
+        if ($savedKeyId !== '') {
+            if (! config('webssh.allow_saved_keys', true)) {
+                return response()->json(['error' => 'Saved SSH keys are disabled.'], 403);
+            }
+            $plainKey = $vault->retrievePlaintext($user, $savedKeyId);
+            if ($plainKey === null) {
+                return response()->json(['error' => 'Saved SSH key not found.'], 404);
+            }
+            $sealedKey = KeyVault::sealForProxy($plainKey, $secret, $issued['jti']);
+        }
+
+        $sealedJumpKey = null;
+        $savedJumpKeyId = trim((string) $request->input('saved_jump_key_id', ''));
+        if ($jumpClaim !== null && $savedJumpKeyId !== '') {
+            if (! config('webssh.allow_saved_keys', true)) {
+                return response()->json(['error' => 'Saved SSH keys are disabled.'], 403);
+            }
+            $plainJumpKey = $vault->retrievePlaintext($user, $savedJumpKeyId);
+            if ($plainJumpKey === null) {
+                return response()->json(['error' => 'Saved jump host SSH key not found.'], 404);
+            }
+            $sealedJumpKey = KeyVault::sealForProxy($plainJumpKey, $secret, $issued['jti']);
+        }
+
+        return response()->json([
+            'ticket' => $issued['ticket'],
+            'expires_at' => $issued['expires_at'],
+            'ws_path' => (string) config('webssh.ws_path', '/plugin/webssh/ws'),
+            'host' => $validated['ip'],
+            'port' => $validated['port'],
+            'jump' => $jumpClaim,
+            'sealed_key' => $sealedKey,
+            'sealed_jump_key' => $sealedJumpKey,
+        ]);
     }
 
     /**

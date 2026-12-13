@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 require_once __DIR__.'/../src/Services/AccessGuard.php';
+require_once __DIR__.'/../src/Services/AdhocPolicyStore.php';
 require_once __DIR__.'/../src/Services/TargetResolver.php';
 require_once __DIR__.'/../src/Services/TicketSigner.php';
 require_once __DIR__.'/../src/Services/CommandSnippets.php';
@@ -16,6 +17,7 @@ require_once __DIR__.'/../src/Services/SnapshotStore.php';
 require_once __DIR__.'/../src/Services/TroubleshootingPlaybooks.php';
 
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
+use LibreNMS\Plugins\WebSsh\Services\AdhocPolicyStore;
 use LibreNMS\Plugins\WebSsh\Services\AuditLogReader;
 use LibreNMS\Plugins\WebSsh\Services\CommandSnippets;
 use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
@@ -531,5 +533,42 @@ ok(str_contains($wsBlade, 'loadSavedSnapshotsForOpenDevices')
     && str_contains($wsBlade, 'wssh-ws-diff-del-left')
     && str_contains($wsBlade, 'wssh-ws-diff-stats'),
     'v0.14.0 Workspace UI loads historical server snapshots, shows diff stats, exports diff, and deletes snapshots');
+
+// 24. v0.15.0: Admin-configurable Ad-hoc Quick Connect Policy (CIDR, port, loopback/metadata block, DNS pinning).
+$adhocFile = sys_get_temp_dir().'/webssh-adhoc-test-'.bin2hex(random_bytes(4)).'.json';
+$adhocStore = new AdhocPolicyStore($adhocFile);
+ok($adhocStore->get()['enabled'] === false && ! $adhocStore->canUser($admin),
+    'v0.15.0 AdhocPolicyStore is disabled by default');
+$savedAdhoc = $adhocStore->save([
+    'enabled' => true,
+    'allowed_cidrs' => '10.0.0.0/8, 192.168.4.0/24',
+    'allowed_ports' => '22, 2222',
+    'allowed_roles' => 'admin',
+    'require_reason' => true,
+]);
+ok($savedAdhoc['enabled'] === true && $adhocStore->canUser($admin) && ! $adhocStore->canUser($explicitUser),
+    'v0.15.0 AdhocPolicyStore saves policy and enforces allowed_roles');
+$validTarget = $adhocStore->validateTarget('192.168.4.55', 2222, $savedAdhoc);
+ok($validTarget['ip'] === '192.168.4.55' && $validTarget['port'] === 2222,
+    'v0.15.0 AdhocPolicyStore allows IP inside configured CIDR and port allowlist');
+$blockedOutside = false;
+try { $adhocStore->validateTarget('8.8.8.8', 22, $savedAdhoc); } catch (InvalidArgumentException) { $blockedOutside = true; }
+ok($blockedOutside, 'v0.15.0 AdhocPolicyStore blocks IP outside allowed CIDRs');
+$blockedLoopback = false;
+try {
+    $adhocStore->validateTarget('127.0.0.1', 22, array_merge($savedAdhoc, ['allowed_cidrs' => '0.0.0.0/0']));
+} catch (InvalidArgumentException) { $blockedLoopback = true; }
+ok($blockedLoopback, 'v0.15.0 AdhocPolicyStore always hard-blocks loopback even under 0.0.0.0/0');
+$blockedMeta = false;
+try {
+    $adhocStore->validateTarget('evil.local', 22, array_merge($savedAdhoc, ['allowed_cidrs' => '0.0.0.0/0']), static fn (): array => ['169.254.169.254']);
+} catch (InvalidArgumentException) { $blockedMeta = true; }
+ok($blockedMeta, 'v0.15.0 AdhocPolicyStore blocks DNS resolving to cloud metadata 169.254.169.254');
+$blockedPort = false;
+try { $adhocStore->validateTarget('10.1.1.1', 23, $savedAdhoc); } catch (InvalidArgumentException) { $blockedPort = true; }
+ok($blockedPort, 'v0.15.0 AdhocPolicyStore rejects disallowed TCP ports');
+@unlink($adhocFile);
+ok(str_contains($settingsBlade, 'wssh-adhoc-policy-form') && str_contains($wsBlade, 'wssh-ws-adhoc-btn'),
+    'v0.15.0 Admin Ad-hoc Policy settings card and Workspace Quick Connect button present');
 
 echo "All librenms-webssh PHP unit tests passed.\n";

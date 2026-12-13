@@ -63,6 +63,9 @@ final class TicketSigner
         if (! empty($claims['allow_trust_new_hostkey'])) {
             $payload['allow_trust_new_hostkey'] = true;
         }
+        if (! empty($claims['ad_hoc'])) {
+            $payload['ad_hoc'] = true;
+        }
         if (isset($claims['init_command']) && is_string($claims['init_command'])) {
             $ic = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', $claims['init_command']));
             if ($ic !== '') {

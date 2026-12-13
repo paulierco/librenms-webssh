@@ -405,6 +405,44 @@
                     </table>
                 </div>
             </div>
+
+            @if(!empty($isAdmin))
+            {{-- 7. Admin: Ad-hoc Quick Connect Policy --}}
+            <div class="wssh-settings-card" id="wssh-adhoc-policy-card">
+                <h4>Ad-hoc Quick Connect policy (Admin)</h4>
+                <p class="text-muted" style="font-size:12px;margin-bottom:10px">
+                    Allow authorized engineers to SSH into non-LibreNMS IPs/hostnames (such as Day-0 switches or OOB devices) from the <strong>Network SSH Workspace</strong>.
+                    Disabled by default. Loopback (<code>127.0.0.0/8</code>, <code>::1</code>) and link-local/metadata (<code>169.254.0.0/16</code>, <code>fe80::/10</code>) ranges are always blocked, and DNS is pinned server-side before minting tickets.
+                </p>
+                <form id="wssh-adhoc-policy-form" class="form-inline" style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end">
+                    <div class="checkbox" style="margin-bottom:5px;width:100%">
+                        <label style="font-size:12px;font-weight:600">
+                            <input id="wssh-adhoc-enabled" type="checkbox" @checked(!empty($adhocPolicy['enabled']))>
+                            Enable Ad-hoc Quick Connect in Network SSH Workspace
+                        </label>
+                    </div>
+                    <div class="form-group">
+                        <label for="wssh-adhoc-cidrs" style="display:block;font-size:11px">Allowed target CIDRs (required when enabled)</label>
+                        <input id="wssh-adhoc-cidrs" type="text" class="form-control input-sm" value="{{ $adhocPolicy['allowed_cidrs'] ?? '' }}" placeholder="e.g. 10.0.0.0/8, 192.168.4.0/24" style="width:290px">
+                    </div>
+                    <div class="form-group">
+                        <label for="wssh-adhoc-ports" style="display:block;font-size:11px">Allowed TCP ports</label>
+                        <input id="wssh-adhoc-ports" type="text" class="form-control input-sm" value="{{ $adhocPolicy['allowed_ports'] ?? '22' }}" placeholder="22, 2222" style="width:120px">
+                    </div>
+                    <div class="form-group">
+                        <label for="wssh-adhoc-roles" style="display:block;font-size:11px">Allowed LibreNMS roles</label>
+                        <input id="wssh-adhoc-roles" type="text" class="form-control input-sm" value="{{ $adhocPolicy['allowed_roles'] ?? 'admin' }}" placeholder="admin" style="width:140px">
+                    </div>
+                    <div class="checkbox" style="margin-bottom:5px">
+                        <label style="font-size:12px">
+                            <input id="wssh-adhoc-reason" type="checkbox" @checked(!empty($adhocPolicy['require_reason']))> Require Reason / Ticket
+                        </label>
+                    </div>
+                    <button type="submit" class="btn btn-primary btn-sm"><i class="fa fa-shield"></i> Save policy</button>
+                    <span id="wssh-adhoc-msg" style="font-size:12px"></span>
+                </form>
+            </div>
+            @endif
         </div>
     </div>
 </div>
@@ -417,6 +455,7 @@
 
     const csrfToken = @json(csrf_token());
     const saveSettingsUrl = @json(route('webssh.settings.save'));
+    const saveAdhocPolicyUrl = @json(route('webssh.adhoc_policy.save'));
     const storeOsUserUrl = @json(route('webssh.os_usernames.store'));
     const deleteOsUserBaseUrl = @json(url('/plugin/webssh/os-usernames'));
     const storeSnippetUrl = @json(route('webssh.snippets.store'));
@@ -461,6 +500,33 @@
             setTimeout(() => { msgEl.textContent = ''; }, 2500);
         } catch (err) {
             msgEl.textContent = 'Error: ' + (err.message || 'unable to save');
+        }
+    });
+
+    document.getElementById('wssh-adhoc-policy-form')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const msgEl = document.getElementById('wssh-adhoc-msg');
+        msgEl.className = 'text-muted';
+        msgEl.textContent = 'Saving…';
+        try {
+            const resp = await fetch(saveAdhocPolicyUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                body: JSON.stringify({
+                    enabled: document.getElementById('wssh-adhoc-enabled')?.checked ?? false,
+                    allowed_cidrs: document.getElementById('wssh-adhoc-cidrs')?.value.trim() || '',
+                    allowed_ports: document.getElementById('wssh-adhoc-ports')?.value.trim() || '22',
+                    allowed_roles: document.getElementById('wssh-adhoc-roles')?.value.trim() || 'admin',
+                    require_reason: document.getElementById('wssh-adhoc-reason')?.checked ?? false,
+                }),
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data.ok) throw new Error(data.error || 'Failed to save policy');
+            msgEl.className = 'text-success';
+            msgEl.textContent = data.policy.enabled ? 'Policy saved (Ad-hoc Quick Connect enabled).' : 'Policy saved (Ad-hoc Quick Connect disabled).';
+        } catch (err) {
+            msgEl.className = 'text-danger';
+            msgEl.textContent = err.message || 'Error saving policy';
         }
     });
 

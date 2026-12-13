@@ -9,6 +9,7 @@ use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use InvalidArgumentException;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
+use LibreNMS\Plugins\WebSsh\Services\AdhocPolicyStore;
 use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
 use LibreNMS\Plugins\WebSsh\Services\KeyVault;
 use LibreNMS\Plugins\WebSsh\Services\SettingsTemplates;
@@ -48,6 +49,7 @@ final class WebSshPreferencesController
             'userJumpHosts' => $allowUserJumps ? $jumps->userHosts($user) : [],
             'allowUserJumps' => $allowUserJumps,
             'templates' => $templates->listTemplates(),
+            'adhocPolicy' => app(AdhocPolicyStore::class)->get(),
             'isAdmin' => AccessGuard::isAdmin($user),
             'auditEnabled' => (bool) config('webssh.audit_enabled', true),
         ]);
@@ -72,6 +74,30 @@ final class WebSshPreferencesController
         ]));
 
         return response()->json(['ok' => true, 'settings' => $saved]);
+    }
+
+    /** Admin-only endpoint to toggle and configure Ad-hoc Quick Connect policy. */
+    public function saveAdhocPolicy(Request $request, AdhocPolicyStore $store): JsonResponse
+    {
+        $user = $request->user();
+        abort_unless(
+            WebSshServiceProvider::isEnabled() && AccessGuard::isAdmin($user),
+            403
+        );
+
+        try {
+            $saved = $store->save($request->only([
+                'enabled',
+                'allowed_cidrs',
+                'allowed_ports',
+                'allowed_roles',
+                'require_reason',
+            ]));
+        } catch (InvalidArgumentException $e) {
+            return response()->json(['error' => $e->getMessage()], 422);
+        }
+
+        return response()->json(['ok' => true, 'policy' => $saved]);
     }
 
     public function storeSnippet(Request $request, UserPreferences $prefs): JsonResponse

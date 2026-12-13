@@ -206,6 +206,7 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
     jump,
     reason,
     init_command: initCommand,
+    ad_hoc: Boolean(payload.ad_hoc),
     allow_trust_new_hostkey: Boolean(payload.allow_trust_new_hostkey),
     exp,
   };

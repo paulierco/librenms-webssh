@@ -175,9 +175,13 @@
             {{-- Left Persistent Device Explorer Sidebar --}}
             <aside class="wssh-ws-sidebar" id="wssh-ws-sidebar">
                 <div class="wssh-ws-side-head">
-                    <div style="font-size:11px;font-weight:700;color:#cbd5e1;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center">
+                    <div style="font-size:11px;font-weight:700;color:#cbd5e1;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;gap:6px">
                         <span>Device Explorer</span>
-                        <span style="font-size:10px;color:#64748b">Max {{ $maxTabs }} tabs</span>
+                        @if(!empty($canAdhoc))
+                            <button type="button" class="wssh-ws-btn" id="wssh-ws-adhoc-btn" style="padding:2px 7px;font-size:10px" title="Quick Connect to a non-LibreNMS IP/hostname allowed by admin policy"><i class="fa fa-bolt"></i> Quick Connect</button>
+                        @else
+                            <span style="font-size:10px;color:#64748b">Max {{ $maxTabs }} tabs</span>
+                        @endif
                     </div>
                     <input id="wssh-ws-search" type="text" class="wssh-ws-input" style="width:100%"
                            placeholder="Search IP, hostname, location, OS…"
@@ -511,6 +515,9 @@
     const shareBaseUrl = @json(url('/plugin/webssh/active-sessions'));
     const neighborsBaseUrl = @json(url('/plugin/webssh/workspace/device'));
     const deleteSnapshotBaseUrl = @json(url('/plugin/webssh/workspace/snapshots'));
+    const adhocTicketUrl = @json(route('webssh.workspace.adhoc_ticket'));
+    const canAdhoc = @json(!empty($canAdhoc));
+    const adhocPolicy = @json($adhocPolicy ?? []);
     const defaultWsPath = @json($wsPath);
     const maxTabs = @json($maxTabs);
     const isAdmin = @json($isAdmin);
@@ -829,7 +836,9 @@
     }
 
     function openDeviceTab(dev, focusIt) {
-        const existing = sessions.find(s => Number(s.device.device_id) === Number(dev.device_id));
+        const existing = dev.ad_hoc
+            ? sessions.find(s => s.device.ad_hoc && s.device.host === dev.host && Number(s.device.port) === Number(dev.port))
+            : sessions.find(s => !s.device.ad_hoc && Number(s.device.device_id) === Number(dev.device_id));
         if (existing) {
             if (focusIt) {
                 activeId = existing.id;
@@ -1426,18 +1435,22 @@
 
         const authStartMs = Date.now();
         try {
+            const ticketBody = {
+                port,
+                legacy,
+                ssh_user: sshUser,
+                jump_id: jumpId,
+                saved_key_id: savedKeyId,
+                saved_jump_key_id: savedJumpKeyId,
+                reason,
+            };
+            if (s.device.ad_hoc) {
+                ticketBody.host = s.device.host;
+            }
             const ticketRes = await fetch(s.device.ticket_url, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrfToken, 'Accept': 'application/json' },
-                body: JSON.stringify({
-                    port,
-                    legacy,
-                    ssh_user: sshUser,
-                    jump_id: jumpId,
-                    saved_key_id: savedKeyId,
-                    saved_jump_key_id: savedJumpKeyId,
-                    reason,
-                }),
+                body: JSON.stringify(ticketBody),
             });
             const tData = await ticketRes.json();
             if (!ticketRes.ok || !tData.ticket) {
@@ -1652,6 +1665,36 @@
     document.getElementById('wssh-ws-toggle-sidebar').addEventListener('click', () => {
         sidebarEl.classList.toggle('is-collapsed');
         requestAnimationFrame(fitVisiblePanes);
+    });
+
+    document.getElementById('wssh-ws-adhoc-btn')?.addEventListener('click', () => {
+        if (!canAdhoc) return;
+        const targetRaw = window.prompt('Quick Connect target IP or hostname (allowed CIDRs: ' + (adhocPolicy.allowed_cidrs || 'none') + '):', '');
+        if (!targetRaw || !targetRaw.trim()) return;
+        const raw = targetRaw.trim();
+        let host = raw;
+        let port = 22;
+        const colonIdx = raw.lastIndexOf(':');
+        if (colonIdx > 0 && raw.indexOf(':') === colonIdx && /^\d+$/.test(raw.slice(colonIdx + 1))) {
+            host = raw.slice(0, colonIdx).trim();
+            port = Number(raw.slice(colonIdx + 1)) || 22;
+        }
+        openDeviceTab({
+            device_id: 0,
+            ad_hoc: true,
+            hostname: host,
+            host: host,
+            port: port,
+            legacy: false,
+            os: 'ad-hoc',
+            location: '',
+            status: true,
+            username: serverSettings.default_username || '',
+            jump: '',
+            ticket_url: adhocTicketUrl,
+            ssh_url: '#',
+        }, true);
+        showToast('Opened ad-hoc tab for ' + host + ':' + port);
     });
 
     root.querySelectorAll('[data-ws-layout]').forEach(btn => {

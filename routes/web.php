@@ -31,6 +31,9 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::post('/plugin/webssh/settings', [WebSshPreferencesController::class, 'saveSettings'])
         ->name('webssh.settings.save');
 
+    Route::post('/plugin/webssh/adhoc-policy', [WebSshPreferencesController::class, 'saveAdhocPolicy'])
+        ->name('webssh.adhoc_policy.save');
+
     Route::get('/plugin/webssh/settings/export', [WebSshPreferencesController::class, 'export'])
         ->name('webssh.settings.export');
 
@@ -62,6 +65,9 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::delete('/plugin/webssh/workspace/snapshots/{id}', [WebSshWorkspaceController::class, 'destroySnapshot'])
         ->where('id', '[a-f0-9]{16}')
         ->name('webssh.workspace.snapshots.destroy');
+
+    Route::post('/plugin/webssh/workspace/adhoc-ticket', [WebSshWorkspaceController::class, 'adhocTicket'])
+        ->name('webssh.workspace.adhoc_ticket');
 
     Route::post('/plugin/webssh/workspace/favorites/{device}', [WebSshWorkspaceController::class, 'toggleFavorite'])
         ->whereNumber('device')
