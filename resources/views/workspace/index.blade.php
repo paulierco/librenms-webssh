@@ -504,6 +504,7 @@
 <script src="{{ route('webssh.asset', ['file' => 'xterm-addon-fit.min.js']) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'xterm-addon-search.min.js']) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'webssh-common.js']) }}?v=0.16.0"></script>
+<script src="{{ route('webssh.asset', ['file' => 'webssh-core.js']) }}?v=0.19.0"></script>
 <script>
 (function () {
     'use strict';
@@ -1706,19 +1707,7 @@
 
     function triggerSftpDownload(msg) {
         try {
-            const bin = atob(msg.data || '');
-            const bytes = new Uint8Array(bin.length);
-            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-            const blob = new Blob([bytes], { type: 'application/octet-stream' });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            const fname = msg.filename || 'download.bin';
-            a.href = url;
-            a.download = fname;
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            const fname = window.WebSshCore.saveSftpFile(msg, WSSH);
             document.getElementById('wssh-ws-sftp-status').textContent = 'Downloaded ' + fname;
         } catch (_) {}
     }

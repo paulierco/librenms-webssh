@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import { WebSocketServer } from 'ws';
 import { AuditLogger } from './audit.js';
+import { createBulkJobManager } from './bulk-jobs.js';
 import { HostKeyStore } from './hostkeys.js';
 import { createMetrics } from './metrics.js';
 import { attachSshBridge, execSshCommand } from './ssh-bridge.js';
@@ -47,6 +48,12 @@ export function createProxyServer(options = {}) {
   });
   const hostKeys = options.hostKeys ?? new HostKeyStore({ auditDir });
   const metrics = options.metrics ?? createMetrics();
+  const bulkJobs = options.bulkJobs ?? createBulkJobManager({
+    execFn: (params) => execSshCommand(params, { secret, allowLegacyCrypto, hostKeys, strictHostKey, metrics }),
+    audit,
+    metrics,
+    maxConcurrent: maxConcurrentBulk,
+  });
   const replayGuard = new ReplayGuard();
   const activeSessions = new Map();
 
@@ -90,7 +97,61 @@ export function createProxyServer(options = {}) {
       }
       const target = activeSessions.get(killMatch[1]);
       if (!target) {
-        res.writeHead(404, { 'Content-Type': 'application/json' });
+        if (reqUrl.pathname === '/internal/bulk/jobs' && req.method === 'POST') {
+      if (!validInternalSecret(req, internalToken)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Forbidden' }));
+        return;
+      }
+      const chunks = [];
+      let total = 0;
+      req.on('data', (c) => {
+        total += c.length;
+        if (total <= 512 * 1024) chunks.push(c);
+      });
+      req.on('end', () => {
+        let body;
+        try {
+          body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        } catch {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Invalid JSON' }));
+          return;
+        }
+        const job = bulkJobs.start(body);
+        res.writeHead(202, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(job));
+      });
+      return;
+    }
+
+    const bulkJobCancelMatch = reqUrl.pathname.match(/^\/internal\/bulk\/jobs\/([a-f0-9]{16,40})\/cancel$/i);
+    if (bulkJobCancelMatch && req.method === 'POST') {
+      if (!validInternalSecret(req, internalToken)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Forbidden' }));
+        return;
+      }
+      const job = bulkJobs.cancel(bulkJobCancelMatch[1]);
+      res.writeHead(job ? 200 : 404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(job || { error: 'Job not found' }));
+      return;
+    }
+
+    const bulkJobGetMatch = reqUrl.pathname.match(/^\/internal\/bulk\/jobs\/([a-f0-9]{16,40})$/i);
+    if (bulkJobGetMatch && req.method === 'GET') {
+      if (!validInternalSecret(req, internalToken)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Forbidden' }));
+        return;
+      }
+      const job = bulkJobs.get(bulkJobGetMatch[1]);
+      res.writeHead(job ? 200 : 404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(job || { error: 'Job not found' }));
+      return;
+    }
+
+    res.writeHead(404, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: 'Session not found' }));
         return;
       }
@@ -174,6 +235,60 @@ export function createProxyServer(options = {}) {
           activeBulkCount = Math.max(0, activeBulkCount - 1);
         }
       });
+      return;
+    }
+
+    if (reqUrl.pathname === '/internal/bulk/jobs' && req.method === 'POST') {
+      if (!validInternalSecret(req, internalToken)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Forbidden' }));
+        return;
+      }
+      const chunks = [];
+      let total = 0;
+      req.on('data', (c) => {
+        total += c.length;
+        if (total <= 512 * 1024) chunks.push(c);
+      });
+      req.on('end', () => {
+        let body;
+        try {
+          body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        } catch {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Invalid JSON' }));
+          return;
+        }
+        const job = bulkJobs.start(body);
+        res.writeHead(202, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(job));
+      });
+      return;
+    }
+
+    const bulkJobCancelMatch = reqUrl.pathname.match(/^\/internal\/bulk\/jobs\/([a-f0-9]{16,40})\/cancel$/i);
+    if (bulkJobCancelMatch && req.method === 'POST') {
+      if (!validInternalSecret(req, internalToken)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Forbidden' }));
+        return;
+      }
+      const job = bulkJobs.cancel(bulkJobCancelMatch[1]);
+      res.writeHead(job ? 200 : 404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(job || { error: 'Job not found' }));
+      return;
+    }
+
+    const bulkJobGetMatch = reqUrl.pathname.match(/^\/internal\/bulk\/jobs\/([a-f0-9]{16,40})$/i);
+    if (bulkJobGetMatch && req.method === 'GET') {
+      if (!validInternalSecret(req, internalToken)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Forbidden' }));
+        return;
+      }
+      const job = bulkJobs.get(bulkJobGetMatch[1]);
+      res.writeHead(job ? 200 : 404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(job || { error: 'Job not found' }));
       return;
     }
 

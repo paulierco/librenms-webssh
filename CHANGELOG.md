@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.19.0
+
+- **Background Bulk Command Jobs (Closes #3):**
+  - Added proxy-side async job manager (`proxy/src/bulk-jobs.js`) with bounded concurrency (`WEBSSH_BULK_CONCURRENCY`), cancel support, 4-hour result retention (max 100 jobs), and per-device `bulk_exec` audit logging — works with zero Laravel queue worker setup.
+  - Added `POST /plugin/webssh/bulk/jobs`, `GET /plugin/webssh/bulk/jobs/{jobId}`, `POST /plugin/webssh/bulk/jobs/{jobId}/cancel`, and `POST /plugin/webssh/bulk/jobs/{jobId}/snapshot` in `WebSshBulkController`.
+  - Updated Bulk Runner UI to stream per-device results via polling, show live `completed/total` progress, offer a **Cancel** button, and save any successful output straight into **Snapshots** for Before/After comparison.
+- **Shared Frontend Core Module (Closes #5):**
+  - Added `resources/assets/webssh-core.js` (allowlisted in `WebSshAssetController`) centralizing base64 SFTP file saving/reading, remote path joining, typed WebSocket message dispatch, and Watch-stream attachment across `device/tabs/webssh`, `workspace/index`, and `audit/index`.
+- **Static Analysis Configs & Inline JS Linting (Closes #6):**
+  - Added `phpstan.neon.dist` + `tests/phpstan-bootstrap.php` (level 5 config with LibreNMS stubs), `proxy/eslint.config.js`, and `scripts/lint-inline-js.mjs` (extracts and syntax-checks all inline Blade `<script>` blocks in CI).
+
 ## v0.18.0
 
 - **Central `WebSshPolicy` & Capability Claims (Issue #7):**

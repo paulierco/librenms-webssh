@@ -1187,3 +1187,65 @@ test('v0.18.0 #7/#12/#13: command policy, SFTP ability enforcement, and asciicas
   const auditRows = fs.readFileSync(path.join(tmpDir, 'audit.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   assert.ok(auditRows.some((r) => r.event === 'command_blocked' && r.command === 'conf t'), 'expected command_blocked audit row');
 });
+
+test('v0.19.0 #3/#5: proxy async bulk jobs (start/poll/cancel) and webssh-core.js helpers', async (t) => {
+  const { createBulkJobManager } = await import('../src/bulk-jobs.js');
+  const mgr = createBulkJobManager({
+    execFn: async (p) => {
+      await new Promise((r) => setTimeout(r, 40));
+      return { ok: true, exit_code: 0, stdout: `out:${p.hostname}`, stderr: '', truncated: false, duration_ms: 40 };
+    },
+    maxConcurrent: 2,
+  });
+  const started = mgr.start({
+    uid: 1, actor: 'admin', username: 'netops', command: 'show version',
+    targets: [
+      { device_id: 1, hostname: 'sw1', host: '10.0.0.1', port: 22 },
+      { device_id: 2, hostname: 'sw2', host: '10.0.0.2', port: 22 },
+      { device_id: 3, hostname: 'sw3', host: '10.0.0.3', port: 22 },
+    ],
+  });
+  assert.equal(started.status, 'running');
+  assert.equal(started.total, 3);
+  await new Promise((r) => setTimeout(r, 200));
+  const done = mgr.get(started.job_id);
+  assert.equal(done.status, 'done');
+  assert.equal(done.completed, 3);
+  assert.equal(done.results.length, 3);
+
+  // Cancel test.
+  const started2 = mgr.start({
+    uid: 1, actor: 'admin', username: 'netops', command: 'show run',
+    targets: [
+      { device_id: 1, hostname: 'sw1', host: '10.0.0.1', port: 22 },
+      { device_id: 2, hostname: 'sw2', host: '10.0.0.2', port: 22 },
+      { device_id: 3, hostname: 'sw3', host: '10.0.0.3', port: 22 },
+      { device_id: 4, hostname: 'sw4', host: '10.0.0.4', port: 22 },
+    ],
+    concurrency: 1,
+  });
+  const cancelled = mgr.cancel(started2.job_id);
+  assert.equal(cancelled.status, 'cancelled');
+
+  // Verify HTTP endpoints enforce internal token.
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-bj-'));
+  const { httpServer } = createProxyServer({ secret: SECRET, auditDir: tmpDir, recordTranscripts: false, bulkJobs: mgr });
+  await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
+  const port = httpServer.address().port;
+  t.after(() => { httpServer.close(); fs.rmSync(tmpDir, { recursive: true, force: true }); });
+  assert.equal((await fetch(`http://127.0.0.1:${port}/internal/bulk/jobs/${started.job_id}`)).status, 403);
+  const okResp = await fetch(`http://127.0.0.1:${port}/internal/bulk/jobs/${started.job_id}`, { headers: { 'X-WebSSH-Internal-Token': SECRET } });
+  assert.equal(okResp.status, 200);
+  assert.equal((await okResp.json()).completed, 3);
+
+  // Verify webssh-core.js loads cleanly in VM and exports helpers.
+  const vm = await import('node:vm');
+  const coreSrc = fs.readFileSync(path.resolve(import.meta.dirname, '../../resources/assets/webssh-core.js'), 'utf8');
+  const ctx = { window: {}, Blob, Uint8Array, atob, URL, Promise, setTimeout, document: { createElement: () => ({ click() {}, remove() {} }), body: { appendChild() {} } } };
+  vm.runInNewContext(coreSrc, ctx);
+  assert.equal(ctx.window.WebSshCore.joinRemotePath('/etc', 'hosts'), '/etc/hosts');
+  assert.equal(ctx.window.WebSshCore.joinRemotePath('.', 'cfg.txt'), 'cfg.txt');
+  let got = null;
+  assert.equal(ctx.window.WebSshCore.dispatchWsMessage({ type: 'ok', v: 7 }, { ok: (m) => { got = m.v; } }), true);
+  assert.equal(got, 7);
+});

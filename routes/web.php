@@ -92,6 +92,22 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->middleware('throttle:15,1')
         ->name('webssh.bulk.run');
 
+    Route::post('/plugin/webssh/bulk/jobs', [WebSshBulkController::class, 'startJob'])
+        ->middleware('throttle:15,1')
+        ->name('webssh.bulk.jobs.start');
+
+    Route::get('/plugin/webssh/bulk/jobs/{jobId}', [WebSshBulkController::class, 'jobStatus'])
+        ->where('jobId', '[a-f0-9]{16,40}')
+        ->name('webssh.bulk.jobs.status');
+
+    Route::post('/plugin/webssh/bulk/jobs/{jobId}/cancel', [WebSshBulkController::class, 'cancelJob'])
+        ->where('jobId', '[a-f0-9]{16,40}')
+        ->name('webssh.bulk.jobs.cancel');
+
+    Route::post('/plugin/webssh/bulk/jobs/{jobId}/snapshot', [WebSshBulkController::class, 'saveSnapshot'])
+        ->where('jobId', '[a-f0-9]{16,40}')
+        ->name('webssh.bulk.jobs.snapshot');
+
     Route::post('/plugin/webssh/templates', [WebSshPreferencesController::class, 'storeTemplate'])
         ->name('webssh.templates.store');
 

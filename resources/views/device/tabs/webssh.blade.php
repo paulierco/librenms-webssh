@@ -762,6 +762,7 @@
 <script src="{{ route('webssh.asset', ['file' => 'xterm-addon-fit.min.js']) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'xterm-addon-search.min.js']) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'webssh-common.js']) }}?v=0.16.0"></script>
+<script src="{{ route('webssh.asset', ['file' => 'webssh-core.js']) }}?v=0.19.0"></script>
 <script>
 (function () {
     'use strict';
@@ -2140,16 +2141,8 @@
                             : '<span style="opacity:.7">Empty directory.</span>';
                     }
                 } else if (msg.type === 'sftp_file' && s === activeSession) {
-                    const bin = atob(msg.data || '');
-                    const bytes = new Uint8Array(bin.length);
-                    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-                    const blob = new Blob([bytes], { type: 'application/octet-stream' });
-                    const a = document.createElement('a');
-                    a.href = URL.createObjectURL(blob);
-                    a.download = msg.filename || 'download.bin';
-                    a.click();
-                    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-                    if (sftpStatusEl) sftpStatusEl.textContent = 'Downloaded ' + (msg.filename || 'file');
+                    const fname = window.WebSshCore.saveSftpFile(msg, WSSH);
+                    if (sftpStatusEl) sftpStatusEl.textContent = 'Downloaded ' + fname;
                 } else if (msg.type === 'sftp_uploaded' && s === activeSession) {
                     if (sftpStatusEl) sftpStatusEl.textContent = 'Uploaded ' + msg.path + ' (' + msg.size + ' B)';
                     requestSftpList(sftpPathInput?.value || '.');

@@ -786,4 +786,26 @@ ok(str_contains($ciSrc, 'node --check')
     && str_contains($routesSrc, "webssh.cast"),
     'v0.18.0 #6/#7/#13 CI syntax check, Settings permissions matrix, and Audit replay modal present');
 
+// 29. v0.19.0: issues #3 (bulk jobs), #5 (webssh-core.js), #6 (phpstan/eslint/inline JS linter).
+$coreJsPath = $repoRoot.'/resources/assets/webssh-core.js';
+ok(is_file($coreJsPath)
+    && str_contains($assetCtrlSrc, "'webssh-core.js'")
+    && str_contains($blade, "file' => 'webssh-core.js'")
+    && str_contains($wsBlade, "file' => 'webssh-core.js'")
+    && str_contains($auditBlade, "file' => 'webssh-core.js'"),
+    'v0.19.0 #5 shared webssh-core.js exists, is allowlisted, and is loaded in device, workspace, and audit views');
+ok(str_contains($routesSrc, 'webssh.bulk.jobs.start')
+    && str_contains($routesSrc, 'webssh.bulk.jobs.status')
+    && str_contains($routesSrc, 'webssh.bulk.jobs.cancel')
+    && str_contains($routesSrc, 'webssh.bulk.jobs.snapshot')
+    && str_contains($bulkBlade, 'wssh-bulk-cancel-btn')
+    && str_contains($bulkBlade, 'data-bulk-snap'),
+    'v0.19.0 #3 background bulk job routes, cancel button, and snapshot save button present');
+ok(is_file($repoRoot.'/phpstan.neon.dist')
+    && is_file($repoRoot.'/tests/phpstan-bootstrap.php')
+    && is_file($repoRoot.'/proxy/eslint.config.js')
+    && is_file($repoRoot.'/scripts/lint-inline-js.mjs')
+    && str_contains($ciSrc, 'lint-inline-js.mjs'),
+    'v0.19.0 #6 PHPStan, ESLint, and inline Blade JS linter present and wired in CI');
+
 echo "All librenms-webssh PHP unit tests passed.\n";

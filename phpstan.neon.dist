@@ -1,0 +1,11 @@
+parameters:
+  level: 5
+  paths:
+    - src
+  bootstrapFiles:
+    - tests/phpstan-bootstrap.php
+  ignoreErrors:
+    - '#Call to static method [a-zA-Z0-9_]+::(query|log|getPref|setPref|hasColumn|table|allows|authorize|timeout|pool)\(\) on an unknown class#'
+    - '#Instantiated class App\\Models\\#'
+    - '#Class App\\Models\\[a-zA-Z0-9_]+ not found#'
+  reportUnmatchedIgnoredErrors: false

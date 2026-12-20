@@ -18,6 +18,7 @@ final class WebSshAssetController
         'xterm-addon-search.min.js' => 'application/javascript; charset=UTF-8',
         'xterm.css' => 'text/css; charset=UTF-8',
         'webssh-common.js' => 'application/javascript; charset=UTF-8',
+        'webssh-core.js' => 'application/javascript; charset=UTF-8',
     ];
 
     public function __invoke(string $file): Response

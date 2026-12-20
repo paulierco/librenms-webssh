@@ -123,6 +123,7 @@
                                 </label>
                             @endif
                             <button type="submit" id="wssh-bulk-run-btn" class="btn btn-primary btn-sm"><i class="fa fa-play"></i> Run on selected devices</button>
+                            <button type="button" id="wssh-bulk-cancel-btn" class="btn btn-danger btn-sm" hidden><i class="fa fa-stop"></i> Cancel</button>
                             <button type="button" id="wssh-bulk-export" class="btn btn-default btn-sm" hidden><i class="fa fa-download"></i> Export results (.txt)</button>
                             <span id="wssh-bulk-status" class="text-muted" style="font-size:12px"></span>
                         </div>
@@ -144,6 +145,8 @@
     if (!root) return;
 
     const runUrl = @json(route('webssh.bulk.run'));
+    const jobsStartUrl = @json(route('webssh.bulk.jobs.start'));
+    const jobsBaseUrl = @json(url('/plugin/webssh/bulk/jobs'));
     const searchDevicesUrl = @json(route('webssh.devices.search'));
     const groupBaseUrl = @json(url('/plugin/webssh/workspace/group'));
     const csrfToken = @json(csrf_token());
@@ -264,9 +267,62 @@
         }
     });
 
+    const cancelBtn = document.getElementById('wssh-bulk-cancel-btn');
+    let activeJobId = null;
+    let pollTimer = null;
+
+    function renderResults(results) {
+        if (!resultsEl) return;
+        resultsEl.innerHTML = results.map((r) => {
+            const badge = r.ok ? '<span class="label label-success">OK</span>' : '<span class="label label-danger">Failed</span>';
+            const truncBadge = r.truncated ? ' <span class="label label-warning">Truncated</span>' : '';
+            const snapBtn = (activeJobId && r.ok && r.stdout)
+                ? `<button type="button" class="btn btn-default btn-xs" data-bulk-snap="${esc(r.device_id)}" style="margin-left:8px"><i class="fa fa-camera"></i> Save snapshot</button>`
+                : '';
+            const outText = (r.stdout || '') + (r.stderr ? '\n[stderr]\n' + r.stderr : '');
+            return `<details open style="border:1px solid #d7dde6;border-radius:6px;margin-bottom:10px;padding:8px 12px">
+                <summary style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                    <span><strong>${esc(r.hostname)}</strong> <code style="margin-left:6px">${esc(r.host)}</code> ${badge}${truncBadge}${snapBtn}</span>
+                    <small class="text-muted">${esc(r.duration_ms)} ms</small>
+                </summary>
+                <pre style="margin:8px 0 0;max-height:260px;overflow:auto;background:#15191f;color:#dcdcdc;font-size:11px;padding:8px 10px;border-radius:4px">${esc(outText.trim() || '(no output)')}</pre>
+            </details>`;
+        }).join('');
+    }
+
+    resultsEl?.addEventListener('click', async (e) => {
+        const snapBtn = e.target.closest ? e.target.closest('[data-bulk-snap]') : null;
+        if (!snapBtn || !activeJobId) return;
+        e.preventDefault();
+        e.stopPropagation();
+        snapBtn.disabled = true;
+        try {
+            const resp = await fetch(jobsBaseUrl + '/' + encodeURIComponent(activeJobId) + '/snapshot', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                body: JSON.stringify({ device_id: Number(snapBtn.dataset.bulkSnap), tag: 'baseline' }),
+            });
+            snapBtn.textContent = resp.ok ? '✓ Saved' : 'Error';
+        } catch (_) {
+            snapBtn.textContent = 'Error';
+        }
+    });
+
+    cancelBtn?.addEventListener('click', async () => {
+        if (!activeJobId) return;
+        cancelBtn.disabled = true;
+        try {
+            await fetch(jobsBaseUrl + '/' + encodeURIComponent(activeJobId) + '/cancel', {
+                method: 'POST',
+                headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+            });
+        } catch (_) {}
+    });
+
     document.getElementById('wssh-bulk-form')?.addEventListener('submit', async (e) => {
         e.preventDefault();
         if (errEl) { errEl.hidden = true; errEl.textContent = ''; }
+        if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
         const deviceIds = Array.from(root.querySelectorAll('.wssh-bulk-cb:checked')).map((cb) => Number(cb.value));
         if (!deviceIds.length) {
             if (errEl) { errEl.textContent = 'Select at least one device.'; errEl.hidden = false; }
@@ -279,13 +335,14 @@
 
         const runBtn = document.getElementById('wssh-bulk-run-btn');
         runBtn.disabled = true;
-        if (statusEl) statusEl.textContent = 'Running across ' + deviceIds.length + ' device(s)…';
+        if (cancelBtn) { cancelBtn.hidden = true; cancelBtn.disabled = false; }
+        if (statusEl) statusEl.textContent = 'Starting background job for ' + deviceIds.length + ' device(s)…';
         if (resultsEl) resultsEl.innerHTML = '';
         if (exportBtn) exportBtn.hidden = true;
 
         try {
             const mode = authSel.value;
-            const resp = await fetch(runUrl, {
+            const resp = await fetch(jobsStartUrl, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
                 body: JSON.stringify({
@@ -302,35 +359,50 @@
                     auto_disable_paging: document.getElementById('wssh-bulk-autopaging')?.checked ?? true,
                 }),
             });
-            const data = await resp.json();
-            if (!resp.ok || !data.results) throw new Error(data.error || 'Bulk execution failed');
-            lastResults = data.results;
-            const okCount = lastResults.filter((r) => r.ok).length;
-            if (statusEl) statusEl.textContent = 'Done: ' + okCount + '/' + lastResults.length + ' succeeded.';
-            if (exportBtn) exportBtn.hidden = lastResults.length === 0;
+            const started = await resp.json();
+            if (!resp.ok || !started.job_id) throw new Error(started.error || 'Failed to start bulk job');
+            activeJobId = started.job_id;
+            if (cancelBtn) cancelBtn.hidden = false;
 
-            resultsEl.innerHTML = lastResults.map((r) => {
-                const badge = r.ok ? '<span class="label label-success">OK</span>' : '<span class="label label-danger">Failed</span>';
-                const truncBadge = r.truncated ? ' <span class="label label-warning">Truncated</span>' : '';
-                const outText = (r.stdout || '') + (r.stderr ? '\n[stderr]\n' + r.stderr : '');
-                return `<details open style="border:1px solid #d7dde6;border-radius:6px;margin-bottom:10px;padding:8px 12px">
-                    <summary style="cursor:pointer;display:flex;justify-content:space-between;align-items:center">
-                        <span><strong>${esc(r.hostname)}</strong> <code style="margin-left:6px">${esc(r.host)}</code> ${badge}${truncBadge}</span>
-                        <small class="text-muted">${esc(r.duration_ms)} ms</small>
-                    </summary>
-                    <pre style="margin:8px 0 0;max-height:260px;overflow:auto;background:#15191f;color:#dcdcdc;font-size:11px;padding:8px 10px;border-radius:4px">${esc(outText.trim() || '(no output)')}</pre>
-                </details>`;
-            }).join('');
-            document.getElementById('wssh-bulk-pass').value = '';
+            const pollOnce = async () => {
+                try {
+                    const pr = await fetch(jobsBaseUrl + '/' + encodeURIComponent(activeJobId), { headers: { 'Accept': 'application/json' } });
+                    const job = await pr.json();
+                    if (!pr.ok) throw new Error(job.error || 'Polling failed');
+                    lastResults = Array.isArray(job.results) ? job.results : [];
+                    renderResults(lastResults);
+                    if (exportBtn) exportBtn.hidden = lastResults.length === 0;
+                    const okCount = lastResults.filter((r) => r.ok).length;
+                    if (job.status === 'running') {
+                        if (statusEl) statusEl.textContent = 'Running: ' + job.completed + '/' + job.total + ' done (' + okCount + ' ok)…';
+                    } else {
+                        clearInterval(pollTimer); pollTimer = null;
+                        if (cancelBtn) cancelBtn.hidden = true;
+                        runBtn.disabled = false;
+                        const label = job.status === 'cancelled' ? 'Cancelled' : 'Done';
+                        if (statusEl) statusEl.textContent = label + ': ' + okCount + '/' + lastResults.length + ' succeeded.';
+                    }
+                } catch (pe) {
+                    clearInterval(pollTimer); pollTimer = null;
+                    if (cancelBtn) cancelBtn.hidden = true;
+                    runBtn.disabled = false;
+                    if (errEl) { errEl.textContent = pe.message || 'Bulk polling error'; errEl.hidden = false; }
+                }
+            };
+            await pollOnce();
+            if (statusEl && statusEl.textContent.startsWith('Running:')) {
+                pollTimer = setInterval(pollOnce, 1000);
+            }
         } catch (err) {
             if (errEl) { errEl.textContent = err.message || 'Execution failed'; errEl.hidden = false; }
             if (statusEl) statusEl.textContent = '';
+            if (cancelBtn) cancelBtn.hidden = true;
+            runBtn.disabled = false;
         } finally {
             ['wssh-bulk-pass', 'wssh-bulk-privkey', 'wssh-bulk-passphrase'].forEach((id) => {
                 const el = document.getElementById(id);
                 if (el) el.value = '';
             });
-            runBtn.disabled = false;
         }
     });
 

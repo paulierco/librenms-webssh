@@ -38,4 +38,5 @@ jobs:
         run: |
           npm ci
           for f in src/*.js test/*.js; do node --check "$f"; done
+          node ../scripts/lint-inline-js.mjs
           npm test

@@ -17,6 +17,7 @@ use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
 use LibreNMS\Plugins\WebSsh\Services\KeyVault;
 use LibreNMS\Plugins\WebSsh\Services\SessionInitProfiles;
+use LibreNMS\Plugins\WebSsh\Services\SnapshotStore;
 use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
 use LibreNMS\Plugins\WebSsh\Services\TicketSigner;
 use LibreNMS\Plugins\WebSsh\Services\UserPreferences;
@@ -343,5 +344,228 @@ final class WebSshBulkController
             'timeout_seconds' => $bulkTimeout,
             'results' => $results,
         ]);
+    }
+
+    /** Start a background proxy-side Bulk Command job and return job_id immediately (Issue #3). */
+    public function startJob(
+        Request $request,
+        TargetResolver $resolver,
+        KeyVault $vault,
+        JumpHostStore $jumps
+    ): JsonResponse {
+        $user = $request->user();
+        abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::canBulk($user), 403);
+
+        $rawIds = $request->input('device_ids', []);
+        if (! is_array($rawIds) || count($rawIds) === 0) {
+            return response()->json(['error' => 'Select at least one device.'], 422);
+        }
+        $deviceIds = array_slice(array_values(array_unique(array_map('intval', $rawIds))), 0, self::MAX_DEVICES);
+        $command = trim((string) $request->input('command', ''));
+        if ($command === '' || strlen($command) > 1024) {
+            return response()->json(['error' => 'Enter a command to execute (1–1024 characters).'], 422);
+        }
+        $username = trim((string) $request->input('username', ''));
+        $password = (string) $request->input('password', '');
+        $privateKey = trim((string) $request->input('private_key', ''));
+        $savedKeyId = trim((string) $request->input('saved_key_id', ''));
+        $passphrase = (string) $request->input('passphrase', '');
+        $legacy = (bool) config('webssh.allow_legacy_crypto', false) && filter_var($request->input('legacy', false), FILTER_VALIDATE_BOOLEAN);
+        $jumpId = trim((string) $request->input('jump_id', ''));
+        $execMode = strtolower(trim((string) $request->input('exec_mode', 'auto')));
+        if (! in_array($execMode, ['auto', 'exec', 'shell'], true)) {
+            $execMode = 'auto';
+        }
+        $autoDisablePaging = $request->has('auto_disable_paging')
+            ? filter_var($request->input('auto_disable_paging'), FILTER_VALIDATE_BOOLEAN)
+            : true;
+        if ($username === '') {
+            return response()->json(['error' => 'SSH username is required.'], 422);
+        }
+
+        $secret = (string) config('webssh.secret', '');
+        $batchJti = 'bulk-'.bin2hex(random_bytes(8));
+        $sealedKey = '';
+        if ($savedKeyId !== '') {
+            if (! config('webssh.allow_saved_keys', true)) {
+                return response()->json(['error' => 'Saved SSH keys are disabled.'], 403);
+            }
+            try {
+                $plain = $vault->retrievePlaintext($user, $savedKeyId);
+            } catch (RuntimeException $e) {
+                return response()->json(['error' => $e->getMessage()], 422);
+            }
+            if ($plain === null) {
+                return response()->json(['error' => 'Saved SSH key not found.'], 404);
+            }
+            $sealedKey = KeyVault::sealForProxy($plain, $secret, $batchJti);
+        }
+        if ($password === '' && $privateKey === '' && $sealedKey === '') {
+            return response()->json(['error' => 'Provide a password, saved key, or private key.'], 422);
+        }
+
+        $jumpClaim = null;
+        if ($jumpId !== '') {
+            $jh = $jumps->findForUser($user, $jumpId);
+            if ($jh === null) {
+                return response()->json(['error' => 'Selected jump host not found.'], 404);
+            }
+            $jumpClaim = ['host' => $jh['host'], 'port' => $jh['port']];
+        }
+
+        $targets = [];
+        foreach (Device::query()->whereIn('device_id', $deviceIds)->where('disabled', 0)->orderBy('hostname')->get() as $dev) {
+            if (! Gate::allows('view', $dev)) {
+                continue;
+            }
+            $t = $resolver->resolve($dev);
+            if ($t === null) {
+                continue;
+            }
+            $targets[] = [
+                'device_id' => (int) $dev->device_id,
+                'hostname' => (string) $dev->hostname,
+                'os' => (string) ($dev->os ?? ''),
+                'host' => $t['host'],
+                'port' => $t['port'],
+                'legacy' => $legacy || ! empty($t['legacy']),
+                'initCommand' => $autoDisablePaging ? SessionInitProfiles::resolve($dev->os ?? null) : '',
+            ];
+        }
+        if ($targets === []) {
+            return response()->json(['error' => 'No accessible resolvable devices selected.'], 422);
+        }
+
+        $concurrency = max(1, min(20, (int) config('webssh.bulk_concurrency', 10)));
+        $bulkTimeout = max(5, min(30, (int) config('webssh.bulk_timeout_seconds', 15)));
+        $proxyUrl = (string) config('webssh.proxy_internal_url', 'http://127.0.0.1:8765');
+        $internalToken = TicketSigner::internalToken();
+
+        try {
+            $resp = Http::timeout(6)
+                ->withHeaders(['X-WebSSH-Internal-Token' => $internalToken])
+                ->post($proxyUrl.'/internal/bulk/jobs', [
+                    'uid' => (int) ($user->user_id ?? $user->id ?? 0),
+                    'actor' => (string) ($user->username ?? 'user'),
+                    'username' => $username,
+                    'password' => $password,
+                    'privateKey' => $privateKey,
+                    'sealedKey' => $sealedKey,
+                    'jti' => $batchJti,
+                    'passphrase' => $passphrase,
+                    'command' => $command,
+                    'mode' => $execMode,
+                    'jump' => $jumpClaim,
+                    'jumpAuth' => ['sameAsTarget' => true],
+                    'concurrency' => $concurrency,
+                    'timeoutMs' => max(3000, ($bulkTimeout - 2) * 1000),
+                    'targets' => $targets,
+                ]);
+            if (! $resp->successful()) {
+                return response()->json(['error' => 'Proxy failed to start bulk job (HTTP '.$resp->status().').'], 502);
+            }
+
+            return response()->json($resp->json(), 202);
+        } catch (Throwable) {
+            return response()->json(['error' => 'Proxy unreachable.'], 502);
+        }
+    }
+
+    /** Poll progress and streamed per-device results for a background Bulk Command job. */
+    public function jobStatus(string $jobId, Request $request): JsonResponse
+    {
+        $user = $request->user();
+        abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::canBulk($user), 403);
+        $proxyUrl = (string) config('webssh.proxy_internal_url', 'http://127.0.0.1:8765');
+        try {
+            $resp = Http::timeout(4)
+                ->withHeaders(['X-WebSSH-Internal-Token' => TicketSigner::internalToken()])
+                ->get($proxyUrl.'/internal/bulk/jobs/'.urlencode($jobId));
+            if ($resp->status() === 404) {
+                return response()->json(['error' => 'Job not found or expired.'], 404);
+            }
+            $job = $resp->json();
+            $uid = (int) ($user->user_id ?? $user->id ?? 0);
+            if (! AccessGuard::isAdmin($user) && (int) ($job['uid'] ?? -1) !== $uid) {
+                return response()->json(['error' => 'Forbidden.'], 403);
+            }
+
+            return response()->json($job);
+        } catch (Throwable) {
+            return response()->json(['error' => 'Proxy unreachable.'], 502);
+        }
+    }
+
+    /** Cancel a running background Bulk Command job. */
+    public function cancelJob(string $jobId, Request $request): JsonResponse
+    {
+        $user = $request->user();
+        abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::canBulk($user), 403);
+        $proxyUrl = (string) config('webssh.proxy_internal_url', 'http://127.0.0.1:8765');
+        $tok = TicketSigner::internalToken();
+        try {
+            $check = Http::timeout(4)->withHeaders(['X-WebSSH-Internal-Token' => $tok])->get($proxyUrl.'/internal/bulk/jobs/'.urlencode($jobId));
+            if ($check->status() === 404) {
+                return response()->json(['error' => 'Job not found.'], 404);
+            }
+            $uid = (int) ($user->user_id ?? $user->id ?? 0);
+            if (! AccessGuard::isAdmin($user) && (int) ($check->json('uid') ?? -1) !== $uid) {
+                return response()->json(['error' => 'Forbidden.'], 403);
+            }
+            $resp = Http::timeout(4)->withHeaders(['X-WebSSH-Internal-Token' => $tok])->post($proxyUrl.'/internal/bulk/jobs/'.urlencode($jobId).'/cancel');
+
+            return response()->json($resp->json(), $resp->status());
+        } catch (Throwable) {
+            return response()->json(['error' => 'Proxy unreachable.'], 502);
+        }
+    }
+
+    /** Save a single device result from a Bulk Command job as a persistent diagnostic Snapshot. */
+    public function saveSnapshot(string $jobId, Request $request, SnapshotStore $store): JsonResponse
+    {
+        $user = $request->user();
+        abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::canBulk($user) && $user !== null, 403);
+        $deviceId = (int) $request->input('device_id', 0);
+        $dev = Device::query()->find($deviceId);
+        abort_unless($dev !== null && Gate::allows('view', $dev), 403);
+
+        $proxyUrl = (string) config('webssh.proxy_internal_url', 'http://127.0.0.1:8765');
+        try {
+            $resp = Http::timeout(4)
+                ->withHeaders(['X-WebSSH-Internal-Token' => TicketSigner::internalToken()])
+                ->get($proxyUrl.'/internal/bulk/jobs/'.urlencode($jobId));
+            if (! $resp->ok()) {
+                return response()->json(['error' => 'Bulk job expired or not found.'], 404);
+            }
+            $job = $resp->json();
+            $uid = (int) ($user->user_id ?? $user->id ?? 0);
+            if (! AccessGuard::isAdmin($user) && (int) ($job['uid'] ?? -1) !== $uid) {
+                return response()->json(['error' => 'Forbidden.'], 403);
+            }
+            $match = null;
+            foreach (($job['results'] ?? []) as $r) {
+                if ((int) ($r['device_id'] ?? 0) === $deviceId) {
+                    $match = $r;
+                    break;
+                }
+            }
+            if ($match === null) {
+                return response()->json(['error' => 'Device result not found in job.'], 404);
+            }
+            $saved = $store->save([
+                'device_id' => $deviceId,
+                'hostname' => (string) $dev->hostname,
+                'os' => (string) ($dev->os ?? ''),
+                'label' => substr('Bulk: '.((string) ($job['command'] ?? 'command')), 0, 120),
+                'tag' => (string) $request->input('tag', 'baseline'),
+                'uid' => $uid,
+                'user' => (string) ($user->username ?? 'user'),
+                'text' => (string) ($match['stdout'] ?? ''),
+            ]);
+
+            return response()->json(['ok' => true, 'snapshot' => $saved], 201);
+        } catch (Throwable) {
+            return response()->json(['error' => 'Unable to save snapshot.'], 502);
+        }
     }
 }

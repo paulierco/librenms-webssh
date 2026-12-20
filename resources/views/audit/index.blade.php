@@ -195,6 +195,7 @@
 <script src="{{ route('webssh.asset', ['file' => 'xterm.min.js']) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'xterm-addon-fit.min.js']) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'webssh-common.js']) }}?v=0.16.0"></script>
+<script src="{{ route('webssh.asset', ['file' => 'webssh-core.js']) }}?v=0.19.0"></script>
 <script>
 (function () {
     'use strict';
@@ -290,19 +291,13 @@
                 const data = await resp.json();
                 if (!resp.ok || !data.ticket) throw new Error('Unable to start watch session');
                 if (mySeq !== watchSeq || watchModal.style.display === 'none') return;
-                const sock = new WebSocket(buildWsUrl(data.ws_path || '/plugin/webssh/ws', data.ticket));
+                const sock = window.WebSshCore.attachWatchStream({
+                    wsPath: data.ws_path || '/plugin/webssh/ws',
+                    ticket: data.ticket,
+                    term: watchTerm,
+                    isCurrent: (s) => watchWs === s,
+                });
                 watchWs = sock;
-                sock.onmessage = (ev) => {
-                    if (watchWs !== sock) return;
-                    try {
-                        const m = JSON.parse(ev.data);
-                        if (m.type === 'output' && typeof m.data === 'string') {
-                            watchTerm.write(m.data, () => watchTerm?.scrollToBottom());
-                        } else if (m.type === 'closed' || m.type === 'error') {
-                            watchTerm.writeln('\r\n\x1b[90m[' + (m.message || 'Ended') + ']\x1b[0m');
-                        }
-                    } catch {}
-                };
             } catch (err) {
                 if (mySeq === watchSeq && watchTerm) watchTerm.writeln('\x1b[31mFailed to attach watch stream.\x1b[0m');
             }
