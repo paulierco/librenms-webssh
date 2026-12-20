@@ -47,7 +47,7 @@ export class AuditLogger {
     let deleted = 0;
     try {
       for (const name of fs.readdirSync(dir)) {
-        if (!name.endsWith('.log')) continue;
+        if (!name.endsWith('.log') && !name.endsWith('.cast')) continue;
         const full = path.join(dir, name);
         try {
           const st = fs.statSync(full);
@@ -61,19 +61,24 @@ export class AuditLogger {
     return deleted;
   }
 
-  /** Create a bounded sanitized transcript writer for one session. */
+  /** Create a bounded sanitized transcript (.log) and timed asciicast v2 (.cast) writer for one session. */
   createTranscript(sessionId, meta) {
     if (!this.enabled || !this.recordTranscripts) {
-      return { write() {}, close() {}, recorded: false };
+      return { write() {}, close() {}, recorded: false, hasCast: false };
     }
     const safeId = String(sessionId).replace(/[^a-f0-9-]/gi, '').slice(0, 64);
     if (!safeId) {
-      return { write() {}, close() {}, recorded: false };
+      return { write() {}, close() {}, recorded: false, hasCast: false };
     }
     const filePath = path.join(this.auditDir, 'transcripts', `${safeId}.log`);
+    const castPath = path.join(this.auditDir, 'transcripts', `${safeId}.cast`);
+    const startedMs = Date.parse(meta.started_at || '') || Date.now();
     let written = 0;
+    let castWritten = 0;
     let truncated = false;
+    let castTruncated = false;
     let stream;
+    let castStream = null;
     try {
       stream = fs.createWriteStream(filePath, { flags: 'a', mode: 0o640 });
       stream.on('error', (err) => {
@@ -88,28 +93,66 @@ export class AuditLogger {
       stream.write(header);
       written += Buffer.byteLength(header);
     } catch {
-      return { write() {}, close() {}, recorded: false };
+      return { write() {}, close() {}, recorded: false, hasCast: false };
+    }
+
+    try {
+      castStream = fs.createWriteStream(castPath, { flags: 'w', mode: 0o640 });
+      castStream.on('error', (err) => {
+        console.error(`[webssh-proxy] Cast stream error (${castPath}): ${err.message}`);
+        castTruncated = true;
+        try { castStream?.destroy(); } catch {}
+        castStream = null;
+      });
+      const castHeader = JSON.stringify({
+        version: 2,
+        width: Number(meta.cols || 120),
+        height: Number(meta.rows || 32),
+        timestamp: Math.floor(startedMs / 1000),
+        title: `${meta.user} @ ${meta.hostname}`,
+      }) + '\n';
+      castStream.write(castHeader);
+      castWritten += Buffer.byteLength(castHeader);
+    } catch {
+      castStream = null;
     }
 
     const maxBytes = this.maxTranscriptBytes;
     return {
       recorded: true,
+      hasCast: Boolean(castStream),
       write(chunk) {
-        if (!stream || truncated) return;
-        const clean = stripAnsi(chunk);
-        const bytes = Buffer.byteLength(clean);
-        if (written + bytes > maxBytes) {
-          stream.write('\n[transcript truncated at size limit]\n');
-          truncated = true;
-          return;
+        if (stream && !truncated) {
+          const clean = stripAnsi(chunk);
+          const bytes = Buffer.byteLength(clean);
+          if (written + bytes > maxBytes) {
+            stream.write('\n[transcript truncated at size limit]\n');
+            truncated = true;
+          } else {
+            written += bytes;
+            stream.write(clean);
+          }
         }
-        written += bytes;
-        stream.write(clean);
+        if (castStream && !castTruncated) {
+          const elapsed = Math.max(0, (Date.now() - startedMs) / 1000);
+          const line = JSON.stringify([Number(elapsed.toFixed(4)), 'o', String(chunk)]) + '\n';
+          const bytes = Buffer.byteLength(line);
+          if (castWritten + bytes > maxBytes) {
+            castTruncated = true;
+          } else {
+            castWritten += bytes;
+            castStream.write(line);
+          }
+        }
       },
       close() {
         if (stream) {
           stream.end();
           stream = null;
+        }
+        if (castStream) {
+          castStream.end();
+          castStream = null;
         }
       },
     };

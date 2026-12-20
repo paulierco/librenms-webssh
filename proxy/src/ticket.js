@@ -222,6 +222,28 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
     ? payload.init_command.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 128)
     : '';
 
+  const abilities = (payload.abilities && typeof payload.abilities === 'object')
+    ? {
+        sftp: payload.abilities.sftp !== false,
+        share_ro: payload.abilities.share_ro !== false,
+        share_rw: Boolean(payload.abilities.share_rw),
+        trust_hostkey: Boolean(payload.abilities.trust_hostkey),
+      }
+    : null;
+
+  let cmdPolicy = null;
+  if (payload.cmd_policy && typeof payload.cmd_policy === 'object') {
+    const allow = typeof payload.cmd_policy.allow === 'string' && payload.cmd_policy.allow.length <= 256 ? payload.cmd_policy.allow : '';
+    const deny = typeof payload.cmd_policy.deny === 'string' && payload.cmd_policy.deny.length <= 256 ? payload.cmd_policy.deny : '';
+    if (allow || deny) {
+      cmdPolicy = {
+        role: String(payload.cmd_policy.role || '').slice(0, 64),
+        allow,
+        deny,
+      };
+    }
+  }
+
   return {
     typ: 'ssh',
     jti: payload.jti,
@@ -237,6 +259,8 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
     init_command: initCommand,
     ad_hoc: Boolean(payload.ad_hoc),
     allow_trust_new_hostkey: Boolean(payload.allow_trust_new_hostkey),
+    abilities,
+    cmd_policy: cmdPolicy,
     exp,
   };
 }

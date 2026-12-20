@@ -10,6 +10,7 @@ export function createMetrics() {
     bulkTotal: 0,
     hostkeyChangesTotal: 0,
     collabJoinsTotal: 0,
+    blockedCommandsTotal: 0,
     latencyCount: 0,
     latencySum: 0,
     latencyBuckets: new Array(LATENCY_BUCKETS_MS.length).fill(0),
@@ -21,6 +22,7 @@ export function createMetrics() {
     incBulk() { state.bulkTotal += 1; },
     incHostkeyChanges() { state.hostkeyChangesTotal += 1; },
     incCollabJoins() { state.collabJoinsTotal += 1; },
+    incBlockedCommands() { state.blockedCommandsTotal += 1; },
     observeConnectLatency(ms) {
       const val = Math.max(0, Number(ms) || 0);
       state.latencyCount += 1;
@@ -57,6 +59,9 @@ export function createMetrics() {
         '# HELP webssh_collab_joins_total Total approved collaborative session joins.',
         '# TYPE webssh_collab_joins_total counter',
         `webssh_collab_joins_total ${state.collabJoinsTotal}`,
+        '# HELP webssh_blocked_commands_total Total commands blocked by proxy-side role policy.',
+        '# TYPE webssh_blocked_commands_total counter',
+        `webssh_blocked_commands_total ${state.blockedCommandsTotal}`,
         '# HELP webssh_connect_latency_ms SSH connect/auth latency in milliseconds.',
         '# TYPE webssh_connect_latency_ms histogram',
       ];

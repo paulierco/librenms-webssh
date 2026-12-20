@@ -738,4 +738,52 @@ ok(str_contains($cfgSrc, "env('WEBSSH_ALLOW_LEGACY_CRYPTO', false)")
     && str_contains($cfgSrc, "'require_notes_ack'"),
     'v0.17.0 config/webssh.php sets safe defaults and exposes #2/#15/#16 env vars');
 
+// 28. v0.18.0: issues #6, #7 (WebSshPolicy), #12 (command policies), #13 (asciicast v2).
+require_once $repoRoot.'/src/Services/WebSshPolicy.php';
+$origAb = $GLOBALS['wssh_cfg']['webssh.ability_roles'] ?? '';
+$origCp = $GLOBALS['wssh_cfg']['webssh.command_policies'] ?? '';
+$GLOBALS['wssh_cfg']['webssh.ability_roles'] = json_encode(['sftp' => 'admin', 'bulk' => 'netops']);
+ok(count(\LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::ABILITIES) === 12, 'v0.18.0 #7 WebSshPolicy defines all 12 abilities');
+ok(\LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::allows($admin, 'sftp')
+    && ! \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::allows($explicitUser, 'sftp')
+    && ! \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::allows($admin, 'bulk'),
+    'v0.18.0 #7 WebSshPolicy enforces WEBSSH_ABILITY_ROLES overrides');
+$tAb = \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::ticketAbilities($admin);
+ok($tAb['sftp'] === true && $tAb['trust_hostkey'] === true, 'v0.18.0 #7 ticketAbilities exports capability claims');
+$matrix = \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::matrixForUser($admin);
+ok(count($matrix) === 12, 'v0.18.0 #7 matrixForUser returns 12 rows');
+
+$GLOBALS['wssh_cfg']['webssh.command_policies'] = json_encode(['admin' => ['allow' => '^(show|ping)\\b', 'deny' => '\\breload\\b']]);
+$cmdPol = \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::commandPolicyFor($admin);
+ok(is_array($cmdPol) && ($cmdPol['role'] ?? '') === 'admin' && isset($cmdPol['allow'], $cmdPol['deny']),
+    'v0.18.0 #12 WebSshPolicy::commandPolicyFor resolves validated allow/deny regex policy');
+$tPol = TicketSigner::issue([
+    'uid' => 1, 'user' => 'admin', 'device_id' => 1, 'hostname' => 'sw1', 'host' => '10.0.0.1', 'port' => 22, 'legacy' => false,
+    'abilities' => $tAb, 'cmd_policy' => $cmdPol,
+], $hmacSecretB);
+$vPol = TicketSigner::verify($tPol['ticket'], $hmacSecretB, null, 'ssh');
+ok(($vPol['abilities']['sftp'] ?? false) === true && ($vPol['cmd_policy']['allow'] ?? '') === '^(show|ping)\\b',
+    'v0.18.0 #7/#12 TicketSigner embeds abilities and cmd_policy claims');
+$GLOBALS['wssh_cfg']['webssh.ability_roles'] = $origAb;
+$GLOBALS['wssh_cfg']['webssh.command_policies'] = $origCp;
+
+$castDir = sys_get_temp_dir().'/webssh-cast-'.bin2hex(random_bytes(4));
+mkdir($castDir.'/transcripts', 0700, true);
+$castId = '33333333-3333-3333-3333-333333333333';
+file_put_contents($castDir.'/transcripts/'.$castId.'.cast', "{\"version\":2,\"width\":120,\"height\":32}\n[0.1,\"o\",\"hi\"]\n");
+$castReader = new AuditLogReader($castDir);
+ok(str_contains((string) $castReader->readCast($castId), '"version":2') && $castReader->readCast('../etc/passwd') === null,
+    'v0.18.0 #13 AuditLogReader::readCast reads valid .cast and blocks path traversal');
+@unlink($castDir.'/transcripts/'.$castId.'.cast');
+@rmdir($castDir.'/transcripts');
+@rmdir($castDir);
+
+$ciSrc = (string) file_get_contents($repoRoot.'/.github/workflows/ci.yml');
+$settingsBladeSrc = (string) file_get_contents($repoRoot.'/resources/views/settings/index.blade.php');
+ok(str_contains($ciSrc, 'node --check')
+    && str_contains($settingsBladeSrc, 'wssh-policy-matrix-card')
+    && str_contains($auditBlade, 'wssh-replay-modal')
+    && str_contains($routesSrc, "webssh.cast"),
+    'v0.18.0 #6/#7/#13 CI syntax check, Settings permissions matrix, and Audit replay modal present');
+
 echo "All librenms-webssh PHP unit tests passed.\n";

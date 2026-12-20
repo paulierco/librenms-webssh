@@ -443,6 +443,41 @@
                 </form>
             </div>
             @endif
+            @if(!empty($permissionMatrix))
+            {{-- Read-only Effective Permissions Matrix (Issue #7) --}}
+            <div class="wssh-settings-card" id="wssh-policy-matrix-card">
+                <h4>My effective permissions</h4>
+                <p class="text-muted" style="font-size:12px;margin-bottom:10px">
+                    Resolved server-side from <code>WebSshPolicy</code> (configure overrides with <code>WEBSSH_ABILITY_ROLES</code> and per-role command rules with <code>WEBSSH_COMMAND_POLICIES</code>).
+                    @if(!empty($commandPolicy))
+                        <br><strong>Active command policy (role: <code>{{ $commandPolicy['role'] }}</code>):</strong>
+                        @if(!empty($commandPolicy['allow'])) allow <code>{{ $commandPolicy['allow'] }}</code>@endif
+                        @if(!empty($commandPolicy['deny'])) deny <code>{{ $commandPolicy['deny'] }}</code>@endif
+                    @endif
+                </p>
+                <div class="table-responsive">
+                    <table class="wssh-table">
+                        <thead>
+                            <tr><th>Ability</th><th>Description</th><th>Configured roles</th><th>Your access</th></tr>
+                        </thead>
+                        <tbody>
+                            @foreach($permissionMatrix as $pm)
+                                <tr>
+                                    <td><code>{{ $pm['ability'] }}</code></td>
+                                    <td>{{ $pm['label'] }}</td>
+                                    <td class="text-muted"><code>{{ $pm['roles'] }}</code></td>
+                                    <td>
+                                        <span class="label {{ !empty($pm['allowed']) ? 'label-success' : 'label-default' }}">
+                                            {{ !empty($pm['allowed']) ? 'Allowed' : 'Denied' }}
+                                        </span>
+                                    </td>
+                                </tr>
+                            @endforeach
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+            @endif
         </div>
     </div>
 </div>

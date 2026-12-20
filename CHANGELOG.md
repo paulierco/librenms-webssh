@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.18.0
+
+- **Central `WebSshPolicy` & Capability Claims (Issue #7):**
+  - Added `src/Services/WebSshPolicy.php` defining all 12 explicit abilities (`connect`, `connect.port_override`, `bulk`, `broadcast`, `adhoc`, `sftp`, `watch`, `kill`, `share.ro`, `share.rw`, `trust_hostkey`, `templates.manage`), configurable via optional `WEBSSH_ABILITY_ROLES` JSON while preserving all existing `WEBSSH_*` flags.
+  - Embedded signed capability claims (`abilities`) inside SSH tickets and enforced `sftp=false` directly inside `proxy/src/ssh-bridge.js`.
+  - Added a read-only **My effective permissions** matrix card on **WebSSH — My Settings**.
+- **Proxy-Side Command Policy per Role (Issue #12):**
+  - Added optional `WEBSSH_COMMAND_POLICIES` JSON (allow/deny regex rules per role), validated server-side and signed into SSH tickets (`cmd_policy`).
+  - Proxy evaluates submitted command lines on Enter (`\r`/`\n`), clears blocked lines with Ctrl-U (`\x15`), prints a red warning, increments `webssh_blocked_commands_total` on `/metrics`, and logs `event: 'command_blocked'` in `audit.jsonl` (filterable under **Blocked commands** in Session History).
+  - *Documented limitation:* line-buffered filtering cannot stop interactive tab-completion, arrow-key edits, or multi-line pastes; authoritative command authorization remains device-side TACACS+/RBAC.
+- **Timed Asciicast v2 Session Recording & Replay (Issue #13):**
+  - Proxy records timed `.cast` files (asciicast v2 format) alongside ANSI-stripped `.log` transcripts under the same size cap and `WEBSSH_AUDIT_RETENTION_DAYS` pruning.
+  - Added `AuditLogReader::readCast()`, `GET /plugin/webssh/history/{session}/cast` (`webssh.cast`), and an xterm-based **Session Replay** modal on the Session History page (Play/Pause, Restart, 0.5×–8× speed, scrub bar).
+- **CI Syntax Checks (Issue #6 partial):**
+  - Added `node --check` verification across `proxy/src/*.js` and `proxy/test/*.js` in `.github/workflows/ci.yml`.
+
 ## v0.17.0
 
 > **Breaking changes (safer defaults — Issue #16):**

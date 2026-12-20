@@ -168,6 +168,10 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->where('session', '[a-f0-9-]{16,64}')
         ->name('webssh.transcript');
 
+    Route::get('/plugin/webssh/history/{session}/cast', [WebSshAuditController::class, 'cast'])
+        ->where('session', '[a-f0-9-]{16,64}')
+        ->name('webssh.cast');
+
     // Locally bundled xterm.js assets (zero external CDN, zero vendor:publish needed).
     Route::get('/plugin/webssh/assets/{file}', WebSshAssetController::class)
         ->where('file', '[a-z0-9.-]+')

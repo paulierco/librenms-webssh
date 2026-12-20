@@ -9,7 +9,7 @@ import WebSocket from 'ws';
 import { AuditLogger, stripAnsi } from '../src/audit.js';
 import { HostKeyStore } from '../src/hostkeys.js';
 import { createProxyServer } from '../src/server.js';
-import { classifySshError, isReadOnlyCommand, isSimplePasswordPrompt } from '../src/ssh-bridge.js';
+import { classifySshError, compileCommandPolicy, evaluateCommandPolicy, isReadOnlyCommand, isSimplePasswordPrompt } from '../src/ssh-bridge.js';
 import { ReplayGuard, signTicket, unsealKey, verifyTicket } from '../src/ticket.js';
 
 const { Server: SshServer } = ssh2;
@@ -1087,4 +1087,103 @@ test('v0.17.0 #2/#4/#14/#16: internal token, secret rotation, mandatory typ, min
   ]) {
     assert.ok(metricsText.includes(name), `missing Prometheus metric ${name}`);
   }
+});
+
+test('v0.18.0 #7/#12/#13: command policy, SFTP ability enforcement, and asciicast v2 recording/pruning', async (t) => {
+  // #12: command policy compiler & evaluator
+  const pol = compileCommandPolicy({ role: 'readonly', allow: '^(show|ping)\\b', deny: '\\breload\\b' });
+  assert.equal(evaluateCommandPolicy('show version', pol).allowed, true);
+  assert.equal(evaluateCommandPolicy('conf t', pol).allowed, false);
+  assert.equal(evaluateCommandPolicy('reload', pol).allowed, false);
+  assert.equal(compileCommandPolicy({ allow: '[invalid' }), null);
+
+  // #13: asciicast v2 recording created alongside .log and pruned by retentionDays
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-cast-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const logger = new AuditLogger({ auditDir: tmpDir, recordTranscripts: true });
+  const sid = '44444444-4444-4444-4444-444444444444';
+  const tw = logger.createTranscript(sid, { user: 'alice', hostname: 'sw1', host: '10.0.0.1', port: 22, started_at: new Date().toISOString(), cols: 100, rows: 30 });
+  assert.equal(tw.hasCast, true);
+  tw.write('\x1b[32mhello\x1b[0m\r\n');
+  tw.close();
+  await new Promise((r) => setTimeout(r, 40));
+  const castLines = fs.readFileSync(path.join(tmpDir, 'transcripts', `${sid}.cast`), 'utf8').trim().split('\n');
+  const hdr = JSON.parse(castLines[0]);
+  assert.equal(hdr.version, 2);
+  assert.equal(hdr.width, 100);
+  const evt = JSON.parse(castLines[1]);
+  assert.equal(evt[1], 'o');
+  assert.match(evt[2], /hello/);
+
+  // Pruning removes old .log AND .cast files.
+  const oldTime = new Date(Date.now() - 40 * 86400 * 1000);
+  fs.utimesSync(path.join(tmpDir, 'transcripts', `${sid}.cast`), oldTime, oldTime);
+  assert.equal(logger.pruneOldTranscripts(30), 1);
+  assert.equal(fs.existsSync(path.join(tmpDir, 'transcripts', `${sid}.cast`)), false);
+
+  // #7: ticket abilities & cmd_policy round-trip through verifyTicket
+  const now = Math.floor(Date.now() / 1000);
+  const tktStr = signTicket({
+    typ: 'ssh', jti: 'jti-pol-12345', uid: 2, user: 'ro-user', host: '10.0.0.1', port: 22,
+    abilities: { sftp: false, share_ro: true, share_rw: false, trust_hostkey: false },
+    cmd_policy: { role: 'readonly', allow: '^(show|ping)\\b' },
+    iat: now, exp: now + 30,
+  }, SECRET);
+  const parsed = verifyTicket(tktStr, SECRET, null, now);
+  assert.equal(parsed.abilities.sftp, false);
+  assert.equal(parsed.cmd_policy.role, 'readonly');
+
+  // Live proxy enforces sftp=false and logs command_blocked on denied command.
+  const { privateKey: hostKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  const sshServer = new SshServer({ hostKeys: [hostKey] }, (client) => {
+    client.on('error', () => {});
+    client.on('authentication', (ctx) => ctx.accept());
+    client.on('ready', () => {
+      client.on('session', (accept) => {
+        const s = accept();
+        s.on('pty', (ok) => ok());
+        s.on('shell', (acceptShell) => {
+          const sh = acceptShell();
+          sh.write('sw> ');
+          sh.on('data', () => {});
+        });
+      });
+    });
+  });
+  await new Promise((r) => sshServer.listen(0, '127.0.0.1', r));
+  const sshPort = sshServer.address().port;
+  const { httpServer, metrics } = createProxyServer({ secret: SECRET, auditDir: tmpDir, recordTranscripts: true });
+  await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
+  const proxyPort = httpServer.address().port;
+  t.after(() => { httpServer.close(); sshServer.close(); });
+
+  const liveTok = signTicket({
+    typ: 'ssh', jti: 'jti-live-pol-1', uid: 2, user: 'ro-user', device_id: 1, hostname: 'sw1', host: '127.0.0.1', port: sshPort,
+    abilities: { sftp: false, share_ro: true, share_rw: false, trust_hostkey: false },
+    cmd_policy: { role: 'readonly', allow: '^(show|ping)\\b' },
+    iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 30,
+  }, SECRET);
+  const ws = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(liveTok)}`);
+  const msgs = [];
+  await new Promise((resolve) => {
+    ws.on('message', (raw) => {
+      const m = JSON.parse(raw.toString('utf8'));
+      msgs.push(m);
+      if (m.type === 'ready') {
+        ws.send(JSON.stringify({ type: 'auth', username: 'netops', password: 'pw' }));
+      } else if (m.type === 'connected') {
+        ws.send(JSON.stringify({ type: 'sftp_list', path: '.' }));
+        ws.send(JSON.stringify({ type: 'input', data: 'conf t\r' }));
+        setTimeout(() => { ws.close(); resolve(); }, 180);
+      }
+    });
+  });
+  await new Promise((r) => setTimeout(r, 100));
+  assert.ok(msgs.some((m) => m.type === 'sftp_error' && /SFTP is disabled/i.test(m.message)), 'expected SFTP denial');
+  assert.ok(msgs.some((m) => m.type === 'output' && /Command blocked/i.test(m.data)), 'expected blocked command warning');
+  assert.equal(metrics.snapshot().blockedCommandsTotal, 1);
+  const auditRows = fs.readFileSync(path.join(tmpDir, 'audit.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.ok(auditRows.some((r) => r.event === 'command_blocked' && r.command === 'conf t'), 'expected command_blocked audit row');
 });

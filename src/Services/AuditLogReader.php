@@ -13,7 +13,7 @@ final class AuditLogReader
     public function __construct(private readonly ?string $auditDir = null) {}
 
     /** Supported event filter categories for audit views and exports. */
-    public const EVENT_FILTERS = ['sessions', 'session_start', 'bulk_exec', 'sftp', 'collab', 'hostkey', 'all'];
+    public const EVENT_FILTERS = ['sessions', 'session_start', 'bulk_exec', 'sftp', 'collab', 'hostkey', 'policy', 'all'];
 
     /**
      * Return newest-first audit records, optionally filtered by device_id, viewer permissions, and event type.
@@ -54,6 +54,7 @@ final class AuditLogReader
             'sftp' => $evt === 'sftp_download' || $evt === 'sftp_upload',
             'collab' => str_starts_with($evt, 'collab_'),
             'hostkey' => $evt === 'hostkey_replaced',
+            'policy' => $evt === 'command_blocked',
             default => $evt === '' || $evt === 'session_end',
         };
     }
@@ -139,7 +140,27 @@ final class AuditLogReader
             return null;
         }
 
-        $content = @file_get_contents($target, false, null, 0, 2 * 1024 * 1024);
+        $content = @file_get_contents($target, false, null, 0, 5 * 1024 * 1024);
+
+        return is_string($content) ? $content : null;
+    }
+
+    /** Safely read a timed asciicast v2 (.cast) session recording by session UUID. */
+    public function readCast(string $sessionId): ?string
+    {
+        if (! preg_match('/\A[a-f0-9-]{16,64}\z/i', $sessionId)) {
+            return null;
+        }
+        $dir = realpath($this->baseDir().'/transcripts');
+        if ($dir === false || ! is_dir($dir)) {
+            return null;
+        }
+        $target = realpath($dir.'/'.$sessionId.'.cast');
+        if ($target === false || ! str_starts_with($target, $dir.DIRECTORY_SEPARATOR) || ! is_file($target) || ! is_readable($target)) {
+            return null;
+        }
+
+        $content = @file_get_contents($target, false, null, 0, 5 * 1024 * 1024);
 
         return is_string($content) ? $content : null;
     }

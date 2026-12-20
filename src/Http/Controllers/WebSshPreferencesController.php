@@ -14,6 +14,7 @@ use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
 use LibreNMS\Plugins\WebSsh\Services\KeyVault;
 use LibreNMS\Plugins\WebSsh\Services\SettingsTemplates;
 use LibreNMS\Plugins\WebSsh\Services\UserPreferences;
+use LibreNMS\Plugins\WebSsh\Services\WebSshPolicy;
 use LibreNMS\Plugins\WebSsh\WebSshServiceProvider;
 use RuntimeException;
 
@@ -50,6 +51,8 @@ final class WebSshPreferencesController
             'allowUserJumps' => $allowUserJumps,
             'templates' => $templates->listTemplates(),
             'adhocPolicy' => app(AdhocPolicyStore::class)->get(),
+            'permissionMatrix' => WebSshPolicy::matrixForUser($user),
+            'commandPolicy' => WebSshPolicy::commandPolicyFor($user),
             'isAdmin' => AccessGuard::isAdmin($user),
             'auditEnabled' => (bool) config('webssh.audit_enabled', true),
         ]);

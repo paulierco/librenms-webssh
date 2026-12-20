@@ -33,8 +33,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
-      - name: Install & test WebSocket-to-SSH proxy
+      - name: Install, syntax-check & test WebSocket-to-SSH proxy
         working-directory: proxy
         run: |
           npm ci
+          for f in src/*.js test/*.js; do node --check "$f"; done
           npm test

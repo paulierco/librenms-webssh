@@ -59,6 +59,14 @@ return [
     // Require users to check an acknowledgement box before connecting to devices with LibreNMS notes (Issue #15).
     'require_notes_ack' => (bool) env('WEBSSH_REQUIRE_NOTES_ACK', false),
 
+    // Optional JSON overriding role lists per WebSshPolicy ability (Issue #7),
+    // e.g. '{"sftp":"admin,netops","share.ro":"admin","bulk":"admin"}'.
+    'ability_roles' => (string) env('WEBSSH_ABILITY_ROLES', ''),
+
+    // Optional JSON defining proxy-enforced command allow/deny regex policies per role (Issue #12),
+    // e.g. '{"readonly":{"allow":"^(show|display|get|ping|traceroute)\\b"},"operator":{"deny":"\\b(reload|write\\s+erase)\\b"}}'.
+    'command_policies' => (string) env('WEBSSH_COMMAND_POLICIES', ''),
+
     // Directory where librenms-webssh-proxy writes audit.jsonl and optional session transcripts.
     'audit_dir' => rtrim((string) env('WEBSSH_AUDIT_DIR', '/var/log/librenms-webssh'), '/'),
     'audit_enabled' => (bool) env('WEBSSH_AUDIT_ENABLED', true),

@@ -81,6 +81,32 @@ final class WebSshAuditController
         return response($content, 200, $headers);
     }
 
+    public function cast(string $session, Request $request, AuditLogReader $reader): Response
+    {
+        $user = $request->user();
+        abort_unless(
+            WebSshServiceProvider::isEnabled()
+            && config('webssh.audit_enabled', true)
+            && AccessGuard::canUse($user),
+            403
+        );
+
+        if (! AccessGuard::isAdmin($user)) {
+            $record = $reader->findSession($session);
+            abort_unless($record !== null && AccessGuard::canViewSession($user, $record), 403);
+        }
+
+        $content = $reader->readCast($session);
+        abort_if($content === null, 404);
+
+        $headers = ['Content-Type' => 'application/x-asciicast; charset=UTF-8', 'X-Content-Type-Options' => 'nosniff'];
+        if ($request->query('download') === '1') {
+            $headers['Content-Disposition'] = 'attachment; filename="webssh-'.$session.'.cast"';
+        }
+
+        return response($content, 200, $headers);
+    }
+
     public function activeSessions(Request $request): JsonResponse
     {
         $user = $request->user();

@@ -34,6 +34,7 @@
                     'sftp' => 'SFTP transfers',
                     'collab' => 'Collaboration events',
                     'hostkey' => 'Host key replacements',
+                    'policy' => 'Blocked commands',
                     'all' => 'All events',
                 ];
             @endphp
@@ -106,6 +107,7 @@
                                     $evtName === 'sftp_download' => ['SFTP ↓', 'label-info'],
                                     $evtName === 'session_start' => ['Start', 'label-info'],
                                     $evtName === 'hostkey_replaced' => ['Host key', 'label-warning'],
+                                    $evtName === 'command_blocked' => ['Blocked', 'label-danger'],
                                     str_starts_with($evtName, 'collab_') => [str_replace('collab_', 'Collab ', $evtName), 'label-default'],
                                     default => ['Session', 'label-default'],
                                 };
@@ -133,8 +135,9 @@
                                     @endif
                                 </td>
                                 <td style="max-width:260px;word-break:break-word">
-                                    @if($evtName === 'bulk_exec' && isset($row['command']))
+                                    @if(($evtName === 'bulk_exec' || $evtName === 'command_blocked') && isset($row['command']))
                                         <code>{{ \Illuminate\Support\Str::limit((string) $row['command'], 80) }}</code>
+                                        @if($evtName === 'command_blocked' && !empty($row['reason']))<br><small class="text-danger">{{ $row['reason'] }}</small>@endif
                                     @elseif(($evtName === 'sftp_upload' || $evtName === 'sftp_download') && isset($row['path']))
                                         <code>{{ (string) $row['path'] }}</code>
                                         @if(isset($row['size'])) <small class="text-muted">({{ number_format((int) $row['size']) }} B)</small>@endif
@@ -149,6 +152,12 @@
                                 <td class="text-nowrap">{{ $dur > 0 ? $durLabel : (isset($row['duration_ms']) ? ((int) $row['duration_ms']).'ms' : ($evtName === 'session_end' || !isset($row['event']) ? $durLabel : '—')) }}</td>
                                 <td><span class="label {{ $statusInfo[1] }}">{{ $statusInfo[0] }}</span></td>
                                 <td class="text-right text-nowrap">
+                                    @if(!empty($row['has_cast']) && !empty($row['session_id']))
+                                        <button type="button" class="btn btn-primary btn-xs"
+                                                data-wssh-replay
+                                                data-cast-url="{{ route('webssh.cast', ['session' => $row['session_id']]) }}"
+                                                data-label="{{ ($row['hostname'] ?? 'Device').' · '.($row['user'] ?? '').' · '.substr($tsRaw, 0, 19) }}"><i class="fa fa-play"></i> Replay</button>
+                                    @endif
                                     @if(!empty($row['has_transcript']) && !empty($row['session_id']))
                                         <button type="button" class="btn btn-default btn-xs"
                                                 data-wssh-view-transcript
@@ -156,7 +165,7 @@
                                                 data-download="{{ route('webssh.transcript', ['session' => $row['session_id'], 'download' => 1]) }}"
                                                 data-label="{{ ($row['hostname'] ?? 'Device').' · '.($row['user'] ?? '').' · '.substr($tsRaw, 0, 19) }}">View</button>
                                         <a class="btn btn-default btn-xs" href="{{ route('webssh.transcript', ['session' => $row['session_id'], 'download' => 1]) }}">Download</a>
-                                    @else
+                                    @elseif(empty($row['has_cast']))
                                         <span class="text-muted">—</span>
                                     @endif
                                 </td>
@@ -319,6 +328,170 @@
     document.getElementById('wssh-active-refresh')?.addEventListener('click', loadActive);
     loadActive();
     setInterval(() => { if (!document.hidden) loadActive(); }, 5000);
+})();
+</script>
+
+{{-- Asciicast v2 Session Replay Modal (Issue #13) --}}
+<div id="wssh-replay-modal" style="position:fixed;inset:0;z-index:100001;background:rgba(15,20,30,.78);display:none;align-items:center;justify-content:center;padding:20px">
+    <div style="width:min(1040px,96vw);background:#15191f;color:#dce4f0;border:1px solid #3a4457;border-radius:8px;overflow:hidden;display:flex;flex-direction:column">
+        <div style="padding:10px 14px;background:#1e2430;border-bottom:1px solid #2b3240;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <span><i class="fa fa-play-circle"></i> <strong id="wssh-replay-title">Session Replay</strong> <span class="label label-primary" style="margin-left:6px">asciicast v2</span></span>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+                <button type="button" id="wssh-replay-play" class="btn btn-primary btn-xs"><i class="fa fa-play"></i> Play</button>
+                <button type="button" id="wssh-replay-restart" class="btn btn-default btn-xs"><i class="fa fa-fast-backward"></i></button>
+                <select id="wssh-replay-speed" class="form-control input-sm" style="width:74px;height:24px;padding:1px 4px;font-size:11px">
+                    <option value="0.5">0.5×</option>
+                    <option value="1" selected>1×</option>
+                    <option value="2">2×</option>
+                    <option value="4">4×</option>
+                    <option value="8">8×</option>
+                </select>
+                <span id="wssh-replay-time" style="font-size:11px;font-variant-numeric:tabular-nums;color:#9aa7bd">0:00 / 0:00</span>
+                <button type="button" id="wssh-replay-close" class="btn btn-default btn-xs">Close</button>
+            </div>
+        </div>
+        <div style="padding:6px 14px;background:#1a202c;border-bottom:1px solid #2b3240">
+            <input id="wssh-replay-scrub" type="range" min="0" max="1000" value="0" style="width:100%">
+        </div>
+        <div style="height:min(520px,72vh);padding:10px 12px 14px;box-sizing:border-box;background:#15191f">
+            <div id="wssh-replay-term" style="width:100%;height:100%"></div>
+        </div>
+    </div>
+</div>
+<script>
+(function () {
+    'use strict';
+    const modal = document.getElementById('wssh-replay-modal');
+    const termEl = document.getElementById('wssh-replay-term');
+    const titleEl = document.getElementById('wssh-replay-title');
+    const playBtn = document.getElementById('wssh-replay-play');
+    const restartBtn = document.getElementById('wssh-replay-restart');
+    const speedSel = document.getElementById('wssh-replay-speed');
+    const scrub = document.getElementById('wssh-replay-scrub');
+    const timeEl = document.getElementById('wssh-replay-time');
+    if (!modal || !termEl) return;
+
+    let term = null;
+    let events = [];
+    let duration = 0;
+    let idx = 0;
+    let elapsed = 0;
+    let playing = false;
+    let timer = null;
+    let lastTick = 0;
+
+    function fmtTime(sec) {
+        const s = Math.max(0, Math.floor(sec));
+        return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+    }
+    function updateHud() {
+        if (timeEl) timeEl.textContent = fmtTime(elapsed) + ' / ' + fmtTime(duration);
+        if (scrub) scrub.value = duration > 0 ? String(Math.round((elapsed / duration) * 1000)) : '0';
+        if (playBtn) playBtn.innerHTML = playing ? '<i class="fa fa-pause"></i> Pause' : '<i class="fa fa-play"></i> Play';
+    }
+    function stop() {
+        playing = false;
+        if (timer) { clearInterval(timer); timer = null; }
+        updateHud();
+    }
+    function seekTo(targetSec) {
+        if (!term) return;
+        term.reset();
+        idx = 0;
+        elapsed = Math.max(0, Math.min(duration, targetSec));
+        while (idx < events.length && events[idx][0] <= elapsed) {
+            term.write(events[idx][1]);
+            idx += 1;
+        }
+        updateHud();
+    }
+    function start() {
+        if (!term || !events.length) return;
+        if (elapsed >= duration) seekTo(0);
+        playing = true;
+        lastTick = Date.now();
+        if (timer) clearInterval(timer);
+        timer = setInterval(() => {
+            if (!playing) return;
+            const now = Date.now();
+            const dt = ((now - lastTick) / 1000) * (Number(speedSel?.value) || 1);
+            lastTick = now;
+            elapsed = Math.min(duration, elapsed + dt);
+            while (idx < events.length && events[idx][0] <= elapsed) {
+                term.write(events[idx][1]);
+                idx += 1;
+            }
+            updateHud();
+            if (idx >= events.length) stop();
+        }, 40);
+        updateHud();
+    }
+    function closeReplay() {
+        stop();
+        if (term) { try { term.dispose(); } catch {} term = null; }
+        termEl.innerHTML = '';
+        events = [];
+        duration = 0;
+        modal.style.display = 'none';
+    }
+
+    document.getElementById('wssh-replay-close')?.addEventListener('click', closeReplay);
+    playBtn?.addEventListener('click', () => (playing ? stop() : start()));
+    restartBtn?.addEventListener('click', () => { stop(); seekTo(0); start(); });
+    scrub?.addEventListener('input', () => {
+        const target = (Number(scrub.value) / 1000) * duration;
+        seekTo(target);
+    });
+
+    document.addEventListener('click', async (e) => {
+        const btn = e.target.closest ? e.target.closest('[data-wssh-replay]') : null;
+        if (!btn || typeof window.Terminal !== 'function') return;
+        closeReplay();
+        if (titleEl) titleEl.textContent = 'Replay: ' + (btn.dataset.label || '');
+        modal.style.display = 'flex';
+        term = new window.Terminal({
+            disableStdin: true,
+            cursorBlink: false,
+            fontSize: 13,
+            theme: { background: '#15191f', foreground: '#dcdcdc' },
+            scrollback: 5000,
+        });
+        const FitCtor = window.FitAddon && window.FitAddon.FitAddon ? window.FitAddon.FitAddon : window.FitAddon;
+        const fit = typeof FitCtor === 'function' ? new FitCtor() : null;
+        if (fit) term.loadAddon(fit);
+        term.open(termEl);
+        if (fit) {
+            fit.fit();
+            requestAnimationFrame(() => { try { fit.fit(); } catch {} });
+        }
+        try {
+            const resp = await fetch(btn.dataset.castUrl, { headers: { 'Accept': 'application/x-asciicast,text/plain' } });
+            if (!resp.ok) throw new Error('Recording unavailable (HTTP ' + resp.status + ')');
+            const raw = await resp.text();
+            const lines = raw.split(/\r?\n/).filter((l) => l.trim() !== '');
+            if (lines.length < 1) throw new Error('Empty recording');
+            let header = {};
+            try { header = JSON.parse(lines[0]); } catch {}
+            events = [];
+            for (let i = 1; i < lines.length; i++) {
+                try {
+                    const row = JSON.parse(lines[i]);
+                    if (Array.isArray(row) && row.length >= 3 && row[1] === 'o') {
+                        events.push([Number(row[0]) || 0, String(row[2])]);
+                    }
+                } catch {}
+            }
+            duration = events.length ? events[events.length - 1][0] : 0;
+            if (header.width && header.height) {
+                try { term.resize(Math.min(200, Number(header.width)), Math.min(80, Number(header.height))); } catch {}
+            }
+            elapsed = 0;
+            idx = 0;
+            start();
+        } catch (err) {
+            term.writeln('\x1b[31mFailed to load recording: ' + (err.message || 'error') + '\x1b[0m');
+        }
+    });
 })();
 </script>
 @endsection

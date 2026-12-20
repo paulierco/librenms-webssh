@@ -104,6 +104,42 @@ function clampDim(val, fallback, min, max) {
 }
 
 /**
+ * Compile and evaluate optional per-role proxy-side command policy (Issue #12).
+ * Note: interactive line buffering cannot fully stop tab-completion, history edits, or multi-line pastes;
+ * authoritative command authorization remains device-side TACACS+/RBAC.
+ */
+export function compileCommandPolicy(policy) {
+  if (!policy || typeof policy !== 'object') return null;
+  let allowRe = null;
+  let denyRe = null;
+  try {
+    if (typeof policy.allow === 'string' && policy.allow && policy.allow.length <= 256) {
+      allowRe = new RegExp(policy.allow, 'i');
+    }
+    if (typeof policy.deny === 'string' && policy.deny && policy.deny.length <= 256) {
+      denyRe = new RegExp(policy.deny, 'i');
+    }
+  } catch {
+    return null;
+  }
+  if (!allowRe && !denyRe) return null;
+  return { role: String(policy.role || ''), allowRe, denyRe };
+}
+
+export function evaluateCommandPolicy(line, compiled) {
+  if (!compiled) return { allowed: true };
+  const cmd = String(line || '').trim();
+  if (!cmd) return { allowed: true };
+  if (compiled.denyRe && compiled.denyRe.test(cmd)) {
+    return { allowed: false, reason: `matches deny rule for role "${compiled.role || 'policy'}"` };
+  }
+  if (compiled.allowRe && !compiled.allowRe.test(cmd)) {
+    return { allowed: false, reason: `not permitted by allow rule for role "${compiled.role || 'policy'}"` };
+  }
+  return { allowed: true };
+}
+
+/**
  * Bridge one authenticated WebSocket connection to an SSH PTY session.
  */
 export function attachSshBridge(ws, ticket, options) {
@@ -134,7 +170,9 @@ export function attachSshBridge(ws, ticket, options) {
   let pendingKiFinish = null;
   let pendingKiTimer = null;
   let kiAutoAnswered = false;
-  let transcript = { write() {}, close() {}, recorded: false };
+  let transcript = { write() {}, close() {}, recorded: false, hasCast: false };
+  const compiledCmdPolicy = compileCommandPolicy(ticket.cmd_policy);
+  let ownerCmdBuf = '';
   const jumpHostLabel = ticket.jump ? `${ticket.jump.host}:${ticket.jump.port}` : null;
   const reasonLabel = ticket.reason || null;
   const MAX_SFTP_BYTES = 10 * 1024 * 1024;
@@ -331,6 +369,7 @@ export function attachSshBridge(ws, ticket, options) {
       bytes_in: bytesIn,
       bytes_out: bytesOut,
       has_transcript: transcript.recorded,
+      has_cast: Boolean(transcript.hasCast),
     });
   };
 
@@ -592,6 +631,8 @@ export function attachSshBridge(ws, ticket, options) {
           jump_host: jumpHostLabel,
           reason: reasonLabel,
           started_at: startedAt,
+          cols,
+          rows,
         }) || transcript;
 
         options.audit?.record({
@@ -1004,9 +1045,62 @@ export function attachSshBridge(ws, ticket, options) {
     }
 
     if (msg.type === 'input' && stream && typeof msg.data === 'string') {
-      bytesIn += Buffer.byteLength(msg.data, 'utf8');
-      stream.write(msg.data);
-      resetIdle();
+      if (compiledCmdPolicy) {
+        for (const ch of msg.data) {
+          if (ch === '\x03' || ch === '\x15') {
+            ownerCmdBuf = '';
+            bytesIn += Buffer.byteLength(ch, 'utf8');
+            stream.write(ch);
+            continue;
+          }
+          if (ch === '\x7f' || ch === '\b') {
+            ownerCmdBuf = ownerCmdBuf.slice(0, -1);
+            bytesIn += Buffer.byteLength(ch, 'utf8');
+            stream.write(ch);
+            continue;
+          }
+          if (ch === '\r' || ch === '\n') {
+            const verdict = evaluateCommandPolicy(ownerCmdBuf, compiledCmdPolicy);
+            const submitted = ownerCmdBuf;
+            ownerCmdBuf = '';
+            if (!verdict.allowed) {
+              stream.write('\x15'); // Ctrl-U clears remote line without submitting.
+              options.metrics?.incBlockedCommands();
+              options.audit?.record({
+                event: 'command_blocked',
+                session_id: sessionId,
+                uid: ticket.uid,
+                user: ticket.user,
+                ssh_user: sshUser || null,
+                device_id: ticket.device_id,
+                hostname: ticket.hostname,
+                host: ticket.host,
+                port: ticket.port,
+                command: submitted.slice(0, 512),
+                role: compiledCmdPolicy.role,
+                reason: verdict.reason,
+                at: new Date().toISOString(),
+              });
+              sendJson(ws, { type: 'output', data: `\r\n\x1b[31m[WebSSH Policy] Command blocked (${verdict.reason}): ${submitted.slice(0, 120)}\x1b[0m\r\n` });
+              resetIdle();
+              continue;
+            }
+            bytesIn += Buffer.byteLength(ch, 'utf8');
+            stream.write(ch);
+            continue;
+          }
+          if (ch >= ' ' && ownerCmdBuf.length < 1024) {
+            ownerCmdBuf += ch;
+          }
+          bytesIn += Buffer.byteLength(ch, 'utf8');
+          stream.write(ch);
+        }
+        resetIdle();
+      } else {
+        bytesIn += Buffer.byteLength(msg.data, 'utf8');
+        stream.write(msg.data);
+        resetIdle();
+      }
     } else if (msg.type === 'resize' && stream) {
       const cols = clampDim(msg.cols, 120, 20, 400);
       const rows = clampDim(msg.rows, 32, 5, 160);
@@ -1014,7 +1108,12 @@ export function attachSshBridge(ws, ticket, options) {
       resetIdle();
     } else if (msg.type === 'ping') {
       sendJson(ws, { type: 'pong' });
-    } else if (msg.type === 'sftp_list') {
+    } else if (msg.type === 'sftp_list' || msg.type === 'sftp_download' || msg.type === 'sftp_upload') {
+      if (ticket.abilities && ticket.abilities.sftp === false) {
+        sendJson(ws, { type: 'sftp_error', message: 'SFTP is disabled for your role (WebSshPolicy: sftp).' });
+        return;
+      }
+      if (msg.type === 'sftp_list') {
       resetIdle();
       const reqPath = typeof msg.path === 'string' && msg.path.trim() !== '' ? msg.path.trim() : '.';
       ensureSftp((err, sftp) => {
@@ -1235,6 +1334,7 @@ export function attachSshBridge(ws, ticket, options) {
         });
         wsStream.end(buf);
       });
+      }
     }
   });
 

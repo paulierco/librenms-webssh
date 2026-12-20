@@ -22,6 +22,7 @@ use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
 use LibreNMS\Plugins\WebSsh\Services\TicketSigner;
 use LibreNMS\Plugins\WebSsh\Services\TroubleshootingPlaybooks;
 use LibreNMS\Plugins\WebSsh\Services\UserPreferences;
+use LibreNMS\Plugins\WebSsh\Services\WebSshPolicy;
 use LibreNMS\Plugins\WebSsh\WebSshServiceProvider;
 use RuntimeException;
 use Throwable;
@@ -525,7 +526,9 @@ final class WebSshWorkspaceController
                 'jump' => $jumpClaim,
                 'reason' => $reason,
                 'ad_hoc' => true,
-                'allow_trust_new_hostkey' => AccessGuard::isAdmin($user),
+                'allow_trust_new_hostkey' => WebSshPolicy::allows($user, 'trust_hostkey'),
+                'abilities' => WebSshPolicy::ticketAbilities($user),
+                'cmd_policy' => WebSshPolicy::commandPolicyFor($user),
             ],
             $secret,
             (int) config('webssh.ticket_ttl_seconds', 30)

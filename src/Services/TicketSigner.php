@@ -73,6 +73,26 @@ final class TicketSigner
                 $payload['init_command'] = substr($ic, 0, 128);
             }
         }
+        if (isset($claims['abilities']) && is_array($claims['abilities'])) {
+            $payload['abilities'] = [
+                'sftp' => ! empty($claims['abilities']['sftp']),
+                'share_ro' => ! empty($claims['abilities']['share_ro']),
+                'share_rw' => ! empty($claims['abilities']['share_rw']),
+                'trust_hostkey' => ! empty($claims['abilities']['trust_hostkey']),
+            ];
+        }
+        if (isset($claims['cmd_policy']) && is_array($claims['cmd_policy'])) {
+            $pol = ['role' => substr(trim((string) ($claims['cmd_policy']['role'] ?? '')), 0, 64)];
+            if (isset($claims['cmd_policy']['allow']) && is_string($claims['cmd_policy']['allow']) && $claims['cmd_policy']['allow'] !== '') {
+                $pol['allow'] = substr($claims['cmd_policy']['allow'], 0, 256);
+            }
+            if (isset($claims['cmd_policy']['deny']) && is_string($claims['cmd_policy']['deny']) && $claims['cmd_policy']['deny'] !== '') {
+                $pol['deny'] = substr($claims['cmd_policy']['deny'], 0, 256);
+            }
+            if (isset($pol['allow']) || isset($pol['deny'])) {
+                $payload['cmd_policy'] = $pol;
+            }
+        }
 
         $encoded = self::base64UrlEncode((string) json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
         $sig = self::base64UrlEncode(hash_hmac('sha256', $encoded, $secret, true));
