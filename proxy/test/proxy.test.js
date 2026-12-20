@@ -9,7 +9,7 @@ import WebSocket from 'ws';
 import { AuditLogger, stripAnsi } from '../src/audit.js';
 import { HostKeyStore } from '../src/hostkeys.js';
 import { createProxyServer } from '../src/server.js';
-import { classifySshError, compileCommandPolicy, evaluateCommandPolicy, isReadOnlyCommand, isSimplePasswordPrompt } from '../src/ssh-bridge.js';
+import { classifySshError, compileCommandPolicy, evaluateCommandPolicy, filterPolicyInput, isReadOnlyCommand, isSimplePasswordPrompt, scanHostKeys } from '../src/ssh-bridge.js';
 import { ReplayGuard, signTicket, unsealKey, verifyTicket } from '../src/ticket.js';
 
 const { Server: SshServer } = ssh2;
@@ -1358,4 +1358,139 @@ test('v0.21.0 #10/#11: ticket cred_ref/break_glass claims and sealedPassword aut
   assert.equal(startRec.break_glass, true);
   assert.equal(startRec.auth_method, 'broker');
   assert.ok(!JSON.stringify(auditLines).includes('super-broker-pw'), 'broker password must NEVER appear in audit log');
+});
+
+test('v0.22.0 #17: brokered credentials never leak to jump hosts and forbid user jump scope', async (t) => {
+  const { privateKey: hostKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  let jumpSawPassword = '';
+  let jumpSawUser = '';
+  const jumpServer = new SshServer({ hostKeys: [hostKey] }, (client) => {
+    client.on('error', () => {});
+    client.on('authentication', (ctx) => {
+      if (ctx.method === 'password') {
+        jumpSawUser = ctx.username;
+        jumpSawPassword = ctx.password;
+      }
+      ctx.reject(['password']);
+    });
+  });
+  await new Promise((r) => jumpServer.listen(0, '127.0.0.1', r));
+  const jumpPort = jumpServer.address().port;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-jleak-'));
+  const { httpServer } = createProxyServer({ secret: SECRET, auditDir: tmpDir, recordTranscripts: false });
+  await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
+  const proxyPort = httpServer.address().port;
+  t.after(() => { httpServer.close(); jumpServer.close(); fs.rmSync(tmpDir, { recursive: true, force: true }); });
+
+  const seal = (pw, jti) => {
+    const derived = crypto.createHmac('sha256', SECRET).update('webssh-sealed-key-v1').digest();
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', derived, iv);
+    cipher.setAAD(Buffer.from(jti, 'utf8'));
+    const ct = Buffer.concat([cipher.update(pw, 'utf8'), cipher.final()]);
+    return `${iv.toString('base64url')}.${cipher.getAuthTag().toString('base64url')}.${ct.toString('base64url')}`;
+  };
+
+  // Case A: user-scoped jump host rejected outright.
+  const tokA = signTicket({
+    typ: 'ssh', jti: 'jti-leak-a-00001', uid: 2, user: 'alice', host: '127.0.0.1', port: 22,
+    jump: { host: '127.0.0.1', port: jumpPort, scope: 'user' },
+    brokered: true, broker_username: 'svc-net', cred_ref: 'vault:a',
+    iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 30,
+  }, SECRET);
+  const errA = await new Promise((resolve) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(tokA)}`);
+    ws.on('message', (raw) => {
+      const m = JSON.parse(raw.toString('utf8'));
+      if (m.type === 'ready') ws.send(JSON.stringify({ type: 'auth', username: 'attacker', sealedPassword: seal('secret-broker-pw', 'jti-leak-a-00001') }));
+      else if (m.type === 'error') { ws.close(); resolve(m.message); }
+    });
+  });
+  assert.match(errA, /Personal jump hosts cannot be used with brokered/i);
+  assert.equal(jumpSawPassword, '');
+
+  // Case B: global jump host with sameAsTarget=true MUST NOT receive brokered password.
+  const tokB = signTicket({
+    typ: 'ssh', jti: 'jti-leak-b-00002', uid: 2, user: 'alice', host: '127.0.0.1', port: 22,
+    jump: { host: '127.0.0.1', port: jumpPort, scope: 'global' },
+    brokered: true, broker_username: 'svc-net', cred_ref: 'vault:b',
+    iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 30,
+  }, SECRET);
+  const errB = await new Promise((resolve) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(tokB)}`);
+    ws.on('message', (raw) => {
+      const m = JSON.parse(raw.toString('utf8'));
+      if (m.type === 'ready') ws.send(JSON.stringify({ type: 'auth', username: 'attacker', sealedPassword: seal('secret-broker-pw', 'jti-leak-b-00002'), jumpAuth: { sameAsTarget: true } }));
+      else if (m.type === 'error') { ws.close(); resolve(m.message); }
+    });
+  });
+  assert.match(errB, /Separate jump host credentials/i);
+  assert.equal(jumpSawPassword, '');
+  assert.equal(jumpSawUser, '');
+});
+
+test('v0.22.0 #20: filterPolicyInput blocks line-editing escapes, control chars, and forces sftp=false', () => {
+  const compiled = compileCommandPolicy({ role: 'readonly', allow: '^(show|display)\\b' });
+  const state = { buf: '', inEsc: false, escKind: '', prevCr: false, warnedLineEdit: false };
+  // Attempt Ctrl-A (\x01) + CSI Delete (\x1b[3~) + Tab (\t) bypass.
+  const bypass = filterPolicyInput('showreload\x01\x1b[3~\t\r', state, compiled);
+  assert.equal(bypass.droppedControl, true);
+  assert.equal(bypass.actions.some((a) => a.type === 'blocked' && a.command === 'showreload'), true);
+
+  // Split escape sequence across two chunks must still be dropped.
+  const part1 = filterPolicyInput('show\x1b', state, compiled);
+  assert.equal(part1.droppedControl, true);
+  const part2 = filterPolicyInput('[Areload\r\n', state, compiled);
+  assert.equal(part2.droppedControl, true);
+  assert.equal(part2.actions.some((a) => a.type === 'blocked' && a.command === 'showreload'), true);
+
+  // Valid command allowed and CRLF emits single submit.
+  const okRes = filterPolicyInput('show version\r\n', state, compiled);
+  assert.equal(okRes.actions.filter((a) => a.type === 'submit').length, 1);
+
+  // Ticket forces sftp=false when cmd_policy is present.
+  const now = Math.floor(Date.now() / 1000);
+  const tok = signTicket({
+    typ: 'ssh', jti: 'jti-pol-sftp-01', uid: 2, user: 'ro', host: '10.0.0.1', port: 22,
+    abilities: { sftp: true, share_ro: true, share_rw: false, trust_hostkey: false },
+    cmd_policy: { role: 'ro', allow: '^show\\b' }, iat: now, exp: now + 30,
+  }, SECRET);
+  const verified = verifyTicket(tok, SECRET, null, now);
+  assert.equal(verified.abilities.sftp, false);
+});
+
+test('v0.22.0 #21: HostKeyStore supports multiple pinned keys and /internal/hostkeys/scan captures live key', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-hkmulti-'));
+  const store = new HostKeyStore({ auditDir: tmpDir });
+  const fp1 = HostKeyStore.fingerprint(Buffer.from('ed25519-key'));
+  const fp2 = HostKeyStore.fingerprint(Buffer.from('rsa-key'));
+  store.seedFingerprints('10.1.2.3', 22, [fp1, fp2], '', 'admin');
+  assert.equal(store.verify('10.1.2.3', 22, Buffer.from('ed25519-key')).status, 'verified');
+  assert.equal(store.verify('10.1.2.3', 22, Buffer.from('rsa-key')).status, 'verified');
+  assert.equal(store.verify('10.1.2.3', 22, Buffer.from('rogue-key')).status, 'changed');
+
+  const { privateKey: rsaKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  const sshServer = new SshServer({ hostKeys: [rsaKey] }, (c) => { c.on('error', () => {}); });
+  await new Promise((r) => sshServer.listen(0, '127.0.0.1', r));
+  const sshPort = sshServer.address().port;
+  const { httpServer } = createProxyServer({ secret: SECRET, auditDir: tmpDir, recordTranscripts: false });
+  await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
+  const proxyPort = httpServer.address().port;
+  t.after(() => { httpServer.close(); sshServer.close(); fs.rmSync(tmpDir, { recursive: true, force: true }); });
+
+  const scanned = await scanHostKeys({ host: '127.0.0.1', port: sshPort, timeoutMs: 3000 }, {});
+  assert.ok(scanned.length >= 1 && scanned[0].startsWith('SHA256:'));
+  const resp = await fetch(`http://127.0.0.1:${proxyPort}/internal/hostkeys/scan`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-WebSSH-Internal-Token': SECRET },
+    body: JSON.stringify({ host: '127.0.0.1', port: sshPort, scope: '', approved_by: 'admin' }),
+  });
+  assert.equal(resp.status, 200);
+  const body = await resp.json();
+  assert.equal(body.ok, true);
+  assert.ok(Array.isArray(body.fingerprints) && body.fingerprints.length >= 1);
 });

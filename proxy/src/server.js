@@ -5,7 +5,7 @@ import { AuditLogger } from './audit.js';
 import { createBulkJobManager } from './bulk-jobs.js';
 import { HostKeyStore } from './hostkeys.js';
 import { createMetrics } from './metrics.js';
-import { attachSshBridge, execSshCommand } from './ssh-bridge.js';
+import { attachSshBridge, execSshCommand, scanHostKeys } from './ssh-bridge.js';
 import { ReplayGuard, verifyTicket } from './ticket.js';
 
 function validInternalSecret(req, token) {
@@ -249,6 +249,54 @@ export function createProxyServer(options = {}) {
       return;
     }
 
+    if (reqUrl.pathname === '/internal/hostkeys/scan' && req.method === 'POST') {
+      if (!validInternalSecret(req, internalToken)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Forbidden' }));
+        return;
+      }
+      const chunks = [];
+      let total = 0;
+      req.on('data', (c) => { total += c.length; if (total <= 64 * 1024) chunks.push(c); });
+      req.on('end', async () => {
+        let body;
+        try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Invalid JSON' }));
+          return;
+        }
+        const host = String(body.host || '').trim();
+        const port = Math.max(1, Math.min(65535, Number(body.port || 22)));
+        const scope = String(body.scope || '').trim();
+        if (!host) {
+          res.writeHead(422, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Host is required' }));
+          return;
+        }
+        try {
+          const fps = await scanHostKeys({
+            host,
+            port,
+            jump: body.jump || null,
+            jumpAuth: body.jumpAuth || null,
+            legacy: Boolean(body.legacy),
+          }, { hostKeys, allowLegacyCrypto });
+          if (!fps.length) {
+            res.writeHead(422, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: `No SSH host keys retrieved from ${host}:${port}.` }));
+            return;
+          }
+          const entry = hostKeys.seedFingerprints(host, port, fps, scope, String(body.approved_by || 'admin'));
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, fingerprint: fps[0], fingerprints: fps, entry }));
+        } catch (err) {
+          res.writeHead(502, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'Host key scan failed' }));
+        }
+      });
+      return;
+    }
+
     if ((reqUrl.pathname === '/internal/hostkeys/approve' || reqUrl.pathname === '/internal/hostkeys/reject' || reqUrl.pathname === '/internal/hostkeys/seed') && req.method === 'POST') {
       if (!validInternalSecret(req, internalToken)) {
         res.writeHead(403, { 'Content-Type': 'application/json' });
@@ -271,8 +319,9 @@ export function createProxyServer(options = {}) {
           if (entry) audit.record({ event: 'hostkey_replaced', host: entry.host, port: entry.port, new_fingerprint: entry.fingerprint, user: entry.approved_by, at: new Date().toISOString() });
         } else if (reqUrl.pathname.endsWith('/reject')) {
           entry = hostKeys.rejectPending(String(body.key || ''), String(body.rejected_by || 'admin'));
-        } else if (reqUrl.pathname.endsWith('/seed') && body.host && body.fingerprint) {
-          entry = hostKeys.seedFingerprint(String(body.host), Number(body.port || 22), String(body.fingerprint), String(body.scope || ''), String(body.approved_by || 'admin'));
+        } else if (reqUrl.pathname.endsWith('/seed') && body.host && (body.fingerprint || Array.isArray(body.fingerprints))) {
+          const fps = Array.isArray(body.fingerprints) && body.fingerprints.length ? body.fingerprints : [body.fingerprint];
+          entry = hostKeys.seedFingerprints(String(body.host), Number(body.port || 22), fps, String(body.scope || ''), String(body.approved_by || 'admin'));
         }
         res.writeHead(entry ? 200 : 404, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(entry ? { ok: true, entry } : { error: 'Host key entry not found' }));

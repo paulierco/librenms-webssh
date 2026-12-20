@@ -51,7 +51,7 @@ Run as the `librenms` user from `/opt/librenms` (`"no-api": true` uses plain git
 
 ```bash
 composer config --global repositories.librenms-webssh '{"type":"vcs","url":"https://github.com/paulierco/librenms-webssh.git","no-api":true}'
-./lnms plugin:add community/librenms-webssh 0.21.0 && php artisan config:clear && php artisan view:clear && php artisan route:clear
+./lnms plugin:add community/librenms-webssh 0.22.0 && php artisan config:clear && php artisan view:clear && php artisan route:clear
 ```
 
 Enable **webssh** in LibreNMS **Plugins → Plugin Admin**.
@@ -83,7 +83,14 @@ WEBSSH_ALLOWED_ROLES=admin
 # WEBSSH_ALLOW_SHARE_RW=false
 # WEBSSH_REQUIRE_NOTES_ACK=false
 # WEBSSH_ABILITY_ROLES='{"sftp":"admin,netops","share.ro":"admin"}'
+# WEBSSH_ALLOW_BREAK_GLASS=false
+# WEBSSH_BREAK_GLASS_ROLES=admin
+# WEBSSH_BREAK_GLASS_NOTIFY_EMAIL=netops-leads@example.com
+# WEBSSH_APPROVAL_SINGLE_USE=true
 # WEBSSH_COMMAND_POLICIES='{"readonly":{"allow":"^(show|display|get|ping|traceroute)\\b"},"operator":{"deny":"\\b(reload|write\\s+erase)\\b"}}'
+# Note: proxy command policies disable SFTP and line-editing/escape keys (arrows, Tab, Ctrl-A/D/K/W)
+# and also apply to RW collaborators; remaining limits are device-side aliases and interactive sub-shells.
+# Authoritative command authorization should always be enforced via device-side TACACS+/RBAC.
 # WEBSSH_ALLOW_SAVED_KEYS=true
 # WEBSSH_ALLOW_USER_JUMP_HOSTS=true
 # WEBSSH_JUMP_HOSTS='{"dc1":{"name":"DC1 Bastion","host":"10.0.0.1","port":22,"username":"netops"}}'

@@ -1491,6 +1491,7 @@
 
         const authStartMs = Date.now();
         try {
+            const ackCb = document.getElementById('wssh-ws-notes-ack');
             const ticketBody = {
                 port,
                 legacy,
@@ -1499,6 +1500,7 @@
                 saved_key_id: savedKeyId,
                 saved_jump_key_id: savedJumpKeyId,
                 reason,
+                notes_ack: Boolean(s._notesAcked || (ackCb && ackCb.checked)),
             };
             if (s.device.ad_hoc) {
                 ticketBody.host = s.device.host;

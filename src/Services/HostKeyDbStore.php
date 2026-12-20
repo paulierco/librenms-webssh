@@ -80,4 +80,21 @@ final class HostKeyDbStore
 
         return 'SHA256:'.rtrim(base64_encode(hash('sha256', $raw, true)), '=');
     }
+
+    /** Parse all unique SHA-256 fingerprints from multi-line `ssh-keyscan` output (Issue #21).
+     *
+     * @return list<string>
+     */
+    public static function fingerprintsFromKeyscanOutput(string $output): array
+    {
+        $out = [];
+        foreach (preg_split('/\r?\n/', $output) ?: [] as $line) {
+            $fp = self::fingerprintFromKeyscanLine($line);
+            if ($fp !== null && ! in_array($fp, $out, true)) {
+                $out[] = $fp;
+            }
+        }
+
+        return $out;
+    }
 }

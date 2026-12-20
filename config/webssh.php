@@ -81,7 +81,10 @@ return [
     'sensitive_groups' => (string) env('WEBSSH_SENSITIVE_GROUPS', ''),
     'sensitive_reason_pattern' => (string) env('WEBSSH_SENSITIVE_REASON_PATTERN', '^CHG-\d+'),
     'require_second_person' => (bool) env('WEBSSH_REQUIRE_SECOND_PERSON', false),
-    'allow_break_glass' => (bool) env('WEBSSH_ALLOW_BREAK_GLASS', true),
+    'allow_break_glass' => (bool) env('WEBSSH_ALLOW_BREAK_GLASS', false),
+    'break_glass_roles' => (string) env('WEBSSH_BREAK_GLASS_ROLES', 'admin'),
+    'break_glass_notify_email' => (string) env('WEBSSH_BREAK_GLASS_NOTIFY_EMAIL', ''),
+    'approval_single_use' => (bool) env('WEBSSH_APPROVAL_SINGLE_USE', true),
     'approval_ttl_minutes' => max(1, min(120, (int) env('WEBSSH_APPROVAL_TTL_MINUTES', 15))),
     'approvals_file' => (string) env('WEBSSH_APPROVALS_FILE', ''),
 

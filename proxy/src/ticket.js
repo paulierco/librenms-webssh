@@ -211,7 +211,11 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
     if (!isValidTargetHost(payload.jump.host) || !Number.isInteger(jPort) || jPort < 1 || jPort > 65535) {
       throw new Error('Invalid jump host');
     }
-    jump = { host: payload.jump.host, port: jPort };
+    jump = {
+      host: payload.jump.host,
+      port: jPort,
+      scope: payload.jump.scope === 'global' ? 'global' : (payload.jump.scope === 'user' ? 'user' : ''),
+    };
   }
 
   const reason = typeof payload.reason === 'string'
@@ -221,15 +225,6 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
   const initCommand = typeof payload.init_command === 'string'
     ? payload.init_command.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 128)
     : '';
-
-  const abilities = (payload.abilities && typeof payload.abilities === 'object')
-    ? {
-        sftp: payload.abilities.sftp !== false,
-        share_ro: payload.abilities.share_ro !== false,
-        share_rw: Boolean(payload.abilities.share_rw),
-        trust_hostkey: Boolean(payload.abilities.trust_hostkey),
-      }
-    : null;
 
   let cmdPolicy = null;
   if (payload.cmd_policy && typeof payload.cmd_policy === 'object') {
@@ -243,6 +238,19 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
       };
     }
   }
+
+  const abilities = (payload.abilities && typeof payload.abilities === 'object')
+    ? {
+        sftp: !cmdPolicy && payload.abilities.sftp !== false,
+        share_ro: payload.abilities.share_ro !== false,
+        share_rw: Boolean(payload.abilities.share_rw),
+        trust_hostkey: Boolean(payload.abilities.trust_hostkey),
+      }
+    : (cmdPolicy ? { sftp: false, share_ro: true, share_rw: false, trust_hostkey: false } : null);
+
+  const brokerUser = typeof payload.broker_username === 'string'
+    ? payload.broker_username.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 128)
+    : '';
 
   return {
     typ: 'ssh',
@@ -262,6 +270,8 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
     abilities,
     cmd_policy: cmdPolicy,
     cred_ref: typeof payload.cred_ref === 'string' ? payload.cred_ref.slice(0, 128) : '',
+    brokered: Boolean(payload.brokered || payload.cred_ref),
+    broker_username: brokerUser,
     break_glass: Boolean(payload.break_glass),
     exp,
   };

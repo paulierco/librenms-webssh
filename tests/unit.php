@@ -743,7 +743,7 @@ require_once $repoRoot.'/src/Services/WebSshPolicy.php';
 $origAb = $GLOBALS['wssh_cfg']['webssh.ability_roles'] ?? '';
 $origCp = $GLOBALS['wssh_cfg']['webssh.command_policies'] ?? '';
 $GLOBALS['wssh_cfg']['webssh.ability_roles'] = json_encode(['sftp' => 'admin', 'bulk' => 'netops']);
-ok(count(\LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::ABILITIES) === 12, 'v0.18.0 #7 WebSshPolicy defines all 12 abilities');
+ok(count(\LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::ABILITIES) === 15, 'v0.18.0/v0.22.0 #7/#17/#19 WebSshPolicy defines all 15 abilities');
 ok(\LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::allows($admin, 'sftp')
     && ! \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::allows($explicitUser, 'sftp')
     && ! \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::allows($admin, 'bulk'),
@@ -751,7 +751,7 @@ ok(\LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::allows($admin, 'sftp')
 $tAb = \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::ticketAbilities($admin);
 ok($tAb['sftp'] === true && $tAb['trust_hostkey'] === true, 'v0.18.0 #7 ticketAbilities exports capability claims');
 $matrix = \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::matrixForUser($admin);
-ok(count($matrix) === 12, 'v0.18.0 #7 matrixForUser returns 12 rows');
+ok(count($matrix) === 15, 'v0.18.0/v0.22.0 #7/#17/#19 matrixForUser returns 15 rows');
 
 $GLOBALS['wssh_cfg']['webssh.command_policies'] = json_encode(['admin' => ['allow' => '^(show|ping)\\b', 'deny' => '\\breload\\b']]);
 $cmdPol = \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::commandPolicyFor($admin);
@@ -861,5 +861,79 @@ ok(($vBr['cred_ref'] ?? '') === 'vault:secret/core-01' && ($vBr['break_glass'] ?
     'v0.21.0 #10/#11 TicketSigner embeds cred_ref and break_glass claims');
 ok(is_file($repoRoot.'/resources/views/approvals/index.blade.php') && str_contains($routesSrc, 'webssh.approvals.index'),
     'v0.21.0 #11 Approvals UI and routes present');
+
+// 32. v0.22.0: security fixes #17, #19, #20, #21 (plus ChangeApprovalStore locking/dedup/single-use/delimiter).
+$tSec = TicketSigner::issue([
+    'uid' => 2,
+    'user' => 'alice',
+    'device_id' => 10,
+    'hostname' => 'core-01',
+    'host' => '10.0.0.1',
+    'port' => 22,
+    'legacy' => false,
+    'jump' => ['host' => '10.9.9.1', 'port' => 22, 'scope' => 'global'],
+    'brokered' => true,
+    'broker_username' => 'svc-net',
+    'cred_ref' => 'vault:core-01',
+], $hmacSecretB);
+$vSec = TicketSigner::verify($tSec['ticket'], $hmacSecretB, null, 'ssh');
+ok(($vSec['brokered'] ?? false) === true
+    && ($vSec['broker_username'] ?? '') === 'svc-net'
+    && ($vSec['jump']['scope'] ?? '') === 'global',
+    'v0.22.0 #17 TicketSigner embeds brokered, broker_username, and jump.scope claims');
+
+$adminObj = new class {
+    public int $user_id = 1;
+    public string $username = 'admin';
+    public function hasRole(string $r): bool { return $r === 'admin'; }
+};
+$viewerObj = new class {
+    public int $user_id = 2;
+    public string $username = 'bob';
+    public function hasRole(string $r): bool { return $r === 'viewer'; }
+};
+$origRoles = $GLOBALS['wssh_cfg']['webssh.allowed_roles'] ?? 'admin';
+$origBg = $GLOBALS['wssh_cfg']['webssh.allow_break_glass'] ?? false;
+$origPol = $GLOBALS['wssh_cfg']['webssh.command_policies'] ?? '';
+$GLOBALS['wssh_cfg']['webssh.allowed_roles'] = 'admin,viewer';
+$GLOBALS['wssh_cfg']['webssh.allow_break_glass'] = false;
+ok(\LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::allows($adminObj, 'broker') === true && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::allows($viewerObj, 'broker') === false,
+    'v0.22.0 #17 broker ability defaults to admin');
+ok(\LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::allows($adminObj, 'bulk.sensitive') === true && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::allows($viewerObj, 'bulk.sensitive') === false,
+    'v0.22.0 #19 bulk.sensitive ability defaults to admin');
+ok(\LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::allows($adminObj, 'break_glass') === false,
+    'v0.22.0 #19 break_glass disabled when allow_break_glass=false');
+$GLOBALS['wssh_cfg']['webssh.allow_break_glass'] = true;
+ok(\LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::allows($adminObj, 'break_glass') === true && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::allows($viewerObj, 'break_glass') === false,
+    'v0.22.0 #19 break_glass gated by break_glass_roles when enabled');
+$GLOBALS['wssh_cfg']['webssh.command_policies'] = json_encode(['viewer' => ['allow' => '^show\\b']]);
+ok(\LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::ticketAbilities($viewerObj)['sftp'] === false && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::ticketAbilities($adminObj)['sftp'] === true,
+    'v0.22.0 #20 command policy forces sftp=false in ticket abilities');
+$GLOBALS['wssh_cfg']['webssh.allowed_roles'] = $origRoles;
+$GLOBALS['wssh_cfg']['webssh.allow_break_glass'] = $origBg;
+$GLOBALS['wssh_cfg']['webssh.command_policies'] = $origPol;
+
+$GLOBALS['wssh_cfg']['webssh.sensitive_reason_pattern'] = '^CHG/2026/\d+';
+ok(\LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore::reasonMatchesPattern('CHG/2026/42') === true
+    && \LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore::reasonMatchesPattern('CHG-2026-42') === false,
+    'v0.22.0/#24 reasonMatchesPattern supports slashes safely via ~ delimiter');
+$GLOBALS['wssh_cfg']['webssh.sensitive_reason_pattern'] = '^CHG-\d+';
+
+$appFile2 = sys_get_temp_dir().'/webssh-approvals2-'.bin2hex(random_bytes(4)).'.json';
+$appStore2 = new \LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore($appFile2);
+$r1 = $appStore2->createRequest(20, 'core-02', 5, 'carol', 'CHG-2001');
+$r2 = $appStore2->createRequest(20, 'core-02', 5, 'carol', 'CHG-2001');
+ok($r1['id'] === $r2['id'] && ! empty($r2['reused']), 'v0.22.0/#18 duplicate pending request reused');
+ok($appStore2->decide($r1['id'], 1, 'admin', true)['ok'] === true, 'v0.22.0/#24 second-person approval succeeds under flock');
+ok($appStore2->consumeIfApproved($r1['id'], 20, 5, true) === true, 'v0.22.0/#24 single-use approval consumed once');
+ok($appStore2->consumeIfApproved($r1['id'], 20, 5, true) === false, 'v0.22.0/#24 consumed approval cannot be reused');
+@unlink($appFile2);
+@unlink($appFile2.'.lock');
+
+$multiKs = "10.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyDataForTesting1234567890abcdef\n"
+    ."10.0.0.1 ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQDMockRsaKeyDataForTesting1234567890ab\n"
+    ."10.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyDataForTesting1234567890abcdef\n";
+$fps = \LibreNMS\Plugins\WebSsh\Services\HostKeyDbStore::fingerprintsFromKeyscanOutput($multiKs);
+ok(count($fps) === 2, 'v0.22.0 #21 fingerprintsFromKeyscanOutput deduplicates and returns all key types');
 
 echo "All librenms-webssh PHP unit tests passed.\n";

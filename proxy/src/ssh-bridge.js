@@ -3,6 +3,7 @@ import dns from 'node:dns';
 import net from 'node:net';
 import { StringDecoder } from 'node:string_decoder';
 import { Client as SshClient } from 'ssh2';
+import { HostKeyStore } from './hostkeys.js';
 import { unsealKey } from './ticket.js';
 
 const PAGER_RE = /(--\s*more\s*--|---\(more(?:\s+\d+%)?\)---|->\s*more\s*<-|press any key to continue|\[more\]|\bmore:\s*$)/i;
@@ -140,6 +141,82 @@ export function evaluateCommandPolicy(line, compiled) {
 }
 
 /**
+ * Filter terminal input under an active command policy (Issue #20).
+ * Drops escape sequences (arrows, Home/End, Delete, F-keys) and editing control
+ * chars (Tab, Ctrl-A/D/K/W, etc.) so the proxy shadow buffer cannot diverge
+ * from the remote device line buffer.
+ */
+export function filterPolicyInput(data, state, compiled) {
+  const actions = [];
+  let droppedControl = false;
+  for (const ch of String(data || '')) {
+    if (state.inEsc) {
+      if (state.escKind === '') {
+        if (ch === '[') state.escKind = 'csi';
+        else if (ch === 'O') state.escKind = 'ss3';
+        else state.inEsc = false;
+      } else if (state.escKind === 'csi') {
+        const code = ch.charCodeAt(0);
+        if (code >= 0x40 && code <= 0x7e) {
+          state.inEsc = false;
+          state.escKind = '';
+        }
+      } else {
+        state.inEsc = false;
+        state.escKind = '';
+      }
+      droppedControl = true;
+      continue;
+    }
+    const code = ch.charCodeAt(0);
+    if (ch === '\x1b') {
+      state.inEsc = true;
+      state.escKind = '';
+      droppedControl = true;
+      continue;
+    }
+    if (ch === '\x03' || ch === '\x15') {
+      state.buf = '';
+      state.prevCr = false;
+      actions.push({ type: 'write', data: ch });
+      continue;
+    }
+    if (ch === '\x7f' || ch === '\b') {
+      state.buf = state.buf.slice(0, -1);
+      state.prevCr = false;
+      actions.push({ type: 'write', data: ch });
+      continue;
+    }
+    if (ch === '\r' || ch === '\n') {
+      if (ch === '\n' && state.prevCr) {
+        state.prevCr = false;
+        continue;
+      }
+      state.prevCr = (ch === '\r');
+      const submitted = state.buf;
+      state.buf = '';
+      const verdict = evaluateCommandPolicy(submitted, compiled);
+      if (!verdict.allowed) {
+        actions.push({ type: 'blocked', command: submitted, reason: verdict.reason });
+      } else {
+        actions.push({ type: 'submit', data: ch, command: submitted });
+      }
+      continue;
+    }
+    if (code < 0x20) {
+      droppedControl = true;
+      continue;
+    }
+    state.prevCr = false;
+    if (state.buf.length < 1024) {
+      state.buf += ch;
+    }
+    actions.push({ type: 'write', data: ch });
+  }
+  return { actions, droppedControl };
+}
+
+/**
  * Bridge one authenticated WebSocket connection to an SSH PTY session.
  */
 export function attachSshBridge(ws, ticket, options) {
@@ -172,7 +249,7 @@ export function attachSshBridge(ws, ticket, options) {
   let kiAutoAnswered = false;
   let transcript = { write() {}, close() {}, recorded: false, hasCast: false };
   const compiledCmdPolicy = compileCommandPolicy(ticket.cmd_policy);
-  let ownerCmdBuf = '';
+  const ownerPolicyState = { buf: '', inEsc: false, escKind: '', prevCr: false, warnedLineEdit: false };
   const jumpHostLabel = ticket.jump ? `${ticket.jump.host}:${ticket.jump.port}` : null;
   const reasonLabel = ticket.reason || null;
   const MAX_SFTP_BYTES = 10 * 1024 * 1024;
@@ -512,14 +589,21 @@ export function attachSshBridge(ws, ticket, options) {
 
     if (!authenticated) {
       if (msg.type !== 'auth') return;
-      const username = typeof msg.username === 'string' ? msg.username.trim() : '';
+      const clientUsername = typeof msg.username === 'string' ? msg.username.trim() : '';
+      const isBrokered = Boolean(ticket.brokered || ticket.cred_ref);
+      // Issue #17: never let client override broker-returned username.
+      const username = (isBrokered && ticket.broker_username) ? ticket.broker_username : clientUsername;
       if (!username || username.length > 128 || /[\x00-\x1f\x7f]/.test(username)) {
         sendJson(ws, { type: 'error', message: 'Invalid SSH username.' });
         return;
       }
-      let password = typeof msg.password === 'string' ? msg.password : '';
+      if (isBrokered && ticket.jump && ticket.jump.scope === 'user') {
+        sendJson(ws, { type: 'error', message: 'Personal jump hosts cannot be used with brokered credentials.' });
+        return;
+      }
+      let password = isBrokered ? '' : (typeof msg.password === 'string' ? msg.password : '');
       const sealedPassword = typeof msg.sealedPassword === 'string' ? msg.sealedPassword.trim() : '';
-      let privateKey = typeof msg.privateKey === 'string' ? msg.privateKey.trim() : '';
+      let privateKey = isBrokered ? '' : (typeof msg.privateKey === 'string' ? msg.privateKey.trim() : '');
       const sealedKey = typeof msg.sealedKey === 'string' ? msg.sealedKey.trim() : '';
       const passphrase = typeof msg.passphrase === 'string' ? msg.passphrase : undefined;
       if (!password && sealedPassword) {
@@ -545,7 +629,7 @@ export function attachSshBridge(ws, ticket, options) {
       authenticated = true;
       clearTimeout(authTimer);
       sshUser = username;
-      authMethod = ticket.cred_ref ? 'broker' : (sealedKey ? 'saved_key' : (privateKey ? 'key' : 'password'));
+      authMethod = isBrokered ? 'broker' : (sealedKey ? 'saved_key' : (privateKey ? 'key' : 'password'));
 
       const cols = clampDim(msg.cols, 120, 20, 400);
       const rows = clampDim(msg.rows, 32, 5, 160);
@@ -820,12 +904,27 @@ export function attachSshBridge(ws, ticket, options) {
         phaseLabel = `Jump host (${ticket.jump.host}:${ticket.jump.port})`;
         phaseStartedMs = Date.now();
         const jAuth = (msg.jumpAuth && typeof msg.jumpAuth === 'object') ? msg.jumpAuth : {};
-        const reuse = jAuth.sameAsTarget !== false;
+        // Issue #17: NEVER reuse brokered target credentials for a jump host.
+        const isBrokeredSession = Boolean(ticket.brokered || ticket.cred_ref);
+        if (isBrokeredSession && ticket.jump.scope === 'user') {
+          status = 'jump_error';
+          sendJson(ws, { type: 'error', message: 'Personal jump hosts cannot be used with brokered credentials.' });
+          cleanup();
+          return;
+        }
+        const reuse = !isBrokeredSession && jAuth.sameAsTarget !== false;
         const jUser = reuse ? username : (typeof jAuth.username === 'string' ? jAuth.username.trim() : '');
         const jPass = reuse ? password : (typeof jAuth.password === 'string' ? jAuth.password : '');
         let jKey = reuse ? privateKey : (typeof jAuth.privateKey === 'string' ? jAuth.privateKey.trim() : '');
         const jSealed = reuse ? '' : (typeof jAuth.sealedKey === 'string' ? jAuth.sealedKey.trim() : '');
         const jPassphrase = reuse ? passphrase : (typeof jAuth.passphrase === 'string' ? jAuth.passphrase : undefined);
+
+        if (isBrokeredSession && jAuth.sameAsTarget !== false && !jUser) {
+          status = 'jump_error';
+          sendJson(ws, { type: 'error', message: 'Separate jump host credentials are required when using brokered credentials.' });
+          cleanup();
+          return;
+        }
 
         if (!jKey && jSealed) {
           try {
@@ -973,7 +1072,14 @@ export function attachSshBridge(ws, ticket, options) {
       }
       const collabId = crypto.randomBytes(6).toString('hex');
       const effectiveAccess = (pending.access === 'rw' && options.allowShareRw !== false) ? 'rw' : 'ro';
-      const entry = { id: collabId, user: pending.user, uid: pending.uid, access: effectiveAccess, cmdBuf: '' };
+      const entry = {
+        id: collabId,
+        user: pending.user,
+        uid: pending.uid,
+        access: effectiveAccess,
+        cmdBuf: '',
+        policyState: { buf: '', inEsc: false, escKind: '', prevCr: false, warnedLineEdit: false },
+      };
       collaborators.set(pending.ws, entry);
       options.metrics?.incCollabJoins();
       auditCollab('collab_approved', { collab_id: collabId, collab_user: entry.user, collab_uid: entry.uid, access: entry.access });
@@ -997,6 +1103,44 @@ export function attachSshBridge(ws, ticket, options) {
         try { cMsg = JSON.parse(typeof cRaw === 'string' ? cRaw : cRaw.toString('utf8')); } catch { return; }
         if (cMsg && cMsg.type === 'input' && typeof cMsg.data === 'string') {
           if (!collaborators.has(pending.ws)) return;
+          if (compiledCmdPolicy) {
+            const res = filterPolicyInput(cMsg.data, entry.policyState, compiledCmdPolicy);
+            if (res.droppedControl && !entry.policyState.warnedLineEdit) {
+              entry.policyState.warnedLineEdit = true;
+              sendJson(pending.ws, { type: 'output', data: '\r\n\x1b[33m[WebSSH Policy] Line editing, Tab completion, and history keys are disabled under the session policy.\x1b[0m\r\n' });
+            }
+            for (const act of res.actions) {
+              if (act.type === 'blocked') {
+                stream.write('\x15');
+                options.metrics?.incBlockedCommands();
+                options.audit?.record({
+                  event: 'command_blocked',
+                  session_id: sessionId,
+                  uid: entry.uid,
+                  user: entry.user,
+                  ssh_user: sshUser || null,
+                  device_id: ticket.device_id,
+                  hostname: ticket.hostname,
+                  host: ticket.host,
+                  port: ticket.port,
+                  command: act.command.slice(0, 512),
+                  role: compiledCmdPolicy.role,
+                  reason: act.reason,
+                  collab: true,
+                  at: new Date().toISOString(),
+                });
+                sendJson(pending.ws, { type: 'output', data: `\r\n\x1b[31m[WebSSH Policy] Command blocked (${act.reason}): ${act.command.slice(0, 120)}\x1b[0m\r\n` });
+              } else {
+                if (act.type === 'submit' && act.command.trim()) {
+                  transcript.write(`\n[collab:${entry.user}] ${act.command.trim().slice(0, 200)}\n`);
+                }
+                bytesIn += Buffer.byteLength(act.data, 'utf8');
+                stream.write(act.data);
+              }
+            }
+            resetIdle();
+            return;
+          }
           bytesIn += Buffer.byteLength(cMsg.data, 'utf8');
           if (cMsg.data.includes('\r') || cMsg.data.includes('\n')) {
             const line = (entry.cmdBuf + cMsg.data).replace(/[\r\n]+/g, ' ').trim().slice(0, 200);
@@ -1061,54 +1205,35 @@ export function attachSshBridge(ws, ticket, options) {
 
     if (msg.type === 'input' && stream && typeof msg.data === 'string') {
       if (compiledCmdPolicy) {
-        for (const ch of msg.data) {
-          if (ch === '\x03' || ch === '\x15') {
-            ownerCmdBuf = '';
-            bytesIn += Buffer.byteLength(ch, 'utf8');
-            stream.write(ch);
-            continue;
+        const res = filterPolicyInput(msg.data, ownerPolicyState, compiledCmdPolicy);
+        if (res.droppedControl && !ownerPolicyState.warnedLineEdit) {
+          ownerPolicyState.warnedLineEdit = true;
+          sendJson(ws, { type: 'output', data: '\r\n\x1b[33m[WebSSH Policy] Line editing, Tab completion, and history keys are disabled under your role policy.\x1b[0m\r\n' });
+        }
+        for (const act of res.actions) {
+          if (act.type === 'blocked') {
+            stream.write('\x15'); // Ctrl-U clears remote line without submitting.
+            options.metrics?.incBlockedCommands();
+            options.audit?.record({
+              event: 'command_blocked',
+              session_id: sessionId,
+              uid: ticket.uid,
+              user: ticket.user,
+              ssh_user: sshUser || null,
+              device_id: ticket.device_id,
+              hostname: ticket.hostname,
+              host: ticket.host,
+              port: ticket.port,
+              command: act.command.slice(0, 512),
+              role: compiledCmdPolicy.role,
+              reason: act.reason,
+              at: new Date().toISOString(),
+            });
+            sendJson(ws, { type: 'output', data: `\r\n\x1b[31m[WebSSH Policy] Command blocked (${act.reason}): ${act.command.slice(0, 120)}\x1b[0m\r\n` });
+          } else {
+            bytesIn += Buffer.byteLength(act.data, 'utf8');
+            stream.write(act.data);
           }
-          if (ch === '\x7f' || ch === '\b') {
-            ownerCmdBuf = ownerCmdBuf.slice(0, -1);
-            bytesIn += Buffer.byteLength(ch, 'utf8');
-            stream.write(ch);
-            continue;
-          }
-          if (ch === '\r' || ch === '\n') {
-            const verdict = evaluateCommandPolicy(ownerCmdBuf, compiledCmdPolicy);
-            const submitted = ownerCmdBuf;
-            ownerCmdBuf = '';
-            if (!verdict.allowed) {
-              stream.write('\x15'); // Ctrl-U clears remote line without submitting.
-              options.metrics?.incBlockedCommands();
-              options.audit?.record({
-                event: 'command_blocked',
-                session_id: sessionId,
-                uid: ticket.uid,
-                user: ticket.user,
-                ssh_user: sshUser || null,
-                device_id: ticket.device_id,
-                hostname: ticket.hostname,
-                host: ticket.host,
-                port: ticket.port,
-                command: submitted.slice(0, 512),
-                role: compiledCmdPolicy.role,
-                reason: verdict.reason,
-                at: new Date().toISOString(),
-              });
-              sendJson(ws, { type: 'output', data: `\r\n\x1b[31m[WebSSH Policy] Command blocked (${verdict.reason}): ${submitted.slice(0, 120)}\x1b[0m\r\n` });
-              resetIdle();
-              continue;
-            }
-            bytesIn += Buffer.byteLength(ch, 'utf8');
-            stream.write(ch);
-            continue;
-          }
-          if (ch >= ' ' && ownerCmdBuf.length < 1024) {
-            ownerCmdBuf += ch;
-          }
-          bytesIn += Buffer.byteLength(ch, 'utf8');
-          stream.write(ch);
         }
         resetIdle();
       } else {
@@ -1591,12 +1716,20 @@ export function execSshCommand(params, options = {}) {
     });
 
     if (params.jump && params.jump.host) {
+      if (params.brokered && params.jump.scope === 'user') {
+        finish({ ok: false, exit_code: null, stdout: '', stderr: 'Personal jump hosts cannot be used with brokered credentials.' });
+        return;
+      }
       const jAuth = params.jumpAuth || {};
-      const reuse = jAuth.sameAsTarget !== false;
+      const reuse = !params.brokered && jAuth.sameAsTarget !== false;
       const jUser = reuse ? username : String(jAuth.username || '').trim();
       const jPass = reuse ? password : String(jAuth.password || '');
       let jKey = reuse ? privateKey : String(jAuth.privateKey || '').trim();
       const jPassphrase = reuse ? passphrase : (jAuth.passphrase ? String(jAuth.passphrase) : undefined);
+      if (params.brokered && !jUser) {
+        finish({ ok: false, exit_code: null, stdout: '', stderr: 'Separate jump host credentials are required when using brokered credentials.' });
+        return;
+      }
       if (!jKey && jAuth.sealedKey && params.jti) {
         try {
           jKey = unsealKey(String(jAuth.sealedKey), options.secret, String(params.jti));
@@ -1649,4 +1782,111 @@ export function execSshCommand(params, options = {}) {
       try { ssh.connect(cfg); } catch (e) { finish({ ok: false, exit_code: null, stdout, stderr: e.message }); }
     }
   });
+}
+
+/**
+ * Scan SSH server host key fingerprints directly from the proxy (Issue #21).
+ * Connects directly or through a jump host and probes ed25519, ecdsa, and rsa.
+ */
+export async function scanHostKeys(params, options = {}) {
+  const host = String(params.host || '').trim();
+  const port = Math.max(1, Math.min(65535, Number(params.port || 22)));
+  const timeoutMs = Math.max(2000, Math.min(10000, Number(params.timeoutMs || 5000)));
+  const keyGroups = [
+    ['ssh-ed25519'],
+    ['ecdsa-sha2-nistp256', 'ecdsa-sha2-nistp384', 'ecdsa-sha2-nistp521'],
+    params.legacy && options.allowLegacyCrypto !== false
+      ? ['rsa-sha2-512', 'rsa-sha2-256', 'ssh-rsa', 'ssh-dss']
+      : ['rsa-sha2-512', 'rsa-sha2-256', 'ssh-rsa'],
+  ];
+
+  const probeOnce = (serverHostKey, sockFactory) => new Promise((resolve) => {
+    let done = false;
+    let captured = null;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(t);
+      try { client.end(); } catch {}
+      resolve(captured);
+    };
+    const client = new SshClient();
+    const t = setTimeout(finish, timeoutMs);
+    client.on('error', finish);
+    client.on('close', finish);
+    const baseCfg = {
+      username: 'webssh-hostkey-scan',
+      password: '',
+      readyTimeout: timeoutMs,
+      algorithms: {
+        ...(params.legacy && options.allowLegacyCrypto !== false ? MODERN_AND_LEGACY_ALGORITHMS : {}),
+        serverHostKey,
+      },
+      hostVerifier: (keyMaterial) => {
+        captured = HostKeyStore.fingerprint(keyMaterial);
+        finish();
+        return false;
+      },
+    };
+    if (sockFactory) {
+      sockFactory((err, sock) => {
+        if (err || !sock) return finish();
+        try { client.connect({ ...baseCfg, sock }); } catch { finish(); }
+      });
+    } else {
+      try { client.connect({ ...baseCfg, host, port }); } catch { finish(); }
+    }
+  });
+
+  const fingerprints = [];
+  if (params.jump && params.jump.host) {
+    const jAuth = params.jumpAuth || {};
+    const jUser = String(jAuth.username || '').trim();
+    const jPass = String(jAuth.password || '');
+    const jKey = String(jAuth.privateKey || '').trim();
+    if (!jUser || (!jPass && !jKey)) {
+      throw new Error('Jump host credentials are required to scan through a jump host.');
+    }
+    const jumpClient = new SshClient();
+    await new Promise((resolve, reject) => {
+      const jt = setTimeout(() => { try { jumpClient.end(); } catch {} reject(new Error('Jump host connection timed out.')); }, timeoutMs);
+      jumpClient.once('ready', () => { clearTimeout(jt); resolve(); });
+      jumpClient.once('error', (err) => { clearTimeout(jt); reject(new Error(`Jump host error: ${err.message}`)); });
+      const jCfg = {
+        host: String(params.jump.host),
+        port: Math.max(1, Math.min(65535, Number(params.jump.port || 22))),
+        username: jUser,
+        readyTimeout: timeoutMs,
+        tryKeyboard: !jKey,
+        hostVerifier: (keyMaterial) => {
+          if (!options.hostKeys) return true;
+          const r = options.hostKeys.verify(params.jump.host, Number(params.jump.port || 22), keyMaterial, false, 'jump');
+          return r.status !== 'error' && r.status !== 'changed';
+        },
+      };
+      if (jKey) jCfg.privateKey = jKey;
+      else jCfg.password = jPass;
+      if (params.legacy && options.allowLegacyCrypto !== false) jCfg.algorithms = MODERN_AND_LEGACY_ALGORITHMS;
+      jumpClient.on('keyboard-interactive', (_n, _i, _l, prompts, done) => {
+        if (jPass && isSimplePasswordPrompt(prompts)) done([jPass]);
+        else done([]);
+      });
+      try { jumpClient.connect(jCfg); } catch (e) { clearTimeout(jt); reject(e); }
+    });
+    try {
+      for (const group of keyGroups) {
+        const fp = await probeOnce(group, (cb) => jumpClient.forwardOut('127.0.0.1', 0, host, port, cb));
+        if (fp && !fingerprints.includes(fp)) fingerprints.push(fp);
+      }
+    } finally {
+      try { jumpClient.end(); } catch {}
+    }
+  } else {
+    for (const group of keyGroups) {
+      const fp = await probeOnce(group, null);
+      if (fp && !fingerprints.includes(fp)) fingerprints.push(fp);
+    }
+  }
+
+  return fingerprints;
 }

@@ -19,16 +19,29 @@
 
             <form id="wssh-hk-scan-form" class="form-inline" style="display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;margin-bottom:14px">
                 <div class="form-group">
-                    <label for="wssh-hk-host" style="display:block;font-size:11px">Pre-seed via ssh-keyscan (host/IP)</label>
-                    <input id="wssh-hk-host" type="text" class="form-control input-sm" placeholder="10.0.1.1" style="width:200px" required>
+                    <label for="wssh-hk-host" style="display:block;font-size:11px">Pre-seed host keys (host/IP)</label>
+                    <input id="wssh-hk-host" type="text" class="form-control input-sm" placeholder="10.0.1.1" style="width:190px" required>
                 </div>
                 <div class="form-group">
                     <label for="wssh-hk-port" style="display:block;font-size:11px">Port</label>
-                    <input id="wssh-hk-port" type="number" class="form-control input-sm" value="22" min="1" max="65535" style="width:76px">
+                    <input id="wssh-hk-port" type="number" class="form-control input-sm" value="22" min="1" max="65535" style="width:74px">
                 </div>
                 <div class="form-group">
-                    <label for="wssh-hk-scope" style="display:block;font-size:11px">Jump scope (optional)</label>
-                    <input id="wssh-hk-scope" type="text" class="form-control input-sm" placeholder="bastion:22" style="width:150px">
+                    <label for="wssh-hk-scope" style="display:block;font-size:11px">Connection / Jump host</label>
+                    <select id="wssh-hk-scope" class="form-control input-sm" style="width:185px">
+                        <option value="">Direct (from proxy)</option>
+                        @foreach(($jumpHosts ?? []) as $jh)
+                            <option value="{{ $jh['id'] }}">{{ $jh['name'] }} ({{ $jh['host'] }}:{{ $jh['port'] }})</option>
+                        @endforeach
+                    </select>
+                </div>
+                <div class="form-group wssh-hk-jump-auth" style="display:none">
+                    <label for="wssh-hk-juser" style="display:block;font-size:11px">Jump user</label>
+                    <input id="wssh-hk-juser" type="text" class="form-control input-sm" placeholder="bastion-user" style="width:120px" autocomplete="off">
+                </div>
+                <div class="form-group wssh-hk-jump-auth" style="display:none">
+                    <label for="wssh-hk-jpass" style="display:block;font-size:11px">Jump password</label>
+                    <input id="wssh-hk-jpass" type="password" class="form-control input-sm" placeholder="••••••••" style="width:120px" autocomplete="new-password">
                 </div>
                 <button type="submit" class="btn btn-primary btn-sm"><i class="fa fa-download"></i> Scan &amp; trust</button>
                 <span id="wssh-hk-msg" style="font-size:12px"></span>
@@ -59,7 +72,14 @@
                                 </td>
                                 <td><code>{{ ($row['host'] ?? '').':'.($row['port'] ?? 22) }}</code></td>
                                 <td>{{ ($row['scope'] ?? '') !== '' ? $row['scope'] : 'direct' }}</td>
-                                <td><code style="font-size:11px">{{ $row['fingerprint'] ?? '—' }}</code></td>
+                                <td>
+                                    @php $fps = is_array($row['fingerprints'] ?? null) && $row['fingerprints'] ? $row['fingerprints'] : (!empty($row['fingerprint']) ? [$row['fingerprint']] : []); @endphp
+                                    @forelse($fps as $fpItem)
+                                        <div><code style="font-size:11px">{{ $fpItem }}</code></div>
+                                    @empty
+                                        <span class="text-muted">—</span>
+                                    @endforelse
+                                </td>
                                 <td style="font-size:11px">
                                     @if($isPending)
                                         <div><span class="text-warning"><strong>New:</strong></span> <code>{{ $row['pending_fingerprint'] }}</code></div>
@@ -124,23 +144,39 @@
         } catch (_) { btn.disabled = false; }
     });
 
+    const scopeSel = document.getElementById('wssh-hk-scope');
+    const toggleJumpFields = () => {
+        const show = Boolean(scopeSel && scopeSel.value);
+        root.querySelectorAll('.wssh-hk-jump-auth').forEach((el) => { el.style.display = show ? '' : 'none'; });
+    };
+    scopeSel?.addEventListener('change', toggleJumpFields);
+    toggleJumpFields();
+
     document.getElementById('wssh-hk-scan-form')?.addEventListener('submit', async (e) => {
         e.preventDefault();
         if (msgEl) msgEl.textContent = 'Scanning…';
+        const scopeVal = scopeSel ? scopeSel.value : '';
+        const payload = {
+            host: document.getElementById('wssh-hk-host').value.trim(),
+            port: Number(document.getElementById('wssh-hk-port').value) || 22,
+            scope: scopeVal,
+        };
+        if (scopeVal) {
+            payload.jump_username = document.getElementById('wssh-hk-juser').value.trim();
+            payload.jump_password = document.getElementById('wssh-hk-jpass').value;
+        }
         try {
             const resp = await fetch(scanUrl, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
-                body: JSON.stringify({
-                    host: document.getElementById('wssh-hk-host').value.trim(),
-                    port: Number(document.getElementById('wssh-hk-port').value) || 22,
-                    scope: document.getElementById('wssh-hk-scope').value.trim(),
-                }),
+                body: JSON.stringify(payload),
             });
             const d = await resp.json().catch(() => ({}));
             if (resp.ok) window.location.reload();
             else if (msgEl) msgEl.textContent = d.error || 'Scan failed';
         } catch (_) { if (msgEl) msgEl.textContent = 'Network error'; }
+        const jp = document.getElementById('wssh-hk-jpass');
+        if (jp) jp.value = '';
     });
 })();
 </script>

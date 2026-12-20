@@ -14,6 +14,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Http;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
+use LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore;
 use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
 use LibreNMS\Plugins\WebSsh\Services\KeyVault;
 use LibreNMS\Plugins\WebSsh\Services\SessionInitProfiles;
@@ -21,6 +22,7 @@ use LibreNMS\Plugins\WebSsh\Services\SnapshotStore;
 use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
 use LibreNMS\Plugins\WebSsh\Services\TicketSigner;
 use LibreNMS\Plugins\WebSsh\Services\UserPreferences;
+use LibreNMS\Plugins\WebSsh\Services\WebSshPolicy;
 use LibreNMS\Plugins\WebSsh\WebSshServiceProvider;
 use RuntimeException;
 use Throwable;
@@ -199,10 +201,19 @@ final class WebSshBulkController
         $internalToken = TicketSigner::internalToken();
         $results = [];
         $jobs = [];
+        $sensitiveBlocked = [];
+        $sensitiveDevs = [];
 
         foreach (Device::query()->whereIn('device_id', $deviceIds)->where('disabled', 0)->orderBy('hostname')->get() as $dev) {
             if (! Gate::allows('view', $dev)) {
                 continue;
+            }
+            if (ChangeApprovalStore::isSensitiveDevice($dev)) {
+                $sensitiveDevs[] = $dev;
+                if (! WebSshPolicy::allows($user, 'bulk.sensitive')) {
+                    $sensitiveBlocked[] = (string) $dev->hostname;
+                    continue;
+                }
             }
             $target = $resolver->resolve($dev);
             if ($target === null) {
@@ -220,6 +231,21 @@ final class WebSshBulkController
                 continue;
             }
             $jobs[] = ['device' => $dev, 'target' => $target];
+        }
+        if ($sensitiveBlocked !== []) {
+            return response()->json([
+                'error' => 'Sensitive-group device(s) require the bulk.sensitive permission: '.implode(', ', $sensitiveBlocked),
+                'sensitive_devices' => $sensitiveBlocked,
+            ], 403);
+        }
+        if ($sensitiveDevs !== []) {
+            $reason = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', (string) $request->input('reason', '')));
+            if (! ChangeApprovalStore::reasonMatchesPattern($reason)) {
+                return response()->json([
+                    'error' => 'Sensitive-group device(s) selected. Provide a reason matching '.config('webssh.sensitive_reason_pattern', '^CHG-\d+').'.',
+                    'sensitive_device' => true,
+                ], 422);
+            }
         }
 
         // Execute in bounded parallel batches (default 10 x 15s) to stay safely under 60s PHP-FPM/Nginx timeouts.
@@ -414,9 +440,18 @@ final class WebSshBulkController
         }
 
         $targets = [];
+        $sensitiveBlocked = [];
+        $hasSensitive = false;
         foreach (Device::query()->whereIn('device_id', $deviceIds)->where('disabled', 0)->orderBy('hostname')->get() as $dev) {
             if (! Gate::allows('view', $dev)) {
                 continue;
+            }
+            if (ChangeApprovalStore::isSensitiveDevice($dev)) {
+                $hasSensitive = true;
+                if (! WebSshPolicy::allows($user, 'bulk.sensitive')) {
+                    $sensitiveBlocked[] = (string) $dev->hostname;
+                    continue;
+                }
             }
             $t = $resolver->resolve($dev);
             if ($t === null) {
@@ -431,6 +466,21 @@ final class WebSshBulkController
                 'legacy' => $legacy || ! empty($t['legacy']),
                 'initCommand' => $autoDisablePaging ? SessionInitProfiles::resolve($dev->os ?? null) : '',
             ];
+        }
+        if ($sensitiveBlocked !== []) {
+            return response()->json([
+                'error' => 'Sensitive-group device(s) require the bulk.sensitive permission: '.implode(', ', $sensitiveBlocked),
+                'sensitive_devices' => $sensitiveBlocked,
+            ], 403);
+        }
+        if ($hasSensitive) {
+            $reason = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', (string) $request->input('reason', '')));
+            if (! ChangeApprovalStore::reasonMatchesPattern($reason)) {
+                return response()->json([
+                    'error' => 'Sensitive-group device(s) selected. Provide a reason matching '.config('webssh.sensitive_reason_pattern', '^CHG-\d+').'.',
+                    'sensitive_device' => true,
+                ], 422);
+            }
         }
         if ($targets === []) {
             return response()->json(['error' => 'No accessible resolvable devices selected.'], 422);

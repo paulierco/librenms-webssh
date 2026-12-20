@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace LibreNMS\Plugins\WebSsh\Services;
 
 use App\Models\DeviceGroup;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Mail;
 use Throwable;
 
 /**
@@ -72,8 +74,46 @@ final class ChangeApprovalStore
         if ($pattern === '') {
             return trim($reason) !== '';
         }
+        $safe = str_replace('~', '\~', $pattern);
+        if (@preg_match('~'.$safe.'~i', '') === false) {
+            return false;
+        }
 
-        return @preg_match('/'.$pattern.'/i', trim($reason)) === 1;
+        return @preg_match('~'.$safe.'~i', trim($reason)) === 1;
+    }
+
+    /** Send active admin notification when a break-glass bypass is used (Issue #19). */
+    public static function notifyBreakGlass(object $device, ?object $user, string $reason): void
+    {
+        $host = (string) ($device->hostname ?? $device->ip ?? 'device');
+        $actor = (string) ($user?->username ?? 'user');
+        $msg = sprintf('[WebSSH BREAK-GLASS] User "%s" bypassed sensitive-group gate on %s. Reason: %s', $actor, $host, $reason);
+
+        try {
+            if (class_exists(Log::class)) {
+                Log::critical($msg, [
+                    'device_id' => (int) ($device->device_id ?? 0),
+                    'user' => $actor,
+                    'reason' => $reason,
+                ]);
+            }
+        } catch (Throwable) {
+        }
+
+        $email = trim((string) config('webssh.break_glass_notify_email', ''));
+        if ($email !== '' && class_exists(Mail::class)) {
+            foreach (array_filter(array_map('trim', explode(',', $email))) as $addr) {
+                if (filter_var($addr, FILTER_VALIDATE_EMAIL) === false) {
+                    continue;
+                }
+                try {
+                    Mail::raw($msg, static function ($m) use ($addr, $host): void {
+                        $m->to($addr)->subject('[LibreNMS WebSSH] BREAK-GLASS access on '.$host);
+                    });
+                } catch (Throwable) {
+                }
+            }
+        }
     }
 
     /** @return list<array<string, mixed>> */
@@ -93,30 +133,48 @@ final class ChangeApprovalStore
         return $out;
     }
 
-    /** Create a new second-person approval request. */
+    /**
+     * Create a new second-person approval request, reusing any active pending
+     * request for the same user and device so retries do not flood the queue (Issue #18).
+     */
     public function createRequest(int $deviceId, string $hostname, int $requesterUid, string $requesterUser, string $reason): array
     {
-        $ttlMin = max(1, min(120, (int) config('webssh.approval_ttl_minutes', 15)));
-        $now = time();
-        $id = bin2hex(random_bytes(8));
-        $req = [
-            'id' => $id,
-            'device_id' => $deviceId,
-            'hostname' => substr($hostname, 0, 255),
-            'requester_uid' => $requesterUid,
-            'requester_user' => substr($requesterUser, 0, 128),
-            'reason' => substr(trim($reason), 0, 120),
-            'status' => 'pending',
-            'approver_uid' => null,
-            'approver_user' => null,
-            'created_at' => $now,
-            'expires_at' => $now + $ttlMin * 60,
-        ];
-        $all = $this->prune($this->load());
-        $all[] = $req;
-        $this->save($all);
+        return $this->withLock(function () use ($deviceId, $hostname, $requesterUid, $requesterUser, $reason): array {
+            $now = time();
+            $all = $this->prune($this->loadUnsafe());
+            foreach ($all as $existing) {
+                if (
+                    ($existing['status'] ?? '') === 'pending'
+                    && (int) ($existing['device_id'] ?? 0) === $deviceId
+                    && (int) ($existing['requester_uid'] ?? -1) === $requesterUid
+                    && (int) ($existing['expires_at'] ?? 0) >= $now
+                ) {
+                    $existing['reused'] = true;
 
-        return $req;
+                    return $existing;
+                }
+            }
+
+            $ttlMin = max(1, min(120, (int) config('webssh.approval_ttl_minutes', 15)));
+            $id = bin2hex(random_bytes(8));
+            $req = [
+                'id' => $id,
+                'device_id' => $deviceId,
+                'hostname' => substr($hostname, 0, 255),
+                'requester_uid' => $requesterUid,
+                'requester_user' => substr($requesterUser, 0, 128),
+                'reason' => substr(trim($reason), 0, 120),
+                'status' => 'pending',
+                'approver_uid' => null,
+                'approver_user' => null,
+                'created_at' => $now,
+                'expires_at' => $now + $ttlMin * 60,
+            ];
+            $all[] = $req;
+            $this->saveUnsafe($all);
+
+            return $req;
+        });
     }
 
     public function find(string $id): ?array
@@ -136,28 +194,30 @@ final class ChangeApprovalStore
     /** Approve or deny a pending request (enforces second-person: approver !== requester). */
     public function decide(string $id, int $approverUid, string $approverUser, bool $approve): array
     {
-        $all = $this->load();
-        $now = time();
-        foreach ($all as &$item) {
-            if (($item['id'] ?? '') !== $id) {
-                continue;
-            }
-            if (($item['status'] ?? '') !== 'pending' || ($item['expires_at'] ?? 0) < $now) {
-                return ['ok' => false, 'error' => 'Approval request is no longer pending or has expired.'];
-            }
-            if ($approverUid > 0 && (int) ($item['requester_uid'] ?? -1) === $approverUid) {
-                return ['ok' => false, 'error' => 'Second-person rule: you cannot approve your own access request.'];
-            }
-            $item['status'] = $approve ? 'approved' : 'denied';
-            $item['approver_uid'] = $approverUid;
-            $item['approver_user'] = substr($approverUser, 0, 128);
-            $item['decided_at'] = $now;
-            $this->save($all);
+        return $this->withLock(function () use ($id, $approverUid, $approverUser, $approve): array {
+            $all = $this->loadUnsafe();
+            $now = time();
+            foreach ($all as &$item) {
+                if (($item['id'] ?? '') !== $id) {
+                    continue;
+                }
+                if (($item['status'] ?? '') !== 'pending' || ($item['expires_at'] ?? 0) < $now) {
+                    return ['ok' => false, 'error' => 'Approval request is no longer pending or has expired.'];
+                }
+                if ($approverUid > 0 && (int) ($item['requester_uid'] ?? -1) === $approverUid) {
+                    return ['ok' => false, 'error' => 'Second-person rule: you cannot approve your own access request.'];
+                }
+                $item['status'] = $approve ? 'approved' : 'denied';
+                $item['approver_uid'] = $approverUid;
+                $item['approver_user'] = substr($approverUser, 0, 128);
+                $item['decided_at'] = $now;
+                $this->saveUnsafe($all);
 
-            return ['ok' => true, 'request' => $item];
-        }
+                return ['ok' => true, 'request' => $item];
+            }
 
-        return ['ok' => false, 'error' => 'Approval request not found.'];
+            return ['ok' => false, 'error' => 'Approval request not found.'];
+        });
     }
 
     /** Verify an approved ID belongs to this user/device and hasn't expired. */
@@ -177,8 +237,50 @@ final class ChangeApprovalStore
             && (int) ($req['expires_at'] ?? 0) >= time();
     }
 
+    /** Atomically validate and consume an approved request once (when single-use is enabled). */
+    public function consumeIfApproved(?string $approvalId, int $deviceId, int $requesterUid, ?bool $singleUse = null): bool
+    {
+        if ($approvalId === null || $approvalId === '' || ! preg_match('/\A[a-f0-9]{16}\z/', $approvalId)) {
+            return false;
+        }
+        $oneShot = $singleUse ?? (bool) config('webssh.approval_single_use', true);
+
+        return $this->withLock(function () use ($approvalId, $deviceId, $requesterUid, $oneShot): bool {
+            $all = $this->loadUnsafe();
+            $now = time();
+            foreach ($all as &$item) {
+                if (($item['id'] ?? '') !== $approvalId) {
+                    continue;
+                }
+                if (
+                    ($item['status'] ?? '') !== 'approved'
+                    || (int) ($item['device_id'] ?? 0) !== $deviceId
+                    || (int) ($item['requester_uid'] ?? -1) !== $requesterUid
+                    || (int) ($item['expires_at'] ?? 0) < $now
+                ) {
+                    return false;
+                }
+                if ($oneShot) {
+                    $item['status'] = 'used';
+                    $item['used_at'] = $now;
+                    $this->saveUnsafe($all);
+                }
+
+                return true;
+            }
+
+            return false;
+        });
+    }
+
     /** @return list<array<string, mixed>> */
     private function load(): array
+    {
+        return $this->withLock(fn (): array => $this->loadUnsafe());
+    }
+
+    /** @return list<array<string, mixed>> */
+    private function loadUnsafe(): array
     {
         $p = $this->path();
         if (! is_file($p) || ! is_readable($p)) {
@@ -198,7 +300,7 @@ final class ChangeApprovalStore
     }
 
     /** @param list<array<string, mixed>> $all */
-    private function save(array $all): void
+    private function saveUnsafe(array $all): void
     {
         $p = $this->path();
         $dir = dirname($p);
@@ -209,5 +311,34 @@ final class ChangeApprovalStore
         @file_put_contents($tmp, (string) json_encode($all, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES), LOCK_EX);
         @chmod($tmp, 0640);
         @rename($tmp, $p);
+    }
+
+    /**
+     * Execute read-modify-write while holding an exclusive flock on a sibling lock file.
+     *
+     * @template T
+     * @param callable():T $fn
+     * @return T
+     */
+    private function withLock(callable $fn): mixed
+    {
+        $p = $this->path();
+        $dir = dirname($p);
+        if (! is_dir($dir)) {
+            @mkdir($dir, 0750, true);
+        }
+        $lockPath = $p.'.lock';
+        $fh = @fopen($lockPath, 'c');
+        if ($fh === false) {
+            return $fn();
+        }
+        try {
+            @flock($fh, LOCK_EX);
+
+            return $fn();
+        } finally {
+            @flock($fh, LOCK_UN);
+            @fclose($fh);
+        }
     }
 }

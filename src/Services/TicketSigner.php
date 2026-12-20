@@ -51,7 +51,12 @@ final class TicketSigner
             if (! TargetResolver::validHost($jHost) || $jPort < 1 || $jPort > 65535) {
                 throw new InvalidArgumentException('Invalid jump host');
             }
-            $payload['jump'] = ['host' => $jHost, 'port' => $jPort];
+            $jClaim = ['host' => $jHost, 'port' => $jPort];
+            $jScope = strtolower(trim((string) ($claims['jump']['scope'] ?? '')));
+            if ($jScope === 'global' || $jScope === 'user') {
+                $jClaim['scope'] = $jScope;
+            }
+            $payload['jump'] = $jClaim;
         }
 
         if (isset($claims['reason']) && is_string($claims['reason'])) {
@@ -95,6 +100,15 @@ final class TicketSigner
         }
         if (isset($claims['cred_ref']) && is_string($claims['cred_ref']) && trim($claims['cred_ref']) !== '') {
             $payload['cred_ref'] = substr(trim($claims['cred_ref']), 0, 128);
+        }
+        if (! empty($claims['brokered'])) {
+            $payload['brokered'] = true;
+        }
+        if (isset($claims['broker_username']) && is_string($claims['broker_username'])) {
+            $bu = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', $claims['broker_username']));
+            if ($bu !== '') {
+                $payload['broker_username'] = substr($bu, 0, 128);
+            }
         }
         if (! empty($claims['break_glass'])) {
             $payload['break_glass'] = true;

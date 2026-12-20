@@ -99,7 +99,14 @@ export class HostKeyStore {
       return { status: 'tofu', fingerprint: fp, previousFingerprint: null, persisted };
     }
 
-    if (existing.fingerprint === fp) {
+    const pinned = [];
+    if (existing.fingerprint) pinned.push(existing.fingerprint);
+    if (Array.isArray(existing.fingerprints)) {
+      for (const p of existing.fingerprints) {
+        if (typeof p === 'string' && p && !pinned.includes(p)) pinned.push(p);
+      }
+    }
+    if (pinned.includes(fp)) {
       const prevMs = Date.parse(existing.last_seen || '') || 0;
       let persisted = true;
       if (nowMs - prevMs >= LAST_SEEN_REFRESH_MS) {
@@ -147,6 +154,7 @@ export class HostKeyStore {
         host,
         port,
         fingerprint: e.fingerprint || '',
+        fingerprints: Array.isArray(e.fingerprints) && e.fingerprints.length ? e.fingerprints : (e.fingerprint ? [e.fingerprint] : []),
         previous_fingerprint: e.previous_fingerprint || null,
         pending_fingerprint: e.pending_fingerprint || null,
         status: e.status || (e.pending_fingerprint ? 'pending' : 'verified'),
@@ -196,15 +204,25 @@ export class HostKeyStore {
     return this.listAll().find((r) => r.key === key) || null;
   }
 
-  /** Pre-seed a trusted host key fingerprint (e.g. from admin ssh-keyscan). */
-  seedFingerprint(host, port, fingerprint, scope = '', approvedBy = 'admin') {
+  /** Pre-seed one or more trusted host key fingerprints for a host:port:scope (Issue #21). */
+  seedFingerprints(host, port, fingerprints, scope = '', approvedBy = 'admin') {
+    const rawList = Array.isArray(fingerprints) ? fingerprints : [fingerprints];
+    const clean = [];
+    for (const item of rawList) {
+      const fp = String(item || '').trim();
+      if (fp && /^SHA256:[A-Za-z0-9+/=]{32,64}$/.test(fp) && !clean.includes(fp)) {
+        clean.push(fp);
+      }
+    }
+    if (!clean.length) return null;
     const key = HostKeyStore.makeKey(host, port, scope);
     const now = new Date().toISOString();
     const prev = this.entries[key]?.fingerprint || null;
     const history = Array.isArray(this.entries[key]?.history) ? this.entries[key].history.slice(-19) : [];
-    history.push({ action: 'seeded', previous: prev, fingerprint, by: String(approvedBy), at: now });
+    history.push({ action: 'seeded', previous: prev, fingerprint: clean[0], count: clean.length, by: String(approvedBy), at: now });
     this.entries[key] = {
-      fingerprint,
+      fingerprint: clean[0],
+      fingerprints: clean,
       previous_fingerprint: prev,
       first_seen: this.entries[key]?.first_seen || now,
       last_seen: now,
@@ -214,5 +232,10 @@ export class HostKeyStore {
     };
     this.save();
     return this.listAll().find((r) => r.key === key) || null;
+  }
+
+  /** Pre-seed a single trusted host key fingerprint (backward-compatible wrapper). */
+  seedFingerprint(host, port, fingerprint, scope = '', approvedBy = 'admin') {
+    return this.seedFingerprints(host, port, [fingerprint], scope, approvedBy);
   }
 }

@@ -2028,6 +2028,7 @@
                     saved_key_id: savedKeyId || null,
                     jump_id: jumpId || null,
                     saved_jump_key_id: savedJumpKeyId || null,
+                    notes_ack: Boolean(notesAckEl && notesAckEl.checked),
                 }),
             });
             const data = await resp.json().catch(() => ({}));

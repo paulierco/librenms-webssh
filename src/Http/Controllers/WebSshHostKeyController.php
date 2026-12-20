@@ -9,6 +9,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\HostKeyDbStore;
+use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
 use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
 use LibreNMS\Plugins\WebSsh\Services\TicketSigner;
 use LibreNMS\Plugins\WebSsh\Services\WebSshPolicy;
@@ -54,6 +55,7 @@ final class WebSshHostKeyController
             'keys' => $keys,
             'error' => $error,
             'dbEnabled' => HostKeyDbStore::isAvailable(),
+            'jumpHosts' => app(JumpHostStore::class)->allForUser($user),
         ]);
     }
 
@@ -111,7 +113,7 @@ final class WebSshHostKeyController
         }
     }
 
-    /** Optional admin ssh-keyscan pre-seed helper (strictly validated host/port). */
+    /** Pre-seed host keys via proxy (supports jump scope + all key types; Issue #21). */
     public function scan(Request $request): JsonResponse
     {
         $user = $request->user();
@@ -119,46 +121,104 @@ final class WebSshHostKeyController
 
         $host = trim((string) $request->input('host', ''));
         $port = (int) $request->input('port', 22);
-        $scope = trim((string) $request->input('scope', ''));
+        $rawScope = trim((string) $request->input('scope', ''));
         if (! TargetResolver::validHost($host) || $port < 1 || $port > 65535) {
             return response()->json(['error' => 'Invalid host or port.'], 422);
         }
 
-        $bin = trim((string) @shell_exec('command -v ssh-keyscan 2>/dev/null'));
-        if ($bin === '' || ! is_executable($bin)) {
-            return response()->json(['error' => 'ssh-keyscan is not installed on this server.'], 501);
-        }
-
-        $cmd = escapeshellcmd($bin).' -T 5 -p '.escapeshellarg((string) $port).' '.escapeshellarg($host).' 2>/dev/null';
-        $output = (string) @shell_exec($cmd);
-        $fingerprint = null;
-        foreach (preg_split('/\r?\n/', $output) ?: [] as $line) {
-            $fp = HostKeyDbStore::fingerprintFromKeyscanLine($line);
-            if ($fp !== null) {
-                $fingerprint = $fp;
-                break;
+        // Validate scope strictly against configured jump host IDs (empty = direct).
+        $jumpClaim = null;
+        $jumpScope = '';
+        if ($rawScope !== '') {
+            $jh = app(JumpHostStore::class)->findForUser($user, $rawScope);
+            if ($jh === null) {
+                return response()->json(['error' => 'Invalid jump host scope. Select a configured jump host or Direct.'], 422);
             }
-        }
-        if ($fingerprint === null) {
-            return response()->json(['error' => 'No SSH host key retrieved from '.$host.':'.$port.'.'], 422);
+            $jumpClaim = ['host' => $jh['host'], 'port' => $jh['port']];
+            $jumpScope = $jh['host'].':'.$jh['port'];
         }
 
         $proxyUrl = (string) config('webssh.proxy_internal_url', 'http://127.0.0.1:8765');
+        $approvedBy = (string) ($user?->username ?? 'admin');
+        $jumpAuth = null;
+        if ($jumpClaim !== null) {
+            $jUser = trim((string) $request->input('jump_username', ''));
+            $jPass = (string) $request->input('jump_password', '');
+            if ($jUser === '' || $jPass === '') {
+                return response()->json(['error' => 'Jump host username and password are required to scan through a jump host.'], 422);
+            }
+            $jumpAuth = ['username' => $jUser, 'password' => $jPass];
+        }
+
+        // Primary path: scan directly from the proxy (captures all key types, routes through jump host).
+        try {
+            $resp = Http::timeout(15)
+                ->withHeaders(['X-WebSSH-Internal-Token' => TicketSigner::internalToken()])
+                ->post($proxyUrl.'/internal/hostkeys/scan', [
+                    'host' => $host,
+                    'port' => $port,
+                    'scope' => $jumpScope,
+                    'jump' => $jumpClaim,
+                    'jumpAuth' => $jumpAuth,
+                    'legacy' => filter_var($request->input('legacy', false), FILTER_VALIDATE_BOOLEAN),
+                    'approved_by' => $approvedBy,
+                ]);
+            if ($resp->ok()) {
+                $entry = $resp->json('entry');
+                if (is_array($entry)) {
+                    HostKeyDbStore::syncFromProxy([$entry]);
+                }
+
+                return response()->json([
+                    'ok' => true,
+                    'fingerprint' => (string) ($resp->json('fingerprint') ?? ''),
+                    'fingerprints' => is_array($resp->json('fingerprints')) ? $resp->json('fingerprints') : [],
+                    'entry' => $entry,
+                ], 200);
+            }
+            if ($jumpClaim !== null || $resp->status() !== 404) {
+                return response()->json($resp->json() ?: ['error' => 'Proxy scan failed.'], $resp->status() >= 400 ? $resp->status() : 502);
+            }
+        } catch (Throwable) {
+            if ($jumpClaim !== null) {
+                return response()->json(['error' => 'Proxy unreachable for jump-host key scan.'], 502);
+            }
+        }
+
+        // Fallback for direct scans only: ssh-keyscan requesting all common key types.
+        $bin = trim((string) @shell_exec('command -v ssh-keyscan 2>/dev/null'));
+        if ($bin === '' || ! is_executable($bin)) {
+            return response()->json(['error' => 'Proxy unreachable and ssh-keyscan is not installed on this server.'], 501);
+        }
+
+        $cmd = escapeshellcmd($bin).' -T 5 -t ed25519,ecdsa,rsa -p '.escapeshellarg((string) $port).' '.escapeshellarg($host).' 2>/dev/null';
+        $output = (string) @shell_exec($cmd);
+        $fingerprints = HostKeyDbStore::fingerprintsFromKeyscanOutput($output);
+        if ($fingerprints === []) {
+            return response()->json(['error' => 'No SSH host key retrieved from '.$host.':'.$port.'.'], 422);
+        }
+
         try {
             $resp = Http::timeout(4)
                 ->withHeaders(['X-WebSSH-Internal-Token' => TicketSigner::internalToken()])
                 ->post($proxyUrl.'/internal/hostkeys/seed', [
                     'host' => $host,
                     'port' => $port,
-                    'scope' => $scope,
-                    'fingerprint' => $fingerprint,
-                    'approved_by' => (string) ($user?->username ?? 'admin'),
+                    'scope' => '',
+                    'fingerprint' => $fingerprints[0],
+                    'fingerprints' => $fingerprints,
+                    'approved_by' => $approvedBy,
                 ]);
             if ($resp->ok() && is_array($resp->json('entry'))) {
                 HostKeyDbStore::syncFromProxy([$resp->json('entry')]);
             }
 
-            return response()->json(['ok' => $resp->ok(), 'fingerprint' => $fingerprint, 'entry' => $resp->json('entry')], $resp->status());
+            return response()->json([
+                'ok' => $resp->ok(),
+                'fingerprint' => $fingerprints[0],
+                'fingerprints' => $fingerprints,
+                'entry' => $resp->json('entry'),
+            ], $resp->status());
         } catch (Throwable) {
             return response()->json(['error' => 'Proxy unreachable.'], 502);
         }

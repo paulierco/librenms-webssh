@@ -13,6 +13,7 @@ use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\AuditLogReader;
 use LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore;
 use LibreNMS\Plugins\WebSsh\Services\CredentialBroker;
+use LibreNMS\Plugins\WebSsh\Services\DeviceContext;
 use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
 use LibreNMS\Plugins\WebSsh\Services\KeyVault;
 use LibreNMS\Plugins\WebSsh\Services\SessionInitProfiles;
@@ -87,7 +88,20 @@ final class WebSshDeviceController
             if ($resolvedJump === null) {
                 return response()->json(['error' => 'Selected jump host not found.'], 404);
             }
-            $jumpClaim = ['host' => $resolvedJump['host'], 'port' => $resolvedJump['port']];
+            $jumpClaim = [
+                'host' => $resolvedJump['host'],
+                'port' => $resolvedJump['port'],
+                'scope' => ($resolvedJump['scope'] ?? 'user') === 'global' ? 'global' : 'user',
+            ];
+        }
+
+        // Server-side device-notes acknowledgement enforcement (Issue #19).
+        $ctx = DeviceContext::forDevice($device);
+        if (! empty($ctx['notes_required']) && ! filter_var($request->input('notes_ack', false), FILTER_VALIDATE_BOOLEAN)) {
+            return response()->json([
+                'error' => 'Please acknowledge the device notes before connecting.',
+                'notes_ack_required' => true,
+            ], 422);
         }
 
         $reason = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', (string) $request->input('reason', '')));
@@ -95,33 +109,44 @@ final class WebSshDeviceController
             $reason = substr($reason, 0, 120);
         }
 
-        // Sensitive device group change approval / break-glass enforcement (Issue #11).
+        // Sensitive device group change approval / break-glass enforcement (Issues #11, #18, #19).
         $breakGlass = false;
+        $approvalToConsume = null;
+        $approvalUid = (int) ($user?->user_id ?? $user?->id ?? 0);
         if (ChangeApprovalStore::isSensitiveDevice($device)) {
             $wantBreakGlass = filter_var($request->input('break_glass', false), FILTER_VALIDATE_BOOLEAN);
-            $bgReason = trim((string) $request->input('break_glass_reason', ''));
-            if ($wantBreakGlass && config('webssh.allow_break_glass', true)) {
+            $bgReason = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', (string) $request->input('break_glass_reason', '')));
+            if ($wantBreakGlass) {
+                if (! WebSshPolicy::allows($user, 'break_glass')) {
+                    return response()->json([
+                        'error' => 'Break-glass override is disabled or not permitted for your role.',
+                        'sensitive_device' => true,
+                        'reason_pattern' => (string) config('webssh.sensitive_reason_pattern', '^CHG-\d+'),
+                    ], 403);
+                }
                 if ($bgReason === '') {
                     return response()->json(['error' => 'Break-glass override requires a justification reason.'], 422);
                 }
                 $breakGlass = true;
                 $reason = substr('[BREAK-GLASS] '.$bgReason, 0, 120);
             } else {
+                $pattern = (string) config('webssh.sensitive_reason_pattern', '^CHG-\d+');
                 if (! ChangeApprovalStore::reasonMatchesPattern($reason)) {
                     return response()->json([
-                        'error' => 'This device belongs to a sensitive group. Provide a reason matching '.config('webssh.sensitive_reason_pattern', '^CHG-\d+').' (or use break-glass).',
+                        'error' => 'This device belongs to a sensitive group. Provide a reason matching '.$pattern.(WebSshPolicy::allows($user, 'break_glass') ? ' (or use break-glass).' : '.'),
                         'sensitive_device' => true,
+                        'reason_pattern' => $pattern,
+                        'can_break_glass' => WebSshPolicy::allows($user, 'break_glass'),
                     ], 422);
                 }
                 if (config('webssh.require_second_person', false)) {
                     $approvalStore = app(ChangeApprovalStore::class);
                     $approvalId = trim((string) $request->input('approval_id', ''));
-                    $uid = (int) ($user?->user_id ?? $user?->id ?? 0);
-                    if (! $approvalStore->isApprovedFor($approvalId, (int) $device->device_id, $uid)) {
+                    if (! $approvalStore->isApprovedFor($approvalId, (int) $device->device_id, $approvalUid)) {
                         $pending = $approvalStore->createRequest(
                             (int) $device->device_id,
                             (string) ($device->hostname ?? $target['host']),
-                            $uid,
+                            $approvalUid,
                             (string) ($user?->username ?? 'user'),
                             $reason
                         );
@@ -129,11 +154,25 @@ final class WebSshDeviceController
                         return response()->json([
                             'approval_required' => true,
                             'approval_id' => $pending['id'],
+                            'reused' => ! empty($pending['reused']),
                             'status' => 'pending',
-                            'message' => 'Second-person approval requested (ID: '.$pending['id'].'). Ask an administrator to approve at /plugin/webssh/approvals.',
+                            'message' => (! empty($pending['reused']) ? 'Pending approval already exists' : 'Second-person approval requested').' (ID: '.$pending['id'].'). Ask an administrator to approve at /plugin/webssh/approvals.',
                         ], 202);
                     }
+                    $approvalToConsume = $approvalId;
                 }
+            }
+        }
+
+        $wantBroker = $request->input('saved_key_id', '') === ''
+            && filter_var($request->input('use_broker', false), FILTER_VALIDATE_BOOLEAN)
+            && CredentialBroker::isEnabled();
+        if ($wantBroker) {
+            if (! WebSshPolicy::allows($user, 'broker')) {
+                return response()->json(['error' => 'Brokered credentials are not permitted for your role (WebSshPolicy: broker).'], 403);
+            }
+            if ($jumpClaim !== null && $jumpClaim['scope'] !== 'global') {
+                return response()->json(['error' => 'Personal jump hosts cannot be used with brokered credentials. Select an admin-defined jump host.'], 403);
             }
         }
 
@@ -142,7 +181,7 @@ final class WebSshDeviceController
         $autoPaging = false;
         if ($user !== null) {
             $prefs = app(UserPreferences::class);
-            if ($reqSshUser !== '') {
+            if ($reqSshUser !== '' && ! $wantBroker) {
                 $prefs->rememberDeviceUsername($user, (int) $device->device_id, $reqSshUser);
             }
             $prefs->recordRecentDevice($user, (int) $device->device_id);
@@ -187,15 +226,17 @@ final class WebSshDeviceController
             }
         }
 
-        // Optional pluggable credential broker resolution (Issue #10) — never returns secrets in plaintext.
+        // Optional pluggable credential broker resolution (Issues #10, #17) — never returns secrets in plaintext.
         $credRef = '';
+        $brokered = false;
         $brokerUser = null;
         $brokerPass = null;
-        if ($plainKey === null && filter_var($request->input('use_broker', false), FILTER_VALIDATE_BOOLEAN) && CredentialBroker::isEnabled()) {
+        if ($wantBroker && $plainKey === null) {
             $resolvedCred = app(CredentialBroker::class)->resolve($device, $user);
             if ($resolvedCred === null) {
                 return response()->json(['error' => 'Credential broker returned no credentials for this device.'], 404);
             }
+            $brokered = true;
             $credRef = $resolvedCred['ref'];
             $brokerUser = $resolvedCred['username'] !== '' ? $resolvedCred['username'] : null;
             if ($resolvedCred['private_key'] !== '') {
@@ -203,6 +244,18 @@ final class WebSshDeviceController
             } elseif ($resolvedCred['password'] !== '') {
                 $brokerPass = $resolvedCred['password'];
             }
+        }
+
+        // Consume single-use approval right before minting the ticket (after key/broker checks pass).
+        if ($approvalToConsume !== null && ! app(ChangeApprovalStore::class)->consumeIfApproved($approvalToConsume, (int) $device->device_id, $approvalUid)) {
+            return response()->json([
+                'error' => 'Approval request was already used or has expired. Request a new approval.',
+                'sensitive_device' => true,
+            ], 422);
+        }
+
+        if ($breakGlass) {
+            ChangeApprovalStore::notifyBreakGlass($device, $user, $reason);
         }
 
         $issued = TicketSigner::issue(
@@ -221,6 +274,8 @@ final class WebSshDeviceController
                 'abilities' => WebSshPolicy::ticketAbilities($user),
                 'cmd_policy' => WebSshPolicy::commandPolicyFor($user),
                 'cred_ref' => $credRef,
+                'brokered' => $brokered,
+                'broker_username' => $brokerUser ?? '',
                 'break_glass' => $breakGlass,
             ],
             $secret,

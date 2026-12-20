@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.22.0
+
+> **Security default change (Issue #19):** `WEBSSH_ALLOW_BREAK_GLASS` now defaults to **`false`**. Enable explicitly alongside `WEBSSH_BREAK_GLASS_ROLES` (default: `admin`) if needed.
+
+- **Prevent Brokered Credential Exfiltration via Jump Host (Closes #17):**
+  - Added `broker` ability to `WebSshPolicy` (default: `admin`), checked before `CredentialBroker::resolve()`.
+  - Blocked personal (`user:*`) jump hosts with brokered credentials on both Laravel and proxy sides; proxy never reuses brokered target credentials for any jump host (`sameAsTarget` forced `false` whenever `ticket.brokered` / `ticket.cred_ref` is set).
+  - Signed `broker_username` and `jump.scope` claims into tickets so client-supplied usernames cannot override broker-returned accounts.
+- **Sensitive-Group Enforcement Across Bulk, Break-Glass & Notes Ack (Closes #19):**
+  - Enforced `ChangeApprovalStore::isSensitiveDevice()` in both `WebSshBulkController::run()` and `startJob()`, gated by new `bulk.sensitive` ability (default: `admin`) and reason-pattern check.
+  - Defaulted `WEBSSH_ALLOW_BREAK_GLASS=false`, added `break_glass` ability / `WEBSSH_BREAK_GLASS_ROLES`, and added `ChangeApprovalStore::notifyBreakGlass()` (critical log + optional `WEBSSH_BREAK_GLASS_NOTIFY_EMAIL`).
+  - Enforced `notes_ack` server-side in `WebSshDeviceController::ticket()` when `WEBSSH_REQUIRE_NOTES_ACK=true` and wired `notes_ack` from Device tab and Workspace views.
+- **Proxy Command Policy Line-Editing Hardening (Closes #20):**
+  - Added `filterPolicyInput()` in `proxy/src/ssh-bridge.js` dropping escape sequences (arrows, Home/End, Delete, F-keys) and editing control chars (Tab, Ctrl-A/D/K/W, etc.) while preserving CR/LF/BS/Ctrl-C/Ctrl-U, warning once when dropped, and handling CRLF cleanly.
+  - Applied owner command policy to RW collaborator input as well.
+  - Forced `sftp=false` in ticket abilities (in both `WebSshPolicy` and `proxy/src/ticket.js`) whenever a command policy applies.
+- **Multi-Key Host-Key Pre-Seed & Proxy Jump-Scoped Scan (Closes #21):**
+  - Extended `HostKeyStore` to store and accept multiple pinned fingerprints per `host:port:scope` (`fingerprints` array alongside primary `fingerprint`).
+  - Added `scanHostKeys()` and `POST /internal/hostkeys/scan` in the proxy (probes `ed25519`, `ecdsa`, `rsa` directly or through a jump host).
+  - Validated `scope` strictly against `JumpHostStore` IDs in `WebSshHostKeyController::scan()`, updated the Host Keys pre-seed form with a jump-host `<select>`, and added `ssh-keyscan -t ed25519,ecdsa,rsa` fallback parsing all returned fingerprints via `HostKeyDbStore::fingerprintsFromKeyscanOutput()`.
+
 ## v0.21.0
 
 - **Pluggable Credential Brokering (Closes #10):**
