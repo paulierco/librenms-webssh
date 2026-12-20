@@ -34,7 +34,7 @@ final class WebSshBulkController
     ): mixed {
         $user = $request->user();
         abort_unless(
-            WebSshServiceProvider::isEnabled() && AccessGuard::canUse($user),
+            WebSshServiceProvider::isEnabled() && AccessGuard::canBulk($user),
             403
         );
 
@@ -64,8 +64,32 @@ final class WebSshBulkController
         $groups = [];
         if (class_exists(DeviceGroup::class)) {
             try {
+                $accessibleIds = null;
+                if (! AccessGuard::isAdmin($user) && $user !== null) {
+                    $accQuery = Device::query()->select(['device_id'])->where('disabled', 0);
+                    if (method_exists(Device::class, 'scopeHasAccess')) {
+                        $accQuery->hasAccess($user);
+                        $accessibleIds = array_fill_keys(
+                            $accQuery->pluck('device_id')->map(static fn ($id): int => (int) $id)->all(),
+                            true
+                        );
+                    } else {
+                        $accessibleIds = [];
+                        foreach ($accQuery->get() as $d) {
+                            if (Gate::allows('view', $d)) {
+                                $accessibleIds[(int) $d->device_id] = true;
+                            }
+                        }
+                    }
+                }
                 foreach (DeviceGroup::query()->with(['devices' => static fn ($q) => $q->select('devices.device_id')])->orderBy('name')->get() as $grp) {
                     $ids = $grp->devices->pluck('device_id')->map(static fn ($id): int => (int) $id)->all();
+                    if ($accessibleIds !== null) {
+                        $ids = array_values(array_filter($ids, static fn (int $id): bool => isset($accessibleIds[$id])));
+                        if ($ids === []) {
+                            continue;
+                        }
+                    }
                     $groups[] = [
                         'id' => (int) $grp->id,
                         'name' => (string) $grp->name,
@@ -103,7 +127,7 @@ final class WebSshBulkController
     ): JsonResponse {
         $user = $request->user();
         abort_unless(
-            WebSshServiceProvider::isEnabled() && AccessGuard::canUse($user),
+            WebSshServiceProvider::isEnabled() && AccessGuard::canBulk($user),
             403
         );
 
@@ -193,6 +217,7 @@ final class WebSshBulkController
         // Execute in bounded parallel batches of 5 to avoid sequential PHP-FPM/Nginx timeouts.
         $cmdSummary = substr(str_replace("\n", '; ', $command), 0, 120);
         $actorName = (string) ($user->username ?? 'user');
+        $actorUid = (int) ($user->user_id ?? $user->id ?? 0);
         foreach (array_chunk($jobs, 5) as $batch) {
             $responses = Http::pool(static function (Pool $pool) use (
                 $batch,
@@ -208,7 +233,9 @@ final class WebSshBulkController
                 $command,
                 $jumpClaim,
                 $execMode,
-                $autoDisablePaging
+                $autoDisablePaging,
+                $actorName,
+                $actorUid
             ): array {
                 $reqs = [];
                 foreach ($batch as $idx => $job) {
@@ -233,6 +260,10 @@ final class WebSshBulkController
                             'command' => $command,
                             'jump' => $jumpClaim,
                             'jumpAuth' => ['sameAsTarget' => true],
+                            'actor' => $actorName,
+                            'uid' => $actorUid,
+                            'device_id' => (int) $dev->device_id,
+                            'hostname' => (string) $dev->hostname,
                         ]);
                 }
 

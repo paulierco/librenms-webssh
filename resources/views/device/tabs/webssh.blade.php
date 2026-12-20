@@ -822,6 +822,37 @@
         if (s >= 60) return Math.floor(s / 60) + 'm ' + (s % 60) + 's';
         return s + 's';
     }
+    function cssEsc(v) {
+        return (window.CSS && typeof window.CSS.escape === 'function')
+            ? window.CSS.escape(String(v))
+            : String(v).replace(/["\\]/g, '\\$&');
+    }
+    function copyTextFallback(text) {
+        if (!text) return Promise.resolve(false);
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            return navigator.clipboard.writeText(text).then(() => true).catch(() => execCopy(text));
+        }
+        return Promise.resolve(execCopy(text));
+    }
+    function execCopy(text) {
+        try {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.setAttribute('readonly', '');
+            ta.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0';
+            document.body.appendChild(ta);
+            ta.select();
+            const ok = document.execCommand('copy');
+            ta.remove();
+            return ok;
+        } catch (_) { return false; }
+    }
+    function clearConnectSecrets() {
+        ['wssh-pass', 'wssh-key', 'wssh-passphrase', 'wssh-saved-passphrase', 'wssh-jump-pass', 'wssh-jump-key', 'wssh-jump-passphrase', 'wssh-jump-saved-passphrase'].forEach((id) => {
+            const el = document.getElementById(id);
+            if (el) el.value = '';
+        });
+    }
     function escHtml(v) {
         return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     }
@@ -922,7 +953,7 @@
     let copyOnSelect = serverSettings.copy_on_select !== false;
     let dangerGuard = serverSettings.danger_guard !== false;
     let currentTheme = THEME_PALETTES[serverSettings.theme] ? serverSettings.theme : 'tokyo-night';
-    const DANGER_CMD_RE = /\b(reload|reboot|shutdown|poweroff|halt|write\s+erase|erase\s+startup-config|rm\s+-rf|format\s+|delete\s+\/force|reset-configuration)\b/i;
+    const DANGER_CMD_RE = /\b(reload|reboot|shutdown|poweroff|halt|write\s+erase|erase\s+startup(?:-config)?|format(?:\s+flash|\s+)|\brm\s+-rf|mkfs|dd\s+if=|factory-reset|reset-configuration|delete\s+(?:flash|\/force))\b/i;
 
     let term = null;
     let fitAddon = null;
@@ -1049,7 +1080,7 @@
 
             const tbody = document.querySelector('#wssh-osuser-table tbody');
             tbody?.querySelector('[data-osuser-empty]')?.remove();
-            tbody?.querySelector('[data-osuser-row="' + rule.os + '"]')?.remove();
+            tbody?.querySelector('[data-osuser-row="' + cssEsc(rule.os) + '"]')?.remove();
             if (tbody) {
                 const tr = document.createElement('tr');
                 tr.dataset.osuserRow = rule.os;
@@ -1081,7 +1112,7 @@
                 headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
             });
             if (!resp.ok) return;
-            document.querySelector('[data-osuser-row="' + os + '"]')?.remove();
+            document.querySelector('[data-osuser-row="' + cssEsc(os) + '"]')?.remove();
         } catch (err) {}
     });
 
@@ -1142,8 +1173,8 @@
                 headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
             });
             if (!resp.ok) return;
-            document.querySelector('[data-snippet-row="' + id + '"]')?.remove();
-            customOptGroup?.querySelector('[data-custom-id="' + id + '"]')?.remove();
+            document.querySelector('[data-snippet-row="' + cssEsc(id) + '"]')?.remove();
+            customOptGroup?.querySelector('[data-custom-id="' + cssEsc(id) + '"]')?.remove();
             if (customOptGroup && customOptGroup.children.length === 0) customOptGroup.hidden = true;
         } catch (err) {}
     });
@@ -1203,7 +1234,7 @@
                 headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
             });
             if (!resp.ok) return;
-            document.querySelector('[data-key-row="' + id + '"]')?.remove();
+            document.querySelector('[data-key-row="' + cssEsc(id) + '"]')?.remove();
             savedKeySelect?.querySelector('option[value="' + id + '"]')?.remove();
             jumpSavedKeySelect?.querySelector('option[value="' + id + '"]')?.remove();
         } catch (err) {}
@@ -1253,7 +1284,7 @@
 
             const tbody = document.querySelector('#wssh-jumps-table tbody');
             tbody?.querySelector('[data-jump-empty]')?.remove();
-            tbody?.querySelector('[data-jump-row="' + jh.id + '"]')?.remove();
+            tbody?.querySelector('[data-jump-row="' + cssEsc(jh.id) + '"]')?.remove();
             if (tbody) {
                 const tr = document.createElement('tr');
                 tr.dataset.jumpRow = jh.id;
@@ -1311,7 +1342,7 @@
                 headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
             });
             if (!resp.ok) return;
-            document.querySelector('[data-jump-row="' + id + '"]')?.remove();
+            document.querySelector('[data-jump-row="' + cssEsc(id) + '"]')?.remove();
             if (jumpSelect) {
                 jumpSelect.querySelector('option[value="' + id + '"]')?.remove();
                 if (jumpSelect.value === '') {
@@ -1433,9 +1464,7 @@
         t.onSelectionChange(() => {
             if (!copyOnSelect) return;
             const sel = t.getSelection();
-            if (sel && navigator.clipboard && navigator.clipboard.writeText) {
-                navigator.clipboard.writeText(sel).then(() => flashToast('Copied')).catch(() => {});
-            }
+            if (sel) copyTextFallback(sel).then((ok) => { if (ok) flashToast('Copied'); });
         });
 
         pane.addEventListener('mousedown', () => {
@@ -1757,6 +1786,9 @@
             }
             const text = await navigator.clipboard.readText();
             if (text) {
+                if (dangerGuard && DANGER_CMD_RE.test(text) && !window.confirm('SAFETY GUARD: Clipboard contains a potentially destructive command:\n\n' + text.slice(0, 240) + '\n\nPaste into ' + activeSession.hostname + '?')) {
+                    return;
+                }
                 activeSession.ws.send(JSON.stringify({ type: 'input', data: text }));
                 activeSession.term.focus();
             }
@@ -2045,6 +2077,7 @@
             if (s === activeSession) ws = sock;
 
             sock.onmessage = (ev) => {
+                if (s.ws !== sock) return;
                 let msg;
                 try { msg = JSON.parse(ev.data); } catch { return; }
                 if (msg.type === 'ready') {
@@ -2073,12 +2106,7 @@
                             };
                     }
                     sock.send(JSON.stringify(authPayload));
-                    document.getElementById('wssh-pass').value = '';
-                    if (document.getElementById('wssh-passphrase')) document.getElementById('wssh-passphrase').value = '';
-                    if (document.getElementById('wssh-saved-passphrase')) document.getElementById('wssh-saved-passphrase').value = '';
-                    if (document.getElementById('wssh-jump-pass')) document.getElementById('wssh-jump-pass').value = '';
-                    if (document.getElementById('wssh-jump-passphrase')) document.getElementById('wssh-jump-passphrase').value = '';
-                    if (document.getElementById('wssh-jump-saved-passphrase')) document.getElementById('wssh-jump-saved-passphrase').value = '';
+                    clearConnectSecrets();
                 } else if (msg.type === 'kbd_interactive' && Array.isArray(msg.prompts)) {
                     const header = [msg.name, msg.instructions].filter(Boolean).join('\n');
                     const answers = msg.prompts.map((p) => {
@@ -2128,6 +2156,7 @@
                 } else if (msg.type === 'output' && typeof msg.data === 'string') {
                     s.term.write(msg.data);
                     s.log.push(msg.data.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, ''));
+                    if (s.log.length > 5000) s.log.splice(0, s.log.length - 5000);
                 } else if (msg.type === 'sftp_list' && s === activeSession) {
                     if (sftpPathInput) sftpPathInput.value = msg.path || '.';
                     if (sftpStatusEl) sftpStatusEl.textContent = (msg.entries || []).length + ' item(s) in ' + (msg.path || '.');
@@ -2156,7 +2185,7 @@
                     a.href = URL.createObjectURL(blob);
                     a.download = msg.filename || 'download.bin';
                     a.click();
-                    URL.revokeObjectURL(a.href);
+                    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
                     if (sftpStatusEl) sftpStatusEl.textContent = 'Downloaded ' + (msg.filename || 'file');
                 } else if (msg.type === 'sftp_uploaded' && s === activeSession) {
                     if (sftpStatusEl) sftpStatusEl.textContent = 'Uploaded ' + msg.path + ' (' + msg.size + ' B)';
@@ -2174,10 +2203,12 @@
             };
 
             sock.onerror = () => {
+                if (s.ws !== sock) return;
                 showError('WebSocket connection failed. Verify librenms-webssh-proxy and Nginx/Apache proxy config.');
                 setSessionStatus(s, 'error', 'Connection failed');
             };
             sock.onclose = () => {
+                if (s.ws !== sock) return;
                 if (s.pingTimer) { clearInterval(s.pingTimer); s.pingTimer = null; }
                 if (s.state !== 'error') setSessionStatus(s, 'idle', 'Disconnected');
                 s.ws = null;
@@ -2192,6 +2223,7 @@
                 setTimeout(refreshHistory, 400);
             };
         } catch (err) {
+            clearConnectSecrets();
             showError(err.message || 'Unable to start SSH session.');
             setSessionStatus(s, 'error', 'Error');
         }
@@ -2245,10 +2277,12 @@
         } catch (e) {}
     }
 
+    let watchSeq = 0;
     activeBanner?.addEventListener('click', async (e) => {
         const btn = e.target.closest ? e.target.closest('[data-wssh-watch-live]') : null;
         if (!btn || typeof window.Terminal !== 'function') return;
         closeWatchModal();
+        const mySeq = ++watchSeq;
         const sid = btn.dataset.wsshWatchLive;
         if (watchTitleEl) watchTitleEl.textContent = 'Monitoring: ' + (btn.dataset.label || deviceName);
         if (watchModal) watchModal.style.display = 'flex';
@@ -2272,10 +2306,14 @@
                 method: 'POST',
                 headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
             });
+            if (mySeq !== watchSeq || watchModal.style.display === 'none') return;
             const data = await resp.json();
             if (!resp.ok || !data.ticket) throw new Error('Unable to start watch session');
+            if (mySeq !== watchSeq || watchModal.style.display === 'none') return;
             watchWs = new WebSocket(buildWsUrl(data.ws_path || @json($wsPath), data.ticket));
-            watchWs.onmessage = (ev) => {
+            const sock = watchWs;
+            sock.onmessage = (ev) => {
+                if (watchWs !== sock) return;
                 try {
                     const m = JSON.parse(ev.data);
                     if (m.type === 'output' && typeof m.data === 'string') {
@@ -2286,12 +2324,12 @@
                 } catch {}
             };
         } catch (err) {
-            watchTerm.writeln('\x1b[31mFailed to attach read-only monitor stream.\x1b[0m');
+            if (mySeq === watchSeq && watchTerm) watchTerm.writeln('\x1b[31mFailed to attach read-only monitor stream.\x1b[0m');
         }
     });
 
     pollDeviceActiveSessions();
-    setInterval(pollDeviceActiveSessions, 10000);
+    setInterval(() => { if (!document.hidden) pollDeviceActiveSessions(); }, 10000);
 })();
 </script>
 </x-device.page>

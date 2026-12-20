@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Http;
 use InvalidArgumentException;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
+use LibreNMS\Plugins\WebSsh\Services\AdhocPolicyStore;
 use LibreNMS\Plugins\WebSsh\Services\TicketSigner;
 use LibreNMS\Plugins\WebSsh\WebSshServiceProvider;
 use Throwable;
@@ -89,9 +90,14 @@ final class WebSshShareController
             abort(410, 'This WebSSH share link is invalid or has expired.');
         }
 
-        $device = Device::query()->find((int) $invite['device_id']);
-        if ($device !== null && ! Gate::allows('view', $device)) {
-            abort(403, 'You do not have LibreNMS permission to access this device.');
+        $deviceId = (int) ($invite['device_id'] ?? 0);
+        if ($deviceId <= 0) {
+            abort_unless(app(AdhocPolicyStore::class)->canUser($user), 403, 'You do not have permission to join ad-hoc sessions.');
+        } else {
+            $device = Device::query()->find($deviceId);
+            if ($device === null || ! Gate::allows('view', $device)) {
+                abort(403, 'You do not have LibreNMS permission to access this device.');
+            }
         }
 
         return view('webssh::share.join', [
@@ -117,9 +123,16 @@ final class WebSshShareController
             return response()->json(['error' => 'Share link is invalid or expired.'], 410);
         }
 
-        $device = Device::query()->find((int) $invite['device_id']);
-        if ($device !== null && ! Gate::allows('view', $device)) {
-            return response()->json(['error' => 'You do not have permission to view this device.'], 403);
+        $deviceId = (int) ($invite['device_id'] ?? 0);
+        if ($deviceId <= 0) {
+            if (! app(AdhocPolicyStore::class)->canUser($user)) {
+                return response()->json(['error' => 'You do not have permission to join ad-hoc sessions.'], 403);
+            }
+        } else {
+            $device = Device::query()->find($deviceId);
+            if ($device === null || ! Gate::allows('view', $device)) {
+                return response()->json(['error' => 'You do not have permission to view this device.'], 403);
+            }
         }
 
         $secret = (string) config('webssh.secret', '');

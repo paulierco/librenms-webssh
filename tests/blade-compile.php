@@ -50,6 +50,22 @@ if ($librenmsRoot !== null) {
         } else {
             echo "PASS Blade compiles cleanly: {$rel}\n";
         }
+        // Reject accidental Blade {{ }} echo interpolation compiled inside <script> blocks (catches bug F1).
+        if (preg_match_all('/<script\b[^>]*>([\s\S]*?)<\/script>/i', $compiled, $scriptMatches)) {
+            $scriptLeak = false;
+            foreach ($scriptMatches[1] as $jsBlock) {
+                if (str_contains($jsBlock, '<?php echo e(')) {
+                    $scriptLeak = true;
+                    break;
+                }
+            }
+            if ($scriptLeak) {
+                fwrite(STDERR, "FAIL Blade echoed {{ }} inside <script> in {$rel} (use @{{ }})\n");
+                $failed++;
+            } else {
+                echo "PASS no Blade echo inside <script> in {$rel}\n";
+            }
+        }
     }
 }
 

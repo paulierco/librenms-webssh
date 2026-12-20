@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.15.1
+
+- **Shipped Bugfixes (F1, F2):**
+  - **F1:** Fixed Workspace quick-command `{{var}}` substitution (`cmd.split('@{{' + v + '}}')`) so Blade no longer compiles it into PHP echo inside `<script>`. Added compiled-Blade `<script>` echo regression check in `tests/blade-compile.php`.
+  - **F2:** Fixed Workspace SFTP response handlers to listen for `sftp_file` (`filename`) and `sftp_uploaded` (`path`, `size`) matching the proxy protocol. Added WS protocol-contract test in `proxy/test/proxy.test.js`.
+- **Security & Policy Hardening (S1, S2, S3 & Low):**
+  - **S1:** Restricted device SSH port overrides in `WebSshDeviceController::ticket()` via `TargetResolver::isPortAllowed()` (`WEBSSH_ALLOWED_PORTS`, device's configured port, or admin).
+  - **S2:** Gated Bulk Command Runner with `AccessGuard::canBulk()` (`WEBSSH_ALLOW_BULK` / `WEBSSH_BULK_ROLES`, inheriting `WEBSSH_BROADCAST_ROLES`), and added per-device `bulk_exec` audit records (full command + `stdout_sha256` / `stderr_sha256`) in `audit.jsonl`.
+  - **S3:** Required server-side admin ticket claim (`allow_trust_new_hostkey`) to replace a changed pinned host key even when `WEBSSH_STRICT_HOSTKEY=false`, and logged `hostkey_replaced` audit events for target and jump hosts.
+  - Added `Gate::allows('view', $device)` check on `/active-sessions?device_id=N`, scoped Bulk `DeviceGroup` IDs for non-admins, gated ad-hoc share invites with `AdhocPolicyStore::canUser()`, prevented bulk `keyboard-interactive` from answering OTP/MFA prompts with passwords, added IPv4-mapped IPv6 loopback/metadata unwrapping and IPv6 AAAA DNS resolution in `AdhocPolicyStore`, and moved Eventlog logging after saved-key validation (`WebSSH ticket issued`).
+- **Reliability, Frontend & Deployment (R2–R5 & Low):**
+  - Guarded WebSocket `open`/`message`/`error`/`close` handlers against reconnect races, cleared private key textareas and passwords on send & error, unified danger-command regex (added to Workspace typed input, playbooks, and Device tab Paste button), added plain-HTTP `execCommand('copy')` fallback for copy-on-select and share links, bounded `s.log`, paused polling when tabs are hidden, guarded Watch modal fetch races, escaped `querySelector` IDs with `CSS.escape`, unified theme palettes, delayed `URL.revokeObjectURL`, added `access_log off;` to nginx snippet, hardened systemd unit, linted `scripts/` in CI, and synced `proxy/package.json` version.
+
 ## v0.15.0
 
 - **Admin-Configurable Ad-hoc Quick Connect (`AdhocPolicyStore`, `settings/index.blade.php`, `workspace/index.blade.php`):**

@@ -204,10 +204,12 @@
         } catch (e) {}
     }
 
+    let watchSeq = 0;
     bodyEl.addEventListener('click', async (e) => {
         const watchBtn = e.target.closest ? e.target.closest('[data-wssh-watch]') : null;
         if (watchBtn && typeof window.Terminal === 'function') {
             closeWatch();
+            const mySeq = ++watchSeq;
             const sid = watchBtn.dataset.wsshWatch;
             if (watchTitleEl) watchTitleEl.textContent = 'Watching: ' + (watchBtn.dataset.label || sid);
             if (watchModal) watchModal.style.display = 'flex';
@@ -232,10 +234,14 @@
                     method: 'POST',
                     headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
                 });
+                if (mySeq !== watchSeq || watchModal.style.display === 'none') return;
                 const data = await resp.json();
                 if (!resp.ok || !data.ticket) throw new Error('Unable to start watch session');
-                watchWs = new WebSocket(buildWsUrl(data.ws_path || '/plugin/webssh/ws', data.ticket));
-                watchWs.onmessage = (ev) => {
+                if (mySeq !== watchSeq || watchModal.style.display === 'none') return;
+                const sock = new WebSocket(buildWsUrl(data.ws_path || '/plugin/webssh/ws', data.ticket));
+                watchWs = sock;
+                sock.onmessage = (ev) => {
+                    if (watchWs !== sock) return;
                     try {
                         const m = JSON.parse(ev.data);
                         if (m.type === 'output' && typeof m.data === 'string') {
@@ -246,7 +252,7 @@
                     } catch {}
                 };
             } catch (err) {
-                watchTerm.writeln('\x1b[31mFailed to attach watch stream.\x1b[0m');
+                if (mySeq === watchSeq && watchTerm) watchTerm.writeln('\x1b[31mFailed to attach watch stream.\x1b[0m');
             }
             return;
         }
@@ -269,7 +275,7 @@
 
     document.getElementById('wssh-active-refresh')?.addEventListener('click', loadActive);
     loadActive();
-    setInterval(loadActive, 5000);
+    setInterval(() => { if (!document.hidden) loadActive(); }, 5000);
 })();
 </script>
 @endsection

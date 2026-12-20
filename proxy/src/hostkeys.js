@@ -113,9 +113,9 @@ export class HostKeyStore {
     if (trustNew) {
       this.entries[key] = { fingerprint: fp, first_seen: now, last_seen: now };
       const persisted = this.save();
-      return { status: 'tofu', fingerprint: fp, previousFingerprint: prev, persisted };
+      return { status: 'tofu', fingerprint: fp, previousFingerprint: prev, persisted, replaced: true };
     }
 
-    return { status: 'changed', fingerprint: fp, previousFingerprint: prev, persisted: true };
+    return { status: 'changed', fingerprint: fp, previousFingerprint: prev, persisted: true, replaced: false };
   }
 }

@@ -51,13 +51,20 @@ final class WebSshDeviceController
             return response()->json(['error' => 'No resolvable IP or hostname for this device.'], 422);
         }
 
+        $user = $request->user();
         $port = $target['port'];
         $reqPort = $request->input('port');
         if ($reqPort !== null && $reqPort !== '') {
             if (! is_numeric($reqPort) || (int) $reqPort < 1 || (int) $reqPort > 65535) {
                 return response()->json(['error' => 'Invalid SSH port.'], 422);
             }
-            $port = (int) $reqPort;
+            $requestedPort = (int) $reqPort;
+            if (! TargetResolver::isPortAllowed($requestedPort, (int) $target['port'], $user)) {
+                return response()->json([
+                    'error' => 'TCP port '.$requestedPort.' is not permitted by WEBSSH_ALLOWED_PORTS (configured port: '.$target['port'].').',
+                ], 422);
+            }
+            $port = $requestedPort;
         }
 
         $legacy = $target['legacy'];
@@ -65,7 +72,6 @@ final class WebSshDeviceController
             $legacy = (bool) config('webssh.allow_legacy_crypto', true) && filter_var($request->input('legacy'), FILTER_VALIDATE_BOOLEAN);
         }
 
-        $user = $request->user();
         $secret = (string) config('webssh.secret', '');
         $jumpClaim = null;
         $jumpId = trim((string) $request->input('jump_id', ''));
@@ -99,6 +105,31 @@ final class WebSshDeviceController
         }
         $initCommand = $autoPaging ? SessionInitProfiles::resolve($device->os ?? null) : '';
 
+        // Validate and retrieve saved keys BEFORE issuing ticket / logging Eventlog.
+        $plainKey = null;
+        $savedKeyId = trim((string) $request->input('saved_key_id', ''));
+        if ($savedKeyId !== '') {
+            if (! config('webssh.allow_saved_keys', true)) {
+                return response()->json(['error' => 'Saved SSH keys are disabled.'], 403);
+            }
+            $plainKey = app(KeyVault::class)->retrievePlaintext($user, $savedKeyId);
+            if ($plainKey === null) {
+                return response()->json(['error' => 'Saved SSH key not found.'], 404);
+            }
+        }
+
+        $plainJumpKey = null;
+        $savedJumpKeyId = trim((string) $request->input('saved_jump_key_id', ''));
+        if ($jumpClaim !== null && $savedJumpKeyId !== '') {
+            if (! config('webssh.allow_saved_keys', true)) {
+                return response()->json(['error' => 'Saved SSH keys are disabled.'], 403);
+            }
+            $plainJumpKey = app(KeyVault::class)->retrievePlaintext($user, $savedJumpKeyId);
+            if ($plainJumpKey === null) {
+                return response()->json(['error' => 'Saved jump host SSH key not found.'], 404);
+            }
+        }
+
         $issued = TicketSigner::issue(
             [
                 'uid' => (int) ($user->user_id ?? $user->id ?? 0),
@@ -117,45 +148,22 @@ final class WebSshDeviceController
             (int) config('webssh.ticket_ttl_seconds', 30)
         );
 
-        // Log session start in LibreNMS's native device Eventlog.
+        $sealedKey = $plainKey !== null ? KeyVault::sealForProxy($plainKey, $secret, $issued['jti']) : null;
+        $sealedJumpKey = $plainJumpKey !== null ? KeyVault::sealForProxy($plainJumpKey, $secret, $issued['jti']) : null;
+
+        // Log ticket issuance in LibreNMS's native device Eventlog (actual SSH start is logged by the proxy).
         if (config('webssh.eventlog_enabled', true) && class_exists(Eventlog::class)) {
             try {
                 $via = $jumpClaim !== null ? ' via '.$jumpClaim['host'].':'.$jumpClaim['port'] : '';
                 $reasonPart = $reason !== '' ? ' [Reason: '.$reason.']' : '';
                 Eventlog::log(
-                    'WebSSH session started by '.((string) ($user->username ?? 'user')).' to '.$target['host'].':'.$port.$via.$reasonPart,
+                    'WebSSH ticket issued to '.((string) ($user->username ?? 'user')).' for '.$target['host'].':'.$port.$via.$reasonPart,
                     $device,
                     'webssh'
                 );
             } catch (Throwable) {
                 // Non-fatal if Eventlog schema differs.
             }
-        }
-
-        $sealedKey = null;
-        $savedKeyId = trim((string) $request->input('saved_key_id', ''));
-        if ($savedKeyId !== '') {
-            if (! config('webssh.allow_saved_keys', true)) {
-                return response()->json(['error' => 'Saved SSH keys are disabled.'], 403);
-            }
-            $plainKey = app(KeyVault::class)->retrievePlaintext($user, $savedKeyId);
-            if ($plainKey === null) {
-                return response()->json(['error' => 'Saved SSH key not found.'], 404);
-            }
-            $sealedKey = KeyVault::sealForProxy($plainKey, $secret, $issued['jti']);
-        }
-
-        $sealedJumpKey = null;
-        $savedJumpKeyId = trim((string) $request->input('saved_jump_key_id', ''));
-        if ($jumpClaim !== null && $savedJumpKeyId !== '') {
-            if (! config('webssh.allow_saved_keys', true)) {
-                return response()->json(['error' => 'Saved SSH keys are disabled.'], 403);
-            }
-            $plainJumpKey = app(KeyVault::class)->retrievePlaintext($user, $savedJumpKeyId);
-            if ($plainJumpKey === null) {
-                return response()->json(['error' => 'Saved jump host SSH key not found.'], 404);
-            }
-            $sealedJumpKey = KeyVault::sealForProxy($plainJumpKey, $secret, $issued['jti']);
         }
 
         return response()->json([

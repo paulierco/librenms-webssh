@@ -74,6 +74,18 @@
         leaveBtn.disabled = true;
     }
 
+    function buildWsUrl(wsPath, ticket) {
+        if (/^wss?:\/\//i.test(wsPath)) {
+            const u = new URL(wsPath);
+            u.searchParams.set('ticket', ticket);
+            return u.toString();
+        }
+        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const u = new URL(wsPath, proto + '//' + window.location.host);
+        u.searchParams.set('ticket', ticket);
+        return u.toString();
+    }
+
     joinBtn.addEventListener('click', async () => {
         disconnect();
         joinBtn.disabled = true;
@@ -88,10 +100,11 @@
             const data = await resp.json();
             if (!resp.ok || !data.ticket) throw new Error(data.error || 'Unable to request join');
 
-            const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-            ws = new WebSocket(proto + '//' + window.location.host + (data.ws_path || defaultWsPath) + '?ticket=' + encodeURIComponent(data.ticket));
+            const sock = new WebSocket(buildWsUrl(data.ws_path || defaultWsPath, data.ticket));
+            ws = sock;
             leaveBtn.disabled = false;
-            ws.addEventListener('message', (ev) => {
+            sock.addEventListener('message', (ev) => {
+                if (ws !== sock) return;
                 let msg;
                 try { msg = JSON.parse(ev.data); } catch { return; }
                 if (msg.type === 'collab_waiting') {
@@ -102,7 +115,7 @@
                     term.reset();
                     term.focus();
                     pingTimer = setInterval(() => {
-                        if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'ping' }));
+                        if (ws === sock && sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify({ type: 'ping' }));
                     }, 25000);
                 } else if (msg.type === 'output' && typeof msg.data === 'string') {
                     term.write(msg.data);
@@ -113,7 +126,10 @@
                     disconnect();
                 }
             });
-            ws.addEventListener('close', () => disconnect());
+            sock.addEventListener('close', () => {
+                if (ws !== sock) return;
+                disconnect();
+            });
         } catch (err) {
             statusEl.textContent = 'Failed';
             statusEl.className = 'label label-danger';

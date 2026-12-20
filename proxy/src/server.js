@@ -105,9 +105,44 @@ export function createProxyServer(options = {}) {
         activeBulkCount += 1;
         try {
           const result = await execSshCommand(body, { secret, allowLegacyCrypto, hostKeys, strictHostKey });
+          audit.record({
+            event: 'bulk_exec',
+            uid: Number(body.uid || 0),
+            user: String(body.actor || 'internal'),
+            ssh_user: String(body.username || ''),
+            device_id: Number(body.device_id || 0),
+            hostname: String(body.hostname || body.host || ''),
+            host: String(body.host || ''),
+            port: Number(body.port || 22),
+            jump_host: body.jump && body.jump.host ? `${body.jump.host}:${Number(body.jump.port || 22)}` : null,
+            command: String(body.command || ''),
+            exec_mode: result.exec_mode || String(body.mode || 'exec'),
+            ok: Boolean(result.ok),
+            exit_code: result.exit_code ?? null,
+            truncated: Boolean(result.truncated),
+            duration_ms: Number(result.duration_ms || 0),
+            stdout_bytes: Buffer.byteLength(String(result.stdout || ''), 'utf8'),
+            stdout_sha256: crypto.createHash('sha256').update(String(result.stdout || ''), 'utf8').digest('hex'),
+            stderr_sha256: crypto.createHash('sha256').update(String(result.stderr || ''), 'utf8').digest('hex'),
+            at: new Date().toISOString(),
+          });
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify(result));
         } catch (err) {
+          audit.record({
+            event: 'bulk_exec',
+            uid: Number(body.uid || 0),
+            user: String(body.actor || 'internal'),
+            ssh_user: String(body.username || ''),
+            device_id: Number(body.device_id || 0),
+            hostname: String(body.hostname || body.host || ''),
+            host: String(body.host || ''),
+            port: Number(body.port || 22),
+            command: String(body.command || ''),
+            ok: false,
+            error: err instanceof Error ? err.message : 'Internal exec error',
+            at: new Date().toISOString(),
+          });
           res.writeHead(500, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'Internal exec error' }));
         } finally {

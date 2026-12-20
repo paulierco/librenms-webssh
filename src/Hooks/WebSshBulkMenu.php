@@ -17,7 +17,7 @@ final class WebSshBulkMenu extends \App\Plugins\Hooks\MenuEntryHook
         $current = auth()->user();
 
         return WebSshServiceProvider::isEnabled()
-            && AccessGuard::canUse($current);
+            && AccessGuard::canBulk($current);
     }
 
     public function data(): array

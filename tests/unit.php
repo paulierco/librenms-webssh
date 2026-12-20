@@ -571,4 +571,37 @@ ok($blockedPort, 'v0.15.0 AdhocPolicyStore rejects disallowed TCP ports');
 ok(str_contains($settingsBlade, 'wssh-adhoc-policy-form') && str_contains($wsBlade, 'wssh-ws-adhoc-btn'),
     'v0.15.0 Admin Ad-hoc Policy settings card and Workspace Quick Connect button present');
 
+// 25. v0.15.1: F1/F2 fixes, S1 port allowlist, S2 bulk gate, IPv4-mapped loopback block, R2/R3/R5 hygiene.
+ok(str_contains($wsBlade, "cmd.split('@{{' + v + '}}')") && ! str_contains($wsBlade, "cmd.split('{{' + v + '}}')"),
+    'v0.15.1 F1 workspace quick-command substitution escapes Blade braces');
+ok(str_contains($wsBlade, "msg.type === 'sftp_file'") && str_contains($wsBlade, "msg.type === 'sftp_uploaded'")
+    && ! str_contains($wsBlade, "msg.type === 'sftp_download'") && ! str_contains($wsBlade, "msg.type === 'sftp_upload_ok'"),
+    'v0.15.1 F2 workspace SFTP handlers match proxy message types');
+$GLOBALS['wssh_cfg']['webssh.allowed_ports'] = '22,2222';
+ok(TargetResolver::isPortAllowed(22, 22, $explicitUser)
+    && TargetResolver::isPortAllowed(2222, 22, $explicitUser)
+    && TargetResolver::isPortAllowed(2200, 2200, $explicitUser)
+    && ! TargetResolver::isPortAllowed(3306, 22, $explicitUser)
+    && TargetResolver::isPortAllowed(3306, 22, $admin),
+    'v0.15.1 S1 TargetResolver::isPortAllowed blocks arbitrary port overrides for non-admins');
+$GLOBALS['wssh_cfg']['webssh.broadcast_roles'] = 'admin';
+$GLOBALS['wssh_cfg']['webssh.bulk_roles'] = '';
+ok(AccessGuard::canBulk($admin) && ! AccessGuard::canBulk($explicitUser),
+    'v0.15.1 S2 AccessGuard::canBulk inherits WEBSSH_BROADCAST_ROLES');
+$GLOBALS['wssh_cfg']['webssh.bulk_roles'] = 'netops';
+$GLOBALS['wssh_cfg']['webssh.broadcast_roles'] = 'admin';
+ok(! AccessGuard::canBulk($admin),
+    'v0.15.1 S2 AccessGuard::canBulk honors explicit WEBSSH_BULK_ROLES');
+$GLOBALS['wssh_cfg']['webssh.bulk_roles'] = '';
+$GLOBALS['wssh_cfg']['webssh.broadcast_roles'] = '';
+ok(AdhocPolicyStore::isHardBlockedIp('::ffff:127.0.0.1') && AdhocPolicyStore::isHardBlockedIp('::ffff:169.254.169.254'),
+    'v0.15.1 AdhocPolicyStore hard-blocks IPv4-mapped IPv6 loopback and metadata addresses');
+ok(str_contains($blade, 'if (s.ws !== sock) return;')
+    && str_contains($wsBlade, 'if (s.ws !== ws) return;')
+    && str_contains($wsBlade, 'execCopy(')
+    && str_contains($blade, 'execCopy(')
+    && str_contains($blade, 'clearConnectSecrets')
+    && str_contains($wsBlade, 'clearWorkspaceSecrets'),
+    'v0.15.1 R2/R3/R5 reconnect guards, secret clearing, and plain-HTTP copy fallback present');
+
 echo "All librenms-webssh PHP unit tests passed.\n";

@@ -9,7 +9,7 @@ import WebSocket from 'ws';
 import { AuditLogger, stripAnsi } from '../src/audit.js';
 import { HostKeyStore } from '../src/hostkeys.js';
 import { createProxyServer } from '../src/server.js';
-import { classifySshError, isReadOnlyCommand } from '../src/ssh-bridge.js';
+import { classifySshError, isReadOnlyCommand, isSimplePasswordPrompt } from '../src/ssh-bridge.js';
 import { ReplayGuard, signTicket, unsealKey, verifyTicket } from '../src/ticket.js';
 
 const { Server: SshServer } = ssh2;
@@ -760,4 +760,135 @@ test('collaborative session sharing requires explicit owner approval and support
   assert.equal(isReadOnlyCommand('show version; reboot'), false);
 
   ownerWs.close();
+});
+
+test('WS protocol contract: proxy SFTP/SSH events match both device tab and workspace views', () => {
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..');
+  const deviceBlade = fs.readFileSync(path.join(repoRoot, 'resources/views/device/tabs/webssh.blade.php'), 'utf8');
+  const workspaceBlade = fs.readFileSync(path.join(repoRoot, 'resources/views/workspace/index.blade.php'), 'utf8');
+  const sharedEvents = ['ready', 'connected', 'output', 'hostkey', 'watchers', 'kbd_interactive', 'sftp_list', 'sftp_file', 'sftp_uploaded', 'sftp_error', 'error', 'closed'];
+  for (const evt of sharedEvents) {
+    assert.match(deviceBlade, new RegExp(`msg\\.type === '${evt}'`), `device tab missing handler for ${evt}`);
+    assert.match(workspaceBlade, new RegExp(`msg\\.type === '${evt}'`), `workspace missing handler for ${evt}`);
+  }
+  for (const evt of ['collaborators', 'collab_request', 'diag', 'pong']) {
+    assert.match(workspaceBlade, new RegExp(`msg\\.type === '${evt}'`), `workspace missing handler for ${evt}`);
+  }
+  // Regression guard for F2: ensure legacy wrong names do not return.
+  assert.doesNotMatch(workspaceBlade, /msg\.type === 'sftp_download'/);
+  assert.doesNotMatch(workspaceBlade, /msg\.type === 'sftp_upload_ok'/);
+});
+
+test('S3: non-admin cannot overwrite a changed pinned host key even in non-strict mode; bulk writes audit.jsonl', async (t) => {
+  const { privateKey: key1 } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  const { privateKey: key2 } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-s3-'));
+  const sshServer = new SshServer({ hostKeys: [key2] }, (client) => {
+    client.on('error', () => {});
+    client.on('authentication', (ctx) => ctx.accept());
+    client.on('ready', () => {
+      client.on('session', (accept) => {
+        const session = accept();
+        session.on('exec', (acceptExec) => {
+          const ch = acceptExec();
+          ch.write('ok\n');
+          ch.exit(0);
+          ch.end();
+        });
+      });
+    });
+  });
+  const sshServer2 = new SshServer({ hostKeys: [key2] }, (client) => {
+    client.on('error', () => {});
+    client.on('authentication', (ctx) => ctx.accept());
+    client.on('ready', () => {
+      client.on('session', (accept) => {
+        const session = accept();
+        session.on('exec', (acceptExec) => {
+          const ch = acceptExec();
+          ch.write('ok\n');
+          ch.exit(0);
+          ch.end();
+        });
+      });
+    });
+  });
+  await new Promise((r) => sshServer.listen(0, '127.0.0.1', r));
+  await new Promise((r) => sshServer2.listen(0, '127.0.0.1', r));
+  const sshPort = sshServer.address().port;
+  const sshPort2 = sshServer2.address().port;
+
+  // Pre-seed known_hosts.json with key1 (different from server's key2).
+  const pub1 = crypto.createPublicKey(key1).export({ type: 'pkcs1', format: 'der' });
+  const { HostKeyStore } = await import('../src/hostkeys.js');
+  const seed = new HostKeyStore({ auditDir: tmpDir });
+  seed.verify('127.0.0.1', sshPort, pub1);
+
+  const { httpServer } = createProxyServer({ secret: SECRET, auditDir: tmpDir, recordTranscripts: false, strictHostKey: false });
+  await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
+  const proxyPort = httpServer.address().port;
+  t.after(() => {
+    httpServer.close();
+    sshServer.close();
+    sshServer2.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  // Non-admin ticket (allow_trust_new_hostkey=false) sending trustNewHostKey=true MUST be rejected.
+  const tkt = signTicket({
+    jti: 'jti-s3-nonadmin-1', uid: 2, user: 'alice', device_id: 1,
+    hostname: 'sw1', host: '127.0.0.1', port: sshPort, legacy: false,
+    allow_trust_new_hostkey: false,
+    iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 30,
+  }, SECRET);
+  const ws = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(tkt)}`);
+  const msgs = [];
+  await new Promise((resolve) => {
+    ws.on('message', (raw) => {
+      const m = JSON.parse(raw.toString('utf8'));
+      msgs.push(m);
+      if (m.type === 'ready') {
+        ws.send(JSON.stringify({ type: 'auth', username: 'netops', password: 'pw', trustNewHostKey: true }));
+      } else if (m.type === 'error' || m.type === 'connected') {
+        resolve();
+      }
+    });
+  });
+  ws.close();
+  assert.ok(msgs.some((m) => m.type === 'hostkey' && m.status === 'changed'));
+  assert.ok(msgs.some((m) => m.type === 'error'));
+
+  // Pinned key MUST remain unchanged.
+  const seed2 = new HostKeyStore({ auditDir: tmpDir });
+  assert.equal(seed2.verify('127.0.0.1', sshPort, pub1).status, 'verified', 'pinned key must remain unchanged');
+
+  // Verify keyboard-interactive helper rejects OTP/MFA prompts.
+  assert.equal(isSimplePasswordPrompt([{ prompt: 'Password: ' }]), true);
+  assert.equal(isSimplePasswordPrompt([{ prompt: 'Verification code (OTP): ' }]), false);
+  assert.equal(isSimplePasswordPrompt([{ prompt: 'Password: ' }, { prompt: 'Token: ' }]), false);
+
+  // Bulk exec on a fresh port verifies audit.jsonl records command + stdout_sha256.
+  const execResp = await fetch(`http://127.0.0.1:${proxyPort}/internal/exec`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-WebSSH-Secret': SECRET },
+    body: JSON.stringify({
+      host: '127.0.0.1', port: sshPort2, username: 'netops', password: 'pw',
+      command: 'show version', actor: 'admin', uid: 1, device_id: 1, hostname: 'sw1',
+    }),
+  });
+  assert.equal(execResp.status, 200);
+  const auditLines = fs.readFileSync(path.join(tmpDir, 'audit.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const bulkRec = auditLines.find((r) => r.event === 'bulk_exec');
+  assert.ok(bulkRec, 'expected bulk_exec record in audit.jsonl');
+  assert.equal(bulkRec.command, 'show version');
+  assert.equal(bulkRec.user, 'admin');
+  assert.equal(typeof bulkRec.stdout_sha256, 'string');
 });

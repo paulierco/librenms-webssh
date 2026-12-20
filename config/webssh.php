@@ -22,9 +22,14 @@ return [
     'allow_broadcast' => (bool) env('WEBSSH_ALLOW_BROADCAST', true),
     'broadcast_roles' => (string) env('WEBSSH_BROADCAST_ROLES', ''),
 
-    // Default SSH TCP port and optional per-device override JSON map:
+    // Separate permission control for Bulk Command Runner. When bulk_roles is empty, falls back to broadcast_roles.
+    'allow_bulk' => (bool) env('WEBSSH_ALLOW_BULK', true),
+    'bulk_roles' => (string) env('WEBSSH_BULK_ROLES', ''),
+
+    // Default SSH TCP port, allowed user-requested port overrides (comma-separated), and optional per-device override JSON map:
     // '{"123":{"host":"10.0.0.5","port":2222,"legacy":true},"sw1.example.net":{"port":2200}}'
     'default_port' => (int) env('WEBSSH_DEFAULT_PORT', 22),
+    'allowed_ports' => (string) env('WEBSSH_ALLOWED_PORTS', '22'),
     'device_map' => (string) env('WEBSSH_DEVICE_MAP', '{}'),
 
     // Short-lived ticket lifetime in seconds (clamped 10-120s).

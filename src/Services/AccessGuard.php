@@ -69,6 +69,32 @@ final class AccessGuard
         return false;
     }
 
+    /** Separate permission gate for Bulk Command Runner (inherits WEBSSH_BROADCAST_ROLES if WEBSSH_BULK_ROLES is empty). */
+    public static function canBulk(?object $user): bool
+    {
+        if (! self::canUse($user) || ! (bool) config('webssh.allow_bulk', true)) {
+            return false;
+        }
+        $rolesRaw = trim((string) config('webssh.bulk_roles', ''));
+        if ($rolesRaw === '') {
+            $rolesRaw = trim((string) config('webssh.broadcast_roles', ''));
+        }
+        $roles = self::csvList($rolesRaw);
+        if ($roles === []) {
+            return true;
+        }
+        foreach ($roles as $role) {
+            if (method_exists($user, 'hasRole') && $user->hasRole($role)) {
+                return true;
+            }
+            if ($role === 'admin' && self::isAdmin($user)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /** True when the LibreNMS user is an administrator (can view all users' SSH audit logs). */
     public static function isAdmin(?object $user): bool
     {

@@ -215,9 +215,23 @@ final class AdhocPolicyStore
         } elseif ($dnsResolver !== null) {
             $ips = array_values(array_filter((array) $dnsResolver($host), static fn ($ip): bool => is_string($ip) && filter_var($ip, FILTER_VALIDATE_IP) !== false));
         } else {
-            $resolved = @gethostbynamel($host);
-            if (is_array($resolved)) {
-                $ips = $resolved;
+            if (function_exists('dns_get_record')) {
+                $recs = @dns_get_record($host, DNS_A | DNS_AAAA);
+                if (is_array($recs)) {
+                    foreach ($recs as $rec) {
+                        if (! empty($rec['ip']) && is_string($rec['ip'])) {
+                            $ips[] = $rec['ip'];
+                        } elseif (! empty($rec['ipv6']) && is_string($rec['ipv6'])) {
+                            $ips[] = $rec['ipv6'];
+                        }
+                    }
+                }
+            }
+            if ($ips === []) {
+                $resolved = @gethostbynamel($host);
+                if (is_array($resolved)) {
+                    $ips = $resolved;
+                }
             }
         }
 
@@ -268,6 +282,15 @@ final class AdhocPolicyStore
 
     public static function isHardBlockedIp(string $ip): bool
     {
+        // Unwrap IPv4-mapped IPv6 addresses (e.g. ::ffff:127.0.0.1, ::ffff:7f00:1) so IPv4 blocks always apply.
+        $bin = @inet_pton($ip);
+        if ($bin !== false && strlen($bin) === 16 && substr($bin, 0, 12) === "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff") {
+            $mappedV4 = @inet_ntop(substr($bin, 12, 4));
+            if (is_string($mappedV4)) {
+                return self::isHardBlockedIp($mappedV4);
+            }
+        }
+
         foreach (['127.0.0.0/8', '169.254.0.0/16', '0.0.0.0/8', '::1/128', '::/128', 'fe80::/10'] as $blocked) {
             if (self::ipMatchesCidr($ip, $blocked)) {
                 return true;

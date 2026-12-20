@@ -16,8 +16,15 @@ RestartSec=3
 # Hardening
 NoNewPrivileges=true
 PrivateTmp=true
+PrivateDevices=true
 ProtectSystem=strict
 ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictNamespaces=true
+SystemCallFilter=@system-service
 ReadWritePaths=/var/log/librenms-webssh
 CapabilityBoundingSet=
 RestrictAddressFamilies=AF_INET AF_INET6

@@ -273,7 +273,7 @@
             return;
         }
         const cmd = document.getElementById('wssh-bulk-cmd').value.trim();
-        const dangerRe = /\b(reload|reboot|shutdown|write\s+erase|erase\s+startup-config|rm\s+-rf|reset-configuration)\b/i;
+        const dangerRe = /\b(reload|reboot|shutdown|write\s+erase|erase\s+startup(?:-config)?|format(?:\s+flash|\s+)|\brm\s+-rf|mkfs|dd\s+if=|factory-reset|reset-configuration|delete\s+(?:flash|\/force))\b/i;
         if (dangerRe.test(cmd) && !window.confirm('WARNING: This command looks destructive and will run on ' + deviceIds.length + ' device(s):\n\n' + cmd + '\n\nContinue?')) {
             return;
         }
@@ -327,6 +327,10 @@
             if (errEl) { errEl.textContent = err.message || 'Execution failed'; errEl.hidden = false; }
             if (statusEl) statusEl.textContent = '';
         } finally {
+            ['wssh-bulk-pass', 'wssh-bulk-privkey', 'wssh-bulk-passphrase'].forEach((id) => {
+                const el = document.getElementById(id);
+                if (el) el.value = '';
+            });
             runBtn.disabled = false;
         }
     });
@@ -341,7 +345,7 @@
         a.href = URL.createObjectURL(blob);
         a.download = 'webssh-bulk-' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.txt';
         a.click();
-        URL.revokeObjectURL(a.href);
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     });
 })();
 </script>

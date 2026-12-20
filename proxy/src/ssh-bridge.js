@@ -13,6 +13,15 @@ export function isReadOnlyCommand(cmd) {
   return /^(show|display|get|cat|uname|uptime|whoami|id|df|free|ls|ps|ip\s+(addr|route|link|neigh|br)|\/system\s+\S+\s+print|\/interface\s+.*print|\/ip\s+.*print|\/log\s+print)\b/i.test(c);
 }
 
+export function isSimplePasswordPrompt(prompts) {
+  if (!Array.isArray(prompts) || prompts.length !== 1) return false;
+  const text = String(prompts[0]?.prompt || '');
+  if (/(otp|token|code|verification|duo|2fa|mfa|authenticator|new\s+password|retype|confirm|challenge)/i.test(text)) {
+    return false;
+  }
+  return /(password|passcode)/i.test(text);
+}
+
 export function classifySshError(message) {
   const m = String(message || '').toLowerCase();
   if (m.includes('no matching host key') || m.includes('no matching key exchange') || m.includes('no matching cipher') || m.includes('handshake failed')) {
@@ -211,15 +220,6 @@ export function attachSshBridge(ws, ticket, options) {
         sendJson(cw, { type: 'output', data: str });
       }
     }
-  };
-
-  const isSimplePasswordPrompt = (prompts) => {
-    if (!Array.isArray(prompts) || prompts.length !== 1) return false;
-    const text = String(prompts[0]?.prompt || '');
-    if (/(otp|token|code|verification|duo|2fa|mfa|authenticator|new\s+password|retype|confirm|challenge)/i.test(text)) {
-      return false;
-    }
-    return /(password|passcode)/i.test(text);
   };
 
   const handleKeyboardInteractive = (name, instructions, prompts, finish, fallbackPass) => {
@@ -497,7 +497,7 @@ export function attachSshBridge(ws, ticket, options) {
       const cols = clampDim(msg.cols, 120, 20, 400);
       const rows = clampDim(msg.rows, 32, 5, 160);
 
-      const trustNewHostKey = Boolean(msg.trustNewHostKey) && (!options.strictHostKey || Boolean(ticket.allow_trust_new_hostkey));
+      const trustNewHostKey = Boolean(msg.trustNewHostKey) && Boolean(ticket.allow_trust_new_hostkey);
       ssh = new SshClient();
       const connectCfg = {
         host: ticket.host,
@@ -510,6 +510,23 @@ export function attachSshBridge(ws, ticket, options) {
         hostVerifier: (keyMaterial) => {
           if (!options.hostKeys) return true;
           const res = options.hostKeys.verify(ticket.host, ticket.port, keyMaterial, trustNewHostKey, jumpHostLabel || '');
+          if (res.replaced) {
+            options.audit?.record({
+              event: 'hostkey_replaced',
+              session_id: sessionId,
+              uid: ticket.uid,
+              user: ticket.user,
+              device_id: ticket.device_id,
+              hostname: ticket.hostname,
+              host: ticket.host,
+              port: ticket.port,
+              scope: jumpHostLabel || 'target',
+              previous_fingerprint: res.previousFingerprint,
+              new_fingerprint: res.fingerprint,
+              persisted: res.persisted,
+              at: new Date().toISOString(),
+            });
+          }
           sendJson(ws, {
             type: 'hostkey',
             status: res.status,
@@ -757,6 +774,23 @@ export function attachSshBridge(ws, ticket, options) {
           hostVerifier: (keyMaterial) => {
             if (!options.hostKeys) return true;
             const res = options.hostKeys.verify(ticket.jump.host, ticket.jump.port, keyMaterial, trustNewHostKey, 'jump');
+            if (res.replaced) {
+              options.audit?.record({
+                event: 'hostkey_replaced',
+                session_id: sessionId,
+                uid: ticket.uid,
+                user: ticket.user,
+                device_id: ticket.device_id,
+                hostname: ticket.hostname,
+                host: ticket.jump.host,
+                port: ticket.jump.port,
+                scope: 'jump',
+                previous_fingerprint: res.previousFingerprint,
+                new_fingerprint: res.fingerprint,
+                persisted: res.persisted,
+                at: new Date().toISOString(),
+              });
+            }
             if (res.status === 'error') {
               sendJson(ws, { type: 'error', message: `Jump host key verification error: ${res.error}` });
               return false;
@@ -1244,7 +1278,14 @@ export function execSshCommand(params, options = {}) {
       });
     };
 
-    ssh.on('keyboard-interactive', (_n, _i, _l, prompts, done) => done(prompts.map(() => password)));
+    ssh.on('keyboard-interactive', (_n, _i, _l, prompts, done) => {
+      if (password && isSimplePasswordPrompt(prompts)) {
+        done([password]);
+      } else {
+        done([]);
+        finish({ ok: false, exit_code: null, stdout, stderr: 'Interactive MFA/OTP prompt is not supported in bulk mode.' });
+      }
+    });
     ssh.on('error', (err) => finish({ ok: false, exit_code: null, stdout, stderr: err.message }));
     ssh.on('ready', () => {
       if (execMode === 'shell') {
@@ -1328,7 +1369,14 @@ export function execSshCommand(params, options = {}) {
       if (params.legacy && options.allowLegacyCrypto !== false) {
         jCfg.algorithms = MODERN_AND_LEGACY_ALGORITHMS;
       }
-      jumpSsh.on('keyboard-interactive', (_n, _i, _l, prompts, done) => done(prompts.map(() => jPass)));
+      jumpSsh.on('keyboard-interactive', (_n, _i, _l, prompts, done) => {
+        if (jPass && isSimplePasswordPrompt(prompts)) {
+          done([jPass]);
+        } else {
+          done([]);
+          finish({ ok: false, exit_code: null, stdout, stderr: 'Jump host interactive MFA/OTP prompt is not supported in bulk mode.' });
+        }
+      });
       jumpSsh.on('error', (err) => finish({ ok: false, exit_code: null, stdout, stderr: `Jump error: ${err.message}` }));
       jumpSsh.on('ready', () => {
         jumpSsh.forwardOut('127.0.0.1', 0, params.host, Number(params.port || 22), (fErr, chan) => {

@@ -110,9 +110,32 @@ final class TargetResolver
         return null;
     }
 
-    private static function clampPort(int $port): int
+    public static function clampPort(int $port): int
     {
         return ($port >= 1 && $port <= 65535) ? $port : 22;
+    }
+
+    /**
+     * Check whether a user-requested SSH port override is allowed on a LibreNMS device ticket.
+     * Always allows the device's configured target port (WEBSSH_DEVICE_MAP / WEBSSH_DEFAULT_PORT),
+     * ports listed in WEBSSH_ALLOWED_PORTS, or LibreNMS admins.
+     */
+    public static function isPortAllowed(int $port, int $targetPort, ?object $user): bool
+    {
+        if ($port < 1 || $port > 65535) {
+            return false;
+        }
+        if ($port === $targetPort || AccessGuard::isAdmin($user)) {
+            return true;
+        }
+        $raw = (string) config('webssh.allowed_ports', '22');
+        foreach (preg_split('/[\s,;]+/', trim($raw)) ?: [] as $part) {
+            if ($part !== '' && ctype_digit($part) && (int) $part === $port) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** @return array<string,mixed> */

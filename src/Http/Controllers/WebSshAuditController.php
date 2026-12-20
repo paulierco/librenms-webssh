@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace LibreNMS\Plugins\WebSsh\Http\Controllers;
 
+use App\Models\Device;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Http;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\AuditLogReader;
@@ -92,6 +94,8 @@ final class WebSshAuditController
             $deviceIdFilter = $request->query('device_id');
             if ($deviceIdFilter !== null && is_numeric($deviceIdFilter) && (int) $deviceIdFilter > 0) {
                 $targetDevId = (int) $deviceIdFilter;
+                $device = Device::query()->find($targetDevId);
+                abort_unless($device !== null && Gate::allows('view', $device), 403);
                 $sessions = array_values(array_filter(
                     $sessions,
                     static fn (array $s): bool => (int) ($s['device_id'] ?? 0) === $targetDevId
