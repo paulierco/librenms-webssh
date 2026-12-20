@@ -311,6 +311,7 @@ export function attachSshBridge(ws, ticket, options) {
     } catch {}
     const endedMs = Date.now();
     options.audit?.record({
+      event: 'session_end',
       session_id: sessionId,
       uid: ticket.uid,
       user: ticket.user,
@@ -588,6 +589,24 @@ export function attachSshBridge(ws, ticket, options) {
           reason: reasonLabel,
           started_at: startedAt,
         }) || transcript;
+
+        options.audit?.record({
+          event: 'session_start',
+          session_id: sessionId,
+          uid: ticket.uid,
+          user: ticket.user,
+          ssh_user: sshUser || null,
+          device_id: ticket.device_id,
+          ad_hoc: Boolean(ticket.ad_hoc),
+          hostname: ticket.hostname,
+          host: ticket.host,
+          port: ticket.port,
+          jump_host: jumpHostLabel,
+          reason: reasonLabel,
+          auth_method: authMethod,
+          started_at: startedAt,
+          at: new Date().toISOString(),
+        });
 
         ssh.shell({ term: 'xterm-256color', cols, rows }, (err, sh) => {
           if (err) {
@@ -1027,6 +1046,22 @@ export function attachSshBridge(ws, ticket, options) {
             return;
           }
           if (stats.size > MAX_SFTP_BYTES) {
+            options.audit?.record({
+              event: 'sftp_download',
+              session_id: sessionId,
+              uid: ticket.uid,
+              user: ticket.user,
+              ssh_user: sshUser || null,
+              device_id: ticket.device_id,
+              hostname: ticket.hostname,
+              host: ticket.host,
+              port: ticket.port,
+              path: filePath,
+              size: Number(stats.size || 0),
+              ok: false,
+              error: 'exceeds_limit',
+              at: new Date().toISOString(),
+            });
             sendJson(ws, { type: 'sftp_error', message: 'File exceeds 10 MB SFTP download limit.' });
             return;
           }
@@ -1040,6 +1075,22 @@ export function attachSshBridge(ws, ticket, options) {
             if (total > MAX_SFTP_BYTES) {
               aborted = true;
               try { rs.destroy(); } catch {}
+              options.audit?.record({
+                event: 'sftp_download',
+                session_id: sessionId,
+                uid: ticket.uid,
+                user: ticket.user,
+                ssh_user: sshUser || null,
+                device_id: ticket.device_id,
+                hostname: ticket.hostname,
+                host: ticket.host,
+                port: ticket.port,
+                path: filePath,
+                size: total,
+                ok: false,
+                error: 'exceeds_limit',
+                at: new Date().toISOString(),
+              });
               sendJson(ws, { type: 'sftp_error', message: 'File exceeded 10 MB SFTP download limit during transfer.' });
               return;
             }
@@ -1048,16 +1099,48 @@ export function attachSshBridge(ws, ticket, options) {
           rs.on('error', (rErr) => {
             if (aborted) return;
             aborted = true;
+            options.audit?.record({
+              event: 'sftp_download',
+              session_id: sessionId,
+              uid: ticket.uid,
+              user: ticket.user,
+              ssh_user: sshUser || null,
+              device_id: ticket.device_id,
+              hostname: ticket.hostname,
+              host: ticket.host,
+              port: ticket.port,
+              path: filePath,
+              size: total,
+              ok: false,
+              error: String(rErr.message || 'read_error').slice(0, 200),
+              at: new Date().toISOString(),
+            });
             sendJson(ws, { type: 'sftp_error', message: `Download failed: ${rErr.message}` });
           });
           rs.on('end', () => {
             if (aborted) return;
             const filename = filePath.split('/').filter(Boolean).pop() || 'download.bin';
+            const dataBuf = Buffer.concat(chunks);
+            options.audit?.record({
+              event: 'sftp_download',
+              session_id: sessionId,
+              uid: ticket.uid,
+              user: ticket.user,
+              ssh_user: sshUser || null,
+              device_id: ticket.device_id,
+              hostname: ticket.hostname,
+              host: ticket.host,
+              port: ticket.port,
+              path: filePath,
+              size: dataBuf.length,
+              ok: true,
+              at: new Date().toISOString(),
+            });
             sendJson(ws, {
               type: 'sftp_file',
               path: filePath,
               filename,
-              data: Buffer.concat(chunks).toString('base64'),
+              data: dataBuf.toString('base64'),
             });
             resetIdle();
           });
@@ -1073,6 +1156,22 @@ export function attachSshBridge(ws, ticket, options) {
         return;
       }
       if (buf.length > MAX_SFTP_BYTES) {
+        options.audit?.record({
+          event: 'sftp_upload',
+          session_id: sessionId,
+          uid: ticket.uid,
+          user: ticket.user,
+          ssh_user: sshUser || null,
+          device_id: ticket.device_id,
+          hostname: ticket.hostname,
+          host: ticket.host,
+          port: ticket.port,
+          path: filePath,
+          size: buf.length,
+          ok: false,
+          error: 'exceeds_limit',
+          at: new Date().toISOString(),
+        });
         sendJson(ws, { type: 'sftp_error', message: 'File exceeds 10 MB SFTP upload limit.' });
         return;
       }
@@ -1086,11 +1185,42 @@ export function attachSshBridge(ws, ticket, options) {
         wsStream.on('error', (wErr) => {
           if (uploadDone) return;
           uploadDone = true;
+          options.audit?.record({
+            event: 'sftp_upload',
+            session_id: sessionId,
+            uid: ticket.uid,
+            user: ticket.user,
+            ssh_user: sshUser || null,
+            device_id: ticket.device_id,
+            hostname: ticket.hostname,
+            host: ticket.host,
+            port: ticket.port,
+            path: filePath,
+            size: buf.length,
+            ok: false,
+            error: String(wErr.message || 'write_error').slice(0, 200),
+            at: new Date().toISOString(),
+          });
           sendJson(ws, { type: 'sftp_error', message: `Upload failed: ${wErr.message}` });
         });
         wsStream.on('close', () => {
           if (uploadDone) return;
           uploadDone = true;
+          options.audit?.record({
+            event: 'sftp_upload',
+            session_id: sessionId,
+            uid: ticket.uid,
+            user: ticket.user,
+            ssh_user: sshUser || null,
+            device_id: ticket.device_id,
+            hostname: ticket.hostname,
+            host: ticket.host,
+            port: ticket.port,
+            path: filePath,
+            size: buf.length,
+            ok: true,
+            at: new Date().toISOString(),
+          });
           sendJson(ws, { type: 'sftp_uploaded', path: filePath, size: buf.length });
           resetIdle();
         });

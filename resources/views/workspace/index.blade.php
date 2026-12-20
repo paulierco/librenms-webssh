@@ -500,6 +500,7 @@
 <script src="{{ route('webssh.asset', ['file' => 'xterm.min.js']) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'xterm-addon-fit.min.js']) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'xterm-addon-search.min.js']) }}"></script>
+<script src="{{ route('webssh.asset', ['file' => 'webssh-common.js']) }}?v=0.16.0"></script>
 <script>
 (function () {
     'use strict';
@@ -536,51 +537,12 @@
     const recentsList = @json($recents);
     let savedWorkspaces = @json($workspaces);
 
-    const THEME_PALETTES = {
-        'tokyo-night': { background: '#151921', foreground: '#dce4f0', cursor: '#58a6ff', selectionBackground: 'rgba(88, 166, 255, 0.35)' },
-        'iterm2-dark': {
-            background: '#15191f', foreground: '#dcdcdc', cursor: '#ffffff', cursorAccent: '#000000',
-            selectionBackground: '#b3d7ff', selectionForeground: '#000000',
-            black: '#14191e', red: '#b43c2a', green: '#00c200', yellow: '#c7c400', blue: '#2744c7', magenta: '#c040be', cyan: '#00c5c7', white: '#c7c7c7',
-            brightBlack: '#686868', brightRed: '#dd7975', brightGreen: '#58e790', brightYellow: '#ece100', brightBlue: '#a7abf2', brightMagenta: '#e17ee1', brightCyan: '#60fdff', brightWhite: '#ffffff',
-        },
-        'classic-black': { background: '#000000', foreground: '#e5e5e5', cursor: '#00ff00', selectionBackground: 'rgba(255, 255, 255, 0.25)' },
-        'solarized-dark': { background: '#002b36', foreground: '#93a1a1', cursor: '#268bd2', selectionBackground: 'rgba(38, 139, 210, 0.35)' },
-        'light': { background: '#ffffff', foreground: '#1f2d42', cursor: '#286fbc', selectionBackground: 'rgba(40, 111, 188, 0.22)' },
-    };
-    const DANGER_RE = /\b(reload|reboot|shutdown|poweroff|halt|write\s+erase|erase\s+startup(?:-config)?|format(?:\s+flash|\s+)|\brm\s+-rf|mkfs|dd\s+if=|factory-reset|reset-configuration|delete\s+(?:flash|\/force))\b/i;
-
-    function copyTextFallback(text) {
-        if (!text) return Promise.resolve(false);
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-            return navigator.clipboard.writeText(text).then(() => true).catch(() => execCopy(text));
-        }
-        return Promise.resolve(execCopy(text));
-    }
-    function execCopy(text) {
-        try {
-            const ta = document.createElement('textarea');
-            ta.value = text;
-            ta.setAttribute('readonly', '');
-            ta.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0';
-            document.body.appendChild(ta);
-            ta.select();
-            const ok = document.execCommand('copy');
-            ta.remove();
-            return ok;
-        } catch (_) { return false; }
-    }
-    function buildWsUrl(wsPath, ticket) {
-        if (/^wss?:\/\//i.test(wsPath)) {
-            const u = new URL(wsPath);
-            u.searchParams.set('ticket', ticket);
-            return u.toString();
-        }
-        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const u = new URL(wsPath, proto + '//' + window.location.host);
-        u.searchParams.set('ticket', ticket);
-        return u.toString();
-    }
+    const WSSH = window.WebSshCommon;
+    const THEME_PALETTES = WSSH.THEME_PALETTES;
+    const DANGER_RE = WSSH.DANGER_RE;
+    const copyTextFallback = WSSH.copyText;
+    const execCopy = WSSH.execCopy;
+    const buildWsUrl = WSSH.buildWsUrl;
 
     let currentFontSize = Number(serverSettings.font_size || 13);
     const scrollbackLines = Number(serverSettings.scrollback || 20000);
@@ -754,9 +716,7 @@
         toastTimer = setTimeout(() => toastEl.classList.remove('is-visible'), 2600);
     }
 
-    function escapeHtml(s) {
-        return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-    }
+    const escapeHtml = WSSH.escHtml;
 
     function getActive() {
         return sessions.find(s => s.id === activeId) || null;
@@ -1658,11 +1618,7 @@
     }
 
     function clearWorkspaceSecrets() {
-        const ids = ['wssh-ws-pass', 'wssh-ws-pem', 'wssh-ws-passphrase', 'wssh-ws-jump-pass'];
-        ids.forEach((id) => {
-            const el = document.getElementById(id);
-            if (el) el.value = '';
-        });
+        WSSH.clearInputs(['wssh-ws-pass', 'wssh-ws-pem', 'wssh-ws-passphrase', 'wssh-ws-jump-pass']);
     }
 
     // SFTP helpers

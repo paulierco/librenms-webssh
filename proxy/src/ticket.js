@@ -110,7 +110,17 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
   if (!Number.isFinite(exp) || exp <= nowSec || (iat > 0 && iat > nowSec + 30)) {
     throw new Error('Ticket expired');
   }
-  if (payload.mode === 'collab') {
+  const typ = typeof payload.typ === 'string' ? payload.typ : null;
+  if (typ === 'share_invite' || payload.mode === 'share_invite') {
+    throw new Error('Share invite tokens cannot be used directly on WebSocket');
+  }
+  if (typ !== null && !['ssh', 'watch', 'collab'].includes(typ)) {
+    throw new Error('Invalid ticket type');
+  }
+  if (payload.mode === 'collab' || typ === 'collab') {
+    if (typ !== null && typ !== 'collab') {
+      throw new Error('Ticket type mismatch');
+    }
     const collabSessionId = typeof payload.collab_session_id === 'string' ? payload.collab_session_id.trim() : '';
     if (!/^[a-f0-9-]{16,64}$/i.test(collabSessionId)) {
       throw new Error('Invalid collab session id');
@@ -125,6 +135,7 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
       throw new Error('Ticket already used');
     }
     return {
+      typ: 'collab',
       mode: 'collab',
       jti: payload.jti,
       uid: Number(payload.uid ?? 0),
@@ -136,7 +147,10 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
     };
   }
 
-  if (payload.mode === 'watch') {
+  if (payload.mode === 'watch' || typ === 'watch') {
+    if (typ !== null && typ !== 'watch') {
+      throw new Error('Ticket type mismatch');
+    }
     const watchSessionId = typeof payload.watch_session_id === 'string' ? payload.watch_session_id.trim() : '';
     if (!/^[a-f0-9-]{16,64}$/i.test(watchSessionId)) {
       throw new Error('Invalid watch session id');
@@ -151,6 +165,7 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
       throw new Error('Ticket already used');
     }
     return {
+      typ: 'watch',
       mode: 'watch',
       jti: payload.jti,
       uid: Number(payload.uid ?? 0),
@@ -160,6 +175,9 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
     };
   }
 
+  if (payload.mode !== undefined && payload.mode !== 'ssh') {
+    throw new Error('Ticket mode mismatch');
+  }
   const port = Number(payload.port ?? 22);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error('Invalid target port');
@@ -195,6 +213,7 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
     : '';
 
   return {
+    typ: 'ssh',
     jti: payload.jti,
     uid: Number(payload.uid ?? 0),
     user: String(payload.user).slice(0, 128),

@@ -22,6 +22,7 @@ use LibreNMS\Plugins\WebSsh\Services\TicketSigner;
 use LibreNMS\Plugins\WebSsh\Services\TroubleshootingPlaybooks;
 use LibreNMS\Plugins\WebSsh\Services\UserPreferences;
 use LibreNMS\Plugins\WebSsh\WebSshServiceProvider;
+use RuntimeException;
 use Throwable;
 
 final class WebSshWorkspaceController
@@ -478,6 +479,38 @@ final class WebSshWorkspaceController
             $jumpClaim = ['host' => $resolvedJump['host'], 'port' => $resolvedJump['port']];
         }
 
+        $plainKey = null;
+        $savedKeyId = trim((string) $request->input('saved_key_id', ''));
+        if ($savedKeyId !== '') {
+            if (! config('webssh.allow_saved_keys', true)) {
+                return response()->json(['error' => 'Saved SSH keys are disabled.'], 403);
+            }
+            try {
+                $plainKey = $vault->retrievePlaintext($user, $savedKeyId);
+            } catch (RuntimeException $e) {
+                return response()->json(['error' => $e->getMessage()], 422);
+            }
+            if ($plainKey === null) {
+                return response()->json(['error' => 'Saved SSH key not found.'], 404);
+            }
+        }
+
+        $plainJumpKey = null;
+        $savedJumpKeyId = trim((string) $request->input('saved_jump_key_id', ''));
+        if ($jumpClaim !== null && $savedJumpKeyId !== '') {
+            if (! config('webssh.allow_saved_keys', true)) {
+                return response()->json(['error' => 'Saved SSH keys are disabled.'], 403);
+            }
+            try {
+                $plainJumpKey = $vault->retrievePlaintext($user, $savedJumpKeyId);
+            } catch (RuntimeException $e) {
+                return response()->json(['error' => $e->getMessage()], 422);
+            }
+            if ($plainJumpKey === null) {
+                return response()->json(['error' => 'Saved jump host SSH key not found.'], 404);
+            }
+        }
+
         $issued = TicketSigner::issue(
             [
                 'uid' => (int) ($user->user_id ?? $user->id ?? 0),
@@ -496,31 +529,8 @@ final class WebSshWorkspaceController
             (int) config('webssh.ticket_ttl_seconds', 30)
         );
 
-        $sealedKey = null;
-        $savedKeyId = trim((string) $request->input('saved_key_id', ''));
-        if ($savedKeyId !== '') {
-            if (! config('webssh.allow_saved_keys', true)) {
-                return response()->json(['error' => 'Saved SSH keys are disabled.'], 403);
-            }
-            $plainKey = $vault->retrievePlaintext($user, $savedKeyId);
-            if ($plainKey === null) {
-                return response()->json(['error' => 'Saved SSH key not found.'], 404);
-            }
-            $sealedKey = KeyVault::sealForProxy($plainKey, $secret, $issued['jti']);
-        }
-
-        $sealedJumpKey = null;
-        $savedJumpKeyId = trim((string) $request->input('saved_jump_key_id', ''));
-        if ($jumpClaim !== null && $savedJumpKeyId !== '') {
-            if (! config('webssh.allow_saved_keys', true)) {
-                return response()->json(['error' => 'Saved SSH keys are disabled.'], 403);
-            }
-            $plainJumpKey = $vault->retrievePlaintext($user, $savedJumpKeyId);
-            if ($plainJumpKey === null) {
-                return response()->json(['error' => 'Saved jump host SSH key not found.'], 404);
-            }
-            $sealedJumpKey = KeyVault::sealForProxy($plainJumpKey, $secret, $issued['jti']);
-        }
+        $sealedKey = $plainKey !== null ? KeyVault::sealForProxy($plainKey, $secret, $issued['jti']) : null;
+        $sealedJumpKey = $plainJumpKey !== null ? KeyVault::sealForProxy($plainJumpKey, $secret, $issued['jti']) : null;
 
         return response()->json([
             'ticket' => $issued['ticket'],

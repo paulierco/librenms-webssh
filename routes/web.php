@@ -18,6 +18,7 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->name('device.webssh');
 
     Route::post('/device/{device}/webssh/ticket', [WebSshDeviceController::class, 'ticket'])
+        ->middleware('throttle:60,1')
         ->whereNumber('device')
         ->name('device.webssh.ticket');
 
@@ -67,6 +68,7 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->name('webssh.workspace.snapshots.destroy');
 
     Route::post('/plugin/webssh/workspace/adhoc-ticket', [WebSshWorkspaceController::class, 'adhocTicket'])
+        ->middleware('throttle:60,1')
         ->name('webssh.workspace.adhoc_ticket');
 
     Route::post('/plugin/webssh/workspace/favorites/{device}', [WebSshWorkspaceController::class, 'toggleFavorite'])
@@ -87,6 +89,7 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->name('webssh.bulk.index');
 
     Route::post('/plugin/webssh/bulk/run', [WebSshBulkController::class, 'run'])
+        ->middleware('throttle:15,1')
         ->name('webssh.bulk.run');
 
     Route::post('/plugin/webssh/templates', [WebSshPreferencesController::class, 'storeTemplate'])
@@ -146,6 +149,7 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->name('webssh.active_sessions.watch');
 
     Route::post('/plugin/webssh/active-sessions/{session}/share', [WebSshShareController::class, 'createInvite'])
+        ->middleware('throttle:15,1')
         ->where('session', '[a-f0-9-]{16,64}')
         ->name('webssh.share.create');
 
@@ -154,6 +158,7 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->name('webssh.share.join');
 
     Route::post('/plugin/webssh/join/{token}/ticket', [WebSshShareController::class, 'joinTicket'])
+        ->middleware('throttle:60,1')
         ->where('token', '[A-Za-z0-9._-]{20,2048}')
         ->name('webssh.share.ticket');
 

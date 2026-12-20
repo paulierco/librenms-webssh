@@ -596,12 +596,95 @@ $GLOBALS['wssh_cfg']['webssh.bulk_roles'] = '';
 $GLOBALS['wssh_cfg']['webssh.broadcast_roles'] = '';
 ok(AdhocPolicyStore::isHardBlockedIp('::ffff:127.0.0.1') && AdhocPolicyStore::isHardBlockedIp('::ffff:169.254.169.254'),
     'v0.15.1 AdhocPolicyStore hard-blocks IPv4-mapped IPv6 loopback and metadata addresses');
+$repoRoot = dirname(__DIR__);
+$commonJsPath = $repoRoot.'/resources/assets/webssh-common.js';
+$commonJs = is_file($commonJsPath) ? (string) file_get_contents($commonJsPath) : '';
 ok(str_contains($blade, 'if (s.ws !== sock) return;')
     && str_contains($wsBlade, 'if (s.ws !== ws) return;')
-    && str_contains($wsBlade, 'execCopy(')
-    && str_contains($blade, 'execCopy(')
+    && str_contains($commonJs, "execCommand('copy')")
+    && str_contains($wsBlade, 'WSSH.copyText')
+    && str_contains($blade, 'WSSH.copyText')
     && str_contains($blade, 'clearConnectSecrets')
     && str_contains($wsBlade, 'clearWorkspaceSecrets'),
     'v0.15.1 R2/R3/R5 reconnect guards, secret clearing, and plain-HTTP copy fallback present');
+
+// 26. v0.16.0: S4 audit event filtering, S5 vault key & ticket typ, R1 config & route throttling, shared JS asset.
+$auditS4Dir = sys_get_temp_dir().'/webssh-audit-s4-'.bin2hex(random_bytes(4));
+mkdir($auditS4Dir, 0700, true);
+$s4Lines = [
+    json_encode(['event' => 'session_start', 'session_id' => '11111111-1111-1111-1111-111111111111', 'uid' => 1, 'user' => 'admin', 'device_id' => 5, 'hostname' => 'sw1', 'started_at' => '2026-12-20T10:00:00Z']),
+    json_encode(['event' => 'session_end', 'session_id' => '11111111-1111-1111-1111-111111111111', 'uid' => 1, 'user' => 'admin', 'device_id' => 5, 'hostname' => 'sw1', 'duration_s' => 42, 'status' => 'client_closed', 'started_at' => '2026-12-20T10:00:00Z']),
+    json_encode(['session_id' => '22222222-2222-2222-2222-222222222222', 'uid' => 2, 'user' => 'bob', 'device_id' => 5, 'hostname' => 'sw1', 'duration_s' => 10, 'status' => 'closed']),
+    json_encode(['event' => 'bulk_exec', 'uid' => 1, 'user' => 'admin', 'device_id' => 5, 'hostname' => 'sw1', 'command' => 'show version', 'ok' => true]),
+    json_encode(['event' => 'sftp_upload', 'session_id' => '11111111-1111-1111-1111-111111111111', 'uid' => 1, 'user' => 'admin', 'device_id' => 5, 'path' => '/tmp/a', 'size' => 12, 'ok' => true]),
+    json_encode(['event' => 'sftp_download', 'session_id' => '11111111-1111-1111-1111-111111111111', 'uid' => 1, 'user' => 'admin', 'device_id' => 5, 'path' => '/tmp/b', 'size' => 34, 'ok' => true]),
+    json_encode(['event' => 'collab_approved', 'uid' => 1, 'user' => 'admin', 'device_id' => 5, 'collab_user' => 'bob']),
+    json_encode(['event' => 'hostkey_replaced', 'uid' => 1, 'user' => 'admin', 'device_id' => 5, 'new_fingerprint' => 'SHA256:abc']),
+];
+file_put_contents($auditS4Dir.'/audit.jsonl', implode("\n", $s4Lines)."\n");
+$s4Reader = new AuditLogReader($auditS4Dir);
+ok(count($s4Reader->recent(null, 50, null, 'sessions')) === 2, 'v0.16.0 S4 default sessions filter includes legacy + session_end only');
+ok(count($s4Reader->recent(null, 50, null, 'session_start')) === 1, 'v0.16.0 S4 session_start filter works');
+ok(count($s4Reader->recent(null, 50, null, 'bulk_exec')) === 1, 'v0.16.0 S4 bulk_exec filter works');
+ok(count($s4Reader->recent(null, 50, null, 'sftp')) === 2, 'v0.16.0 S4 sftp filter returns upload+download');
+ok(count($s4Reader->recent(null, 50, null, 'collab')) === 1, 'v0.16.0 S4 collab filter works');
+ok(count($s4Reader->recent(null, 50, null, 'hostkey')) === 1, 'v0.16.0 S4 hostkey filter works');
+ok(count($s4Reader->recent(null, 50, null, 'all')) === 8, 'v0.16.0 S4 all filter returns all records');
+$foundEnd = $s4Reader->findSession('11111111-1111-1111-1111-111111111111');
+ok(($foundEnd['event'] ?? '') === 'session_end' && (int) ($foundEnd['duration_s'] ?? 0) === 42, 'v0.16.0 S4 findSession prefers session_end record');
+@unlink($auditS4Dir.'/audit.jsonl');
+@rmdir($auditS4Dir);
+ok(is_file($repoRoot.'/deploy/logrotate-webssh'), 'v0.16.0 S4 deploy/logrotate-webssh exists');
+
+// S5: separate WEBSSH_VAULT_KEY & explicit TicketSigner typ claims.
+$origSec = $GLOBALS['wssh_cfg']['webssh.secret'] ?? '';
+$origVault = $GLOBALS['wssh_cfg']['webssh.vault_key'] ?? '';
+$vaultSecretA = str_repeat('v', 40);
+$hmacSecretB = str_repeat('s', 40);
+$GLOBALS['wssh_cfg']['webssh.secret'] = $hmacSecretB;
+$GLOBALS['wssh_cfg']['webssh.vault_key'] = '';
+ok(KeyVault::vaultSecret() === $hmacSecretB, 'v0.16.0 S5 vaultSecret falls back to WEBSSH_SECRET when unset');
+$GLOBALS['wssh_cfg']['webssh.vault_key'] = $vaultSecretA;
+ok(KeyVault::vaultSecret() === $vaultSecretA, 'v0.16.0 S5 vaultSecret uses WEBSSH_VAULT_KEY when configured');
+$GLOBALS['wssh_cfg']['webssh.secret'] = $origSec;
+$GLOBALS['wssh_cfg']['webssh.vault_key'] = $origVault;
+
+$tSsh = TicketSigner::issue(['uid' => 1, 'user' => 'admin', 'device_id' => 1, 'hostname' => 'sw1', 'host' => '10.0.0.1', 'port' => 22, 'legacy' => false], $hmacSecretB);
+$tWatch = TicketSigner::issueWatchTicket(1, 'admin', '11111111-1111-1111-1111-111111111111', $hmacSecretB);
+$tInvite = TicketSigner::issueShareInvite(1, 'admin', '11111111-1111-1111-1111-111111111111', 1, 'sw1', 'ro', $hmacSecretB);
+$tCollab = TicketSigner::issueCollabTicket(2, 'bob', '11111111-1111-1111-1111-111111111111', 'ro', $hmacSecretB);
+ok((TicketSigner::verify($tSsh['ticket'], $hmacSecretB, null, 'ssh')['typ'] ?? '') === 'ssh', 'v0.16.0 S5 ssh ticket has typ=ssh');
+ok((TicketSigner::verify($tWatch['ticket'], $hmacSecretB, null, 'watch')['typ'] ?? '') === 'watch', 'v0.16.0 S5 watch ticket has typ=watch');
+ok((TicketSigner::verify($tInvite['token'], $hmacSecretB, null, 'share_invite')['typ'] ?? '') === 'share_invite', 'v0.16.0 S5 share_invite token has typ=share_invite');
+ok((TicketSigner::verify($tCollab['ticket'], $hmacSecretB, null, 'collab')['typ'] ?? '') === 'collab', 'v0.16.0 S5 collab ticket has typ=collab');
+$typMismatchCaught = false;
+try {
+    TicketSigner::verify($tInvite['token'], $hmacSecretB, null, 'ssh');
+} catch (InvalidArgumentException) {
+    $typMismatchCaught = true;
+}
+ok($typMismatchCaught, 'v0.16.0 S5 TicketSigner::verify rejects mismatched typ');
+
+$cfgSrc = (string) file_get_contents($repoRoot.'/config/webssh.php');
+$routesSrc = (string) file_get_contents($repoRoot.'/routes/web.php');
+ok(str_contains($cfgSrc, "'vault_key'")
+    && str_contains($cfgSrc, "'bulk_concurrency'")
+    && str_contains($cfgSrc, "'bulk_timeout_seconds'"),
+    'v0.16.0 config/webssh.php defines vault_key, bulk_concurrency, and bulk_timeout_seconds');
+ok(str_contains($routesSrc, "throttle:60,1") && str_contains($routesSrc, "throttle:15,1"),
+    'v0.16.0 routes/web.php applies throttle middleware to ticket, share, and bulk routes');
+
+$assetCtrlSrc = (string) file_get_contents($repoRoot.'/src/Http/Controllers/WebSshAssetController.php');
+$auditBlade = (string) file_get_contents($repoRoot.'/resources/views/audit/index.blade.php');
+$bulkBlade = (string) file_get_contents($repoRoot.'/resources/views/bulk/index.blade.php');
+$joinBlade = (string) file_get_contents($repoRoot.'/resources/views/share/join.blade.php');
+ok(is_file($commonJsPath)
+    && str_contains($assetCtrlSrc, "'webssh-common.js'")
+    && str_contains($blade, "file' => 'webssh-common.js'")
+    && str_contains($wsBlade, "file' => 'webssh-common.js'")
+    && str_contains($auditBlade, "file' => 'webssh-common.js'")
+    && str_contains($bulkBlade, "file' => 'webssh-common.js'")
+    && str_contains($joinBlade, "file' => 'webssh-common.js'"),
+    'v0.16.0 shared webssh-common.js asset exists, is allowlisted, and is loaded in all 5 views');
 
 echo "All librenms-webssh PHP unit tests passed.\n";

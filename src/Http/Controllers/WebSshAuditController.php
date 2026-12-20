@@ -28,7 +28,11 @@ final class WebSshAuditController
         );
 
         $filter = trim((string) $request->query('q', ''));
-        $rows = $reader->recent(null, 150, $request->user());
+        $eventFilter = strtolower(trim((string) $request->query('event', 'sessions')));
+        if (! in_array($eventFilter, AuditLogReader::EVENT_FILTERS, true)) {
+            $eventFilter = 'sessions';
+        }
+        $rows = $reader->recent(null, 150, $request->user(), $eventFilter);
         if ($filter !== '') {
             $needle = strtolower($filter);
             $rows = array_values(array_filter($rows, static function (array $row) use ($needle): bool {
@@ -36,13 +40,17 @@ final class WebSshAuditController
                     || str_contains(strtolower((string) ($row['host'] ?? '')), $needle)
                     || str_contains(strtolower((string) ($row['user'] ?? '')), $needle)
                     || str_contains(strtolower((string) ($row['ssh_user'] ?? '')), $needle)
-                    || str_contains(strtolower((string) ($row['reason'] ?? '')), $needle);
+                    || str_contains(strtolower((string) ($row['reason'] ?? '')), $needle)
+                    || str_contains(strtolower((string) ($row['command'] ?? '')), $needle)
+                    || str_contains(strtolower((string) ($row['path'] ?? '')), $needle)
+                    || str_contains(strtolower((string) ($row['event'] ?? '')), $needle);
             }));
         }
 
         return view('webssh::audit.index', [
             'rows' => $rows,
             'search' => $filter,
+            'eventFilter' => $eventFilter,
             'isAdmin' => AccessGuard::isAdmin($request->user()),
         ]);
     }
@@ -188,7 +196,11 @@ final class WebSshAuditController
         );
 
         $filter = trim((string) $request->query('q', ''));
-        $rows = $reader->recent(null, 500, $request->user());
+        $eventFilter = strtolower(trim((string) $request->query('event', 'sessions')));
+        if (! in_array($eventFilter, AuditLogReader::EVENT_FILTERS, true)) {
+            $eventFilter = 'sessions';
+        }
+        $rows = $reader->recent(null, 500, $request->user(), $eventFilter);
         if ($filter !== '') {
             $needle = strtolower($filter);
             $rows = array_values(array_filter($rows, static function (array $row) use ($needle): bool {
@@ -196,25 +208,32 @@ final class WebSshAuditController
                     || str_contains(strtolower((string) ($row['host'] ?? '')), $needle)
                     || str_contains(strtolower((string) ($row['user'] ?? '')), $needle)
                     || str_contains(strtolower((string) ($row['ssh_user'] ?? '')), $needle)
-                    || str_contains(strtolower((string) ($row['reason'] ?? '')), $needle);
+                    || str_contains(strtolower((string) ($row['reason'] ?? '')), $needle)
+                    || str_contains(strtolower((string) ($row['command'] ?? '')), $needle)
+                    || str_contains(strtolower((string) ($row['path'] ?? '')), $needle)
+                    || str_contains(strtolower((string) ($row['event'] ?? '')), $needle);
             }));
         }
 
         $fh = fopen('php://temp', 'r+');
-        fputcsv($fh, ['Started (UTC)', 'Ended (UTC)', 'LibreNMS User', 'SSH User', 'Device', 'Target', 'Jump Host', 'Reason', 'Auth', 'Duration (s)', 'Status', 'Session ID']);
+        fputcsv($fh, ['Event', 'Timestamp (UTC)', 'Ended (UTC)', 'LibreNMS User', 'SSH User', 'Device', 'Target', 'Jump Host', 'Reason / Command / Path', 'Auth', 'Duration (s)', 'Status / OK', 'Session ID']);
         foreach ($rows as $r) {
+            $evt = (string) ($r['event'] ?? 'session_end');
+            $detail = (string) ($r['reason'] ?? $r['command'] ?? $r['path'] ?? '');
+            $statusVal = isset($r['status']) ? (string) $r['status'] : (isset($r['ok']) ? ($r['ok'] ? 'ok' : 'failed') : '');
             fputcsv($fh, [
-                (string) ($r['started_at'] ?? ''),
+                $evt,
+                (string) ($r['started_at'] ?? $r['at'] ?? ''),
                 (string) ($r['ended_at'] ?? ''),
                 (string) ($r['user'] ?? ''),
                 (string) ($r['ssh_user'] ?? ''),
                 (string) ($r['hostname'] ?? ''),
                 ((string) ($r['host'] ?? '')).':'.((string) ($r['port'] ?? 22)),
                 (string) ($r['jump_host'] ?? ''),
-                (string) ($r['reason'] ?? ''),
+                $detail,
                 (string) ($r['auth_method'] ?? ''),
                 (string) ($r['duration_s'] ?? 0),
-                (string) ($r['status'] ?? ''),
+                $statusVal,
                 (string) ($r['session_id'] ?? ''),
             ]);
         }

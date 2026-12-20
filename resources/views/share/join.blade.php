@@ -27,6 +27,7 @@
 
 <script src="{{ route('webssh.asset', ['file' => 'xterm.min.js']) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'xterm-addon-fit.min.js']) }}"></script>
+<script src="{{ route('webssh.asset', ['file' => 'webssh-common.js']) }}?v=0.16.0"></script>
 <script>
 (function () {
     'use strict';
@@ -74,17 +75,8 @@
         leaveBtn.disabled = true;
     }
 
-    function buildWsUrl(wsPath, ticket) {
-        if (/^wss?:\/\//i.test(wsPath)) {
-            const u = new URL(wsPath);
-            u.searchParams.set('ticket', ticket);
-            return u.toString();
-        }
-        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const u = new URL(wsPath, proto + '//' + window.location.host);
-        u.searchParams.set('ticket', ticket);
-        return u.toString();
-    }
+    const WSSH = window.WebSshCommon;
+    const buildWsUrl = WSSH.buildWsUrl;
 
     joinBtn.addEventListener('click', async () => {
         disconnect();

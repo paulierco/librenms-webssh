@@ -1,0 +1,14 @@
+# Copy into /etc/logrotate.d/librenms-webssh
+# Keeps /var/log/librenms-webssh/audit.jsonl bounded while preserving
+# append-only writes from the running librenms-webssh-proxy service.
+/var/log/librenms-webssh/audit.jsonl {
+    weekly
+    rotate 12
+    maxsize 20M
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+    create 0640 librenms librenms
+}

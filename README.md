@@ -51,7 +51,7 @@ Run as the `librenms` user from `/opt/librenms` (`"no-api": true` uses plain git
 
 ```bash
 composer config --global repositories.librenms-webssh '{"type":"vcs","url":"https://github.com/paulierco/librenms-webssh.git","no-api":true}'
-./lnms plugin:add community/librenms-webssh 0.15.1
+./lnms plugin:add community/librenms-webssh 0.16.0 && php artisan config:clear && php artisan view:clear && php artisan route:clear
 ```
 
 Enable **webssh** in LibreNMS **Plugins → Plugin Admin**.
@@ -69,8 +69,13 @@ Add to `/opt/librenms/.env`:
 WEBSSH_SECRET=<paste-generated-secret>
 WEBSSH_ALLOWED_ROLES=admin
 # Optional:
+# WEBSSH_VAULT_KEY=<separate-32+-char-key-for-saved-ssh-keys>
 # WEBSSH_ALLOWED_USERS=netops,paul
 # WEBSSH_DEFAULT_PORT=22
+# WEBSSH_ALLOWED_PORTS=22
+# WEBSSH_BULK_ROLES=admin
+# WEBSSH_BULK_CONCURRENCY=10
+# WEBSSH_BULK_TIMEOUT=15
 # WEBSSH_ALLOW_LEGACY_CRYPTO=true
 # WEBSSH_ALLOW_SAVED_KEYS=true
 # WEBSSH_ALLOW_USER_JUMP_HOSTS=true
@@ -131,6 +136,7 @@ sudo mkdir -p /var/log/librenms-webssh
 sudo chown librenms:librenms /var/log/librenms-webssh
 sudo chmod 750 /var/log/librenms-webssh
 
+sudo cp /opt/librenms/vendor/community/librenms-webssh/deploy/logrotate-webssh /etc/logrotate.d/librenms-webssh
 sudo cp /opt/librenms/vendor/community/librenms-webssh/deploy/librenms-webssh-proxy.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now librenms-webssh-proxy

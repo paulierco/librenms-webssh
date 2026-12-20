@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.16.0
+
+- **Complete Audit Trail & Event Filtering (S4):**
+  - Proxy now writes `event: 'session_start'` immediately on SSH `ready` (so active sessions are preserved across proxy crashes/restarts), tags session completions with `event: 'session_end'`, and logs `sftp_download` / `sftp_upload` records (path, byte size, ok/error).
+  - Updated `AuditLogReader`, `WebSshAuditController`, and `audit/index.blade.php` with an **Event type** filter (`Sessions`, `Session starts`, `Bulk commands`, `SFTP transfers`, `Collaboration events`, `Host key replacements`, `All events`), expanded search (command/path/event), and CSV export support for event types.
+  - Added `deploy/logrotate-webssh` snippet for bounded `audit.jsonl` rotation.
+- **Key Vault Separation & Explicit Ticket Types (S5):**
+  - Added optional `WEBSSH_VAULT_KEY` in `config/webssh.php` and `KeyVault::vaultSecret()` (falling back to `WEBSSH_SECRET` for seamless upgrades and decrypting legacy blobs). Caught decrypt failures gracefully in device, workspace, and bulk controllers (HTTP 422 with actionable message instead of HTTP 500).
+  - Added explicit `typ` claims (`ssh`, `watch`, `collab`, `share_invite`) in `TicketSigner` and verified them strictly in both `TicketSigner::verify()` and `proxy/src/ticket.js` (blocking `share_invite` tokens from direct WebSocket use).
+- **Bulk Timeout Hardening & Route Rate Limiting (R1 & Low):**
+  - Added configurable `WEBSSH_BULK_CONCURRENCY` (default `10`, clamped 1–20) and `WEBSSH_BULK_TIMEOUT` (default `15` s, clamped 5–30) so 25-device runs stay comfortably below 60 s PHP-FPM/Nginx timeouts, passing matching `timeoutMs` to `/internal/exec`.
+  - Added `throttle:60,1` middleware on ticket/adhoc/join-ticket routes and `throttle:15,1` on bulk-run and share-invite routes.
+- **Shared Frontend Helper Refactor (`resources/assets/webssh-common.js`):**
+  - Extracted canonical `THEME_PALETTES`, `DANGER_RE`, `resolveThemes`, `escHtml`, `cssEsc`, `fmtDuration`, `buildWsUrl`, `execCopy`, `copyText`, `clearInputs`, and `downloadBlob` into a versioned asset allowlisted in `WebSshAssetController.php` and loaded across all 5 views (`device/tabs/webssh`, `workspace/index`, `audit/index`, `bulk/index`, `share/join`).
+
 ## v0.15.1
 
 - **Shipped Bugfixes (F1, F2):**

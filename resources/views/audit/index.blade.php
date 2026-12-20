@@ -24,25 +24,45 @@
             </div>
         </div>
         <div class="panel-body">
+            @php
+                $evtFilter = $eventFilter ?? 'sessions';
+                $csvParams = array_filter(['q' => $search, 'event' => $evtFilter !== 'sessions' ? $evtFilter : '']);
+                $eventOptions = [
+                    'sessions' => 'Sessions (completed)',
+                    'session_start' => 'Session starts',
+                    'bulk_exec' => 'Bulk commands',
+                    'sftp' => 'SFTP transfers',
+                    'collab' => 'Collaboration events',
+                    'hostkey' => 'Host key replacements',
+                    'all' => 'All events',
+                ];
+            @endphp
             <form method="GET" action="{{ route('webssh.history') }}" class="form-inline" style="margin-bottom:14px;display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+                <label class="sr-only" for="wssh-audit-event">Event type</label>
+                <select id="wssh-audit-event" name="event" class="form-control">
+                    @foreach($eventOptions as $optVal => $optLabel)
+                        <option value="{{ $optVal }}" {{ $evtFilter === $optVal ? 'selected' : '' }}>{{ $optLabel }}</option>
+                    @endforeach
+                </select>
                 <label class="sr-only" for="wssh-audit-q">Filter sessions</label>
-                <input id="wssh-audit-q" type="search" name="q" value="{{ $search }}" maxlength="80" class="form-control" placeholder="Filter by device, IP, username, or ticket…" style="min-width:260px">
+                <input id="wssh-audit-q" type="search" name="q" value="{{ $search }}" maxlength="80" class="form-control" placeholder="Filter by device, IP, username, command, or path…" style="min-width:260px">
                 <button type="submit" class="btn btn-primary">Filter</button>
-                @if($search !== '')
+                @if($search !== '' || $evtFilter !== 'sessions')
                     <a href="{{ route('webssh.history') }}" class="btn btn-default">Reset</a>
                 @endif
-                <a href="{{ route('webssh.history.csv', $search !== '' ? ['q' => $search] : []) }}" class="btn btn-default"><i class="fa fa-file-excel-o"></i> Export CSV</a>
+                <a href="{{ route('webssh.history.csv', $csvParams) }}" class="btn btn-default"><i class="fa fa-file-excel-o"></i> Export CSV</a>
             </form>
             <div class="table-responsive">
                 <table class="table table-striped table-hover">
                     <thead>
                         <tr>
-                            <th>Started (UTC)</th>
+                            <th>Timestamp (UTC)</th>
+                            <th>Event</th>
                             <th>LibreNMS user</th>
                             <th>SSH user</th>
                             <th>Device</th>
                             <th>Target</th>
-                            <th>Auth</th>
+                            <th>Details</th>
                             <th>Duration</th>
                             <th>Status</th>
                             <th class="text-right">Transcript</th>
@@ -51,6 +71,7 @@
                     <tbody>
                         @forelse($rows as $row)
                             @php
+                                $evtName = (string) ($row['event'] ?? 'session_end');
                                 $dur = (int) ($row['duration_s'] ?? 0);
                                 $durLabel = $dur >= 3600
                                     ? sprintf('%dh %dm', intdiv($dur, 3600), intdiv($dur % 3600, 60))
@@ -61,16 +82,38 @@
                                     'closed' => ['Closed', 'label-default'],
                                     'connected' => ['Active', 'label-success'],
                                     'idle_timeout' => ['Idle timeout', 'label-warning'],
+                                    'max_duration' => ['Max duration', 'label-warning'],
                                     'auth_timeout' => ['Auth timeout', 'label-warning'],
                                     'ssh_error' => ['SSH error', 'label-danger'],
                                     'shell_error' => ['Shell error', 'label-danger'],
                                     'admin_killed' => ['Admin killed', 'label-danger'],
                                     'jump_error' => ['Jump error', 'label-danger'],
                                 ];
-                                $statusInfo = $statusMap[$rawStatus] ?? [$rawStatus !== '' ? $rawStatus : '—', 'label-default'];
+                                if ($rawStatus !== '') {
+                                    $statusInfo = $statusMap[$rawStatus] ?? [$rawStatus, 'label-default'];
+                                } elseif (isset($row['ok'])) {
+                                    $statusInfo = $row['ok'] ? ['OK', 'label-success'] : ['Failed', 'label-danger'];
+                                } elseif ($evtName === 'session_start') {
+                                    $statusInfo = ['Started', 'label-info'];
+                                } elseif ($evtName === 'hostkey_replaced') {
+                                    $statusInfo = ['Replaced', 'label-warning'];
+                                } else {
+                                    $statusInfo = ['—', 'label-default'];
+                                }
+                                $evtBadge = match (true) {
+                                    $evtName === 'bulk_exec' => ['Bulk', 'label-primary'],
+                                    $evtName === 'sftp_upload' => ['SFTP ↑', 'label-info'],
+                                    $evtName === 'sftp_download' => ['SFTP ↓', 'label-info'],
+                                    $evtName === 'session_start' => ['Start', 'label-info'],
+                                    $evtName === 'hostkey_replaced' => ['Host key', 'label-warning'],
+                                    str_starts_with($evtName, 'collab_') => [str_replace('collab_', 'Collab ', $evtName), 'label-default'],
+                                    default => ['Session', 'label-default'],
+                                };
+                                $tsRaw = (string) ($row['started_at'] ?? $row['at'] ?? '');
                             @endphp
                             <tr>
-                                <td class="text-nowrap">{{ isset($row['started_at']) ? str_replace(['T', 'Z'], [' ', ''], substr((string) $row['started_at'], 0, 19)) : '—' }}</td>
+                                <td class="text-nowrap">{{ $tsRaw !== '' ? str_replace(['T', 'Z'], [' ', ''], substr($tsRaw, 0, 19)) : '—' }}</td>
+                                <td class="text-nowrap"><span class="label {{ $evtBadge[1] }}">{{ $evtBadge[0] }}</span></td>
                                 <td>{{ $row['user'] ?? '—' }}</td>
                                 <td><code>{{ $row['ssh_user'] ?? '—' }}</code></td>
                                 <td>
@@ -89,8 +132,21 @@
                                         <br><small class="text-muted">via {{ $row['jump_host'] }}</small>
                                     @endif
                                 </td>
-                                <td>{{ $row['auth_method'] ?? '—' }}</td>
-                                <td class="text-nowrap">{{ $durLabel }}</td>
+                                <td style="max-width:260px;word-break:break-word">
+                                    @if($evtName === 'bulk_exec' && isset($row['command']))
+                                        <code>{{ \Illuminate\Support\Str::limit((string) $row['command'], 80) }}</code>
+                                    @elseif(($evtName === 'sftp_upload' || $evtName === 'sftp_download') && isset($row['path']))
+                                        <code>{{ (string) $row['path'] }}</code>
+                                        @if(isset($row['size'])) <small class="text-muted">({{ number_format((int) $row['size']) }} B)</small>@endif
+                                    @elseif(!empty($row['auth_method']))
+                                        {{ $row['auth_method'] }}
+                                    @elseif(!empty($row['new_fingerprint']))
+                                        <small><code>{{ substr((string) $row['new_fingerprint'], 0, 24) }}</code></small>
+                                    @else
+                                        <span class="text-muted">—</span>
+                                    @endif
+                                </td>
+                                <td class="text-nowrap">{{ $dur > 0 ? $durLabel : (isset($row['duration_ms']) ? ((int) $row['duration_ms']).'ms' : ($evtName === 'session_end' || !isset($row['event']) ? $durLabel : '—')) }}</td>
                                 <td><span class="label {{ $statusInfo[1] }}">{{ $statusInfo[0] }}</span></td>
                                 <td class="text-right text-nowrap">
                                     @if(!empty($row['has_transcript']) && !empty($row['session_id']))
@@ -98,7 +154,7 @@
                                                 data-wssh-view-transcript
                                                 data-url="{{ route('webssh.transcript', ['session' => $row['session_id']]) }}"
                                                 data-download="{{ route('webssh.transcript', ['session' => $row['session_id'], 'download' => 1]) }}"
-                                                data-label="{{ ($row['hostname'] ?? 'Device').' · '.($row['user'] ?? '').' · '.substr((string) ($row['started_at'] ?? ''), 0, 19) }}">View</button>
+                                                data-label="{{ ($row['hostname'] ?? 'Device').' · '.($row['user'] ?? '').' · '.substr($tsRaw, 0, 19) }}">View</button>
                                         <a class="btn btn-default btn-xs" href="{{ route('webssh.transcript', ['session' => $row['session_id'], 'download' => 1]) }}">Download</a>
                                     @else
                                         <span class="text-muted">—</span>
@@ -106,7 +162,7 @@
                                 </td>
                             </tr>
                         @empty
-                            <tr><td colspan="9" class="text-muted">No recorded WebSSH sessions found.</td></tr>
+                            <tr><td colspan="10" class="text-muted">No recorded WebSSH audit entries found.</td></tr>
                         @endforelse
                     </tbody>
                 </table>
@@ -129,6 +185,7 @@
 </div>
 <script src="{{ route('webssh.asset', ['file' => 'xterm.min.js']) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'xterm-addon-fit.min.js']) }}"></script>
+<script src="{{ route('webssh.asset', ['file' => 'webssh-common.js']) }}?v=0.16.0"></script>
 <script>
 (function () {
     'use strict';
@@ -145,24 +202,10 @@
     let watchTerm = null;
     if (!bodyEl) return;
 
-    function esc(v) {
-        return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-    }
-    function fmtDur(sec) {
-        const s = Math.max(0, Number(sec) || 0);
-        return s >= 60 ? Math.floor(s / 60) + 'm ' + (s % 60) + 's' : s + 's';
-    }
-    function buildWsUrl(wsPath, ticket) {
-        if (/^wss?:\/\//i.test(wsPath)) {
-            const u = new URL(wsPath);
-            u.searchParams.set('ticket', ticket);
-            return u.toString();
-        }
-        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const u = new URL(wsPath, proto + '//' + window.location.host);
-        u.searchParams.set('ticket', ticket);
-        return u.toString();
-    }
+    const WSSH = window.WebSshCommon;
+    const esc = WSSH.escHtml;
+    const fmtDur = WSSH.fmtDuration;
+    const buildWsUrl = WSSH.buildWsUrl;
     function closeWatch() {
         if (watchWs) { try { watchWs.close(); } catch {} watchWs = null; }
         if (watchTerm) { try { watchTerm.dispose(); } catch {} watchTerm = null; }

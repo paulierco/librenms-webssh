@@ -136,6 +136,7 @@
     </div>
 </div>
 
+<script src="{{ route('webssh.asset', ['file' => 'webssh-common.js']) }}?v=0.16.0"></script>
 <script>
 (function () {
     'use strict';
@@ -160,9 +161,8 @@
     const statusEl = document.getElementById('wssh-bulk-status');
     let lastResults = [];
 
-    function esc(v) {
-        return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-    }
+    const WSSH = window.WebSshCommon;
+    const esc = WSSH.escHtml;
     function updateCount() {
         const checked = root.querySelectorAll('.wssh-bulk-cb:checked');
         if (selCountEl) selCountEl.textContent = String(checked.length);
@@ -273,8 +273,7 @@
             return;
         }
         const cmd = document.getElementById('wssh-bulk-cmd').value.trim();
-        const dangerRe = /\b(reload|reboot|shutdown|write\s+erase|erase\s+startup(?:-config)?|format(?:\s+flash|\s+)|\brm\s+-rf|mkfs|dd\s+if=|factory-reset|reset-configuration|delete\s+(?:flash|\/force))\b/i;
-        if (dangerRe.test(cmd) && !window.confirm('WARNING: This command looks destructive and will run on ' + deviceIds.length + ' device(s):\n\n' + cmd + '\n\nContinue?')) {
+        if (WSSH.DANGER_RE.test(cmd) && !window.confirm('WARNING: This command looks destructive and will run on ' + deviceIds.length + ' device(s):\n\n' + cmd + '\n\nContinue?')) {
             return;
         }
 

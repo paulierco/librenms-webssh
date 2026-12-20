@@ -167,10 +167,14 @@ test('end-to-end WebSocket-to-SSH session, origin check, and audit/transcript lo
   // Verify audit.jsonl & sanitized transcript written cleanly.
   await new Promise((r) => setTimeout(r, 80));
   const auditLines = fs.readFileSync(path.join(tmpDir, 'audit.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
-  assert.equal(auditLines.length, 1);
-  assert.equal(auditLines[0].user, 'paul');
-  assert.equal(auditLines[0].hostname, 'core-sw1');
-  assert.equal(auditLines[0].has_transcript, true);
+  assert.equal(auditLines.length, 2);
+  const startRec = auditLines.find((r) => r.event === 'session_start');
+  const endRec = auditLines.find((r) => r.event === 'session_end');
+  assert.ok(startRec, 'expected session_start record');
+  assert.ok(endRec, 'expected session_end record');
+  assert.equal(endRec.user, 'paul');
+  assert.equal(endRec.hostname, 'core-sw1');
+  assert.equal(endRec.has_transcript, true);
 
   const transcriptText = fs.readFileSync(path.join(tmpDir, 'transcripts', `${sessionId}.log`), 'utf8');
   assert.match(transcriptText, /OmniSwitch OS 8\.9/);
@@ -891,4 +895,106 @@ test('S3: non-admin cannot overwrite a changed pinned host key even in non-stric
   assert.equal(bulkRec.command, 'show version');
   assert.equal(bulkRec.user, 'admin');
   assert.equal(typeof bulkRec.stdout_sha256, 'string');
+});
+
+test('v0.16.0 S4/S5: ticket typ enforcement, session_start/session_end audit records, and webssh-common.js helpers', async (t) => {
+  const now = Math.floor(Date.now() / 1000);
+  // share_invite tokens must be rejected by WS proxy verifyTicket.
+  const invite = signTicket({ typ: 'share_invite', mode: 'share_invite', jti: 'jti-inv-1234', user: 'alice', session_id: '11111111-1111-1111-1111-111111111111', iat: now, exp: now + 30 }, SECRET);
+  assert.throws(() => verifyTicket(invite, SECRET, null, now), /share invite/i);
+
+  // typ mismatch must be rejected.
+  const mismatch = signTicket({ typ: 'watch', mode: 'collab', jti: 'jti-mis-1234', user: 'alice', collab_session_id: '11111111-1111-1111-1111-111111111111', iat: now, exp: now + 30 }, SECRET);
+  assert.throws(() => verifyTicket(mismatch, SECRET, null, now), /mismatch/i);
+
+  // Unknown typ must be rejected.
+  const unknownTyp = signTicket({ typ: 'admin_override', jti: 'jti-unk-1234', user: 'alice', host: '10.0.0.1', port: 22, iat: now, exp: now + 30 }, SECRET);
+  assert.throws(() => verifyTicket(unknownTyp, SECRET, null, now), /type/i);
+
+  // Valid ssh typ returns typ='ssh'.
+  const validSsh = signTicket({ typ: 'ssh', jti: 'jti-ssh-typ-1', user: 'alice', host: '10.0.0.1', port: 22, iat: now, exp: now + 30 }, SECRET);
+  assert.equal(verifyTicket(validSsh, SECRET, null, now).typ, 'ssh');
+
+  // Verify session_start and session_end are both logged on a live SSH session.
+  const { privateKey: hostKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-s4-'));
+  const sshServer = new SshServer({ hostKeys: [hostKey] }, (client) => {
+    client.on('error', () => {});
+    client.on('authentication', (ctx) => ctx.accept());
+    client.on('ready', () => {
+      client.on('session', (accept) => {
+        const s = accept();
+        s.on('pty', (ok) => ok());
+        s.on('shell', (acceptShell) => {
+          const sh = acceptShell();
+          sh.write('sw> ');
+          sh.on('data', () => { sh.exit(0); sh.end(); });
+        });
+      });
+    });
+  });
+  await new Promise((r) => sshServer.listen(0, '127.0.0.1', r));
+  const sshPort = sshServer.address().port;
+  const { httpServer } = createProxyServer({ secret: SECRET, auditDir: tmpDir, recordTranscripts: false, strictHostKey: false });
+  await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
+  const proxyPort = httpServer.address().port;
+  t.after(() => {
+    httpServer.close();
+    sshServer.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const tkt = signTicket({
+    typ: 'ssh', jti: 'jti-s4-audit-1', uid: 1, user: 'admin', device_id: 7,
+    hostname: 'sw7', host: '127.0.0.1', port: sshPort, legacy: false,
+    iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 30,
+  }, SECRET);
+  const ws = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(tkt)}`);
+  await new Promise((resolve) => {
+    ws.on('message', (raw) => {
+      const m = JSON.parse(raw.toString('utf8'));
+      if (m.type === 'ready') {
+        ws.send(JSON.stringify({ type: 'auth', username: 'netops', password: 'pw' }));
+      } else if (m.type === 'connected') {
+        ws.send(JSON.stringify({ type: 'input', data: 'exit\n' }));
+        setTimeout(() => { ws.close(); }, 100);
+      } else if (m.type === 'closed') {
+        resolve();
+      }
+    });
+    ws.on('close', () => setTimeout(resolve, 120));
+  });
+  const lines = fs.readFileSync(path.join(tmpDir, 'audit.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.ok(lines.some((r) => r.event === 'session_start' && r.hostname === 'sw7'), 'expected session_start audit record');
+  assert.ok(lines.some((r) => r.event === 'session_end' && r.hostname === 'sw7'), 'expected session_end audit record');
+
+  // Verify shared webssh-common.js executes cleanly in VM and exports expected helpers.
+  const vm = await import('node:vm');
+  const commonSrc = fs.readFileSync(path.resolve(import.meta.dirname, '../../resources/assets/webssh-common.js'), 'utf8');
+  const ctx = {
+    window: {
+      location: { protocol: 'http:', host: 'librenms.local' },
+      CSS: { escape: (v) => String(v).replace(/["\\]/g, '\\$&') },
+      navigator: {},
+    },
+    URL,
+    document: { createElement: () => ({ style: {}, setAttribute() {}, select() {}, remove() {} }), body: { appendChild() {} }, execCommand: () => true, getElementById: () => null },
+    setTimeout,
+  };
+  ctx.window.document = ctx.document;
+  vm.runInNewContext(commonSrc, ctx);
+  const W = ctx.window.WebSshCommon;
+  assert.ok(W, 'WebSshCommon global should be defined');
+  assert.equal(Object.keys(W.THEME_PALETTES).length, 5);
+  assert.equal(W.escHtml('<a>"x"</a>'), '&lt;a&gt;&quot;x&quot;&lt;/a&gt;');
+  assert.equal(W.fmtDuration(3661), '1h 1m');
+  assert.equal(W.buildWsUrl('/plugin/webssh/ws', 't1'), 'ws://librenms.local/plugin/webssh/ws?ticket=t1');
+  assert.equal(W.buildWsUrl('wss://gw.example/ws', 't2'), 'wss://gw.example/ws?ticket=t2');
+  assert.equal(W.DANGER_RE.test('reload in 5'), true);
+  assert.equal(W.DANGER_RE.test('show version'), false);
+  assert.equal(W.execCopy('abc'), true);
 });

@@ -20,6 +20,7 @@ use LibreNMS\Plugins\WebSsh\Services\SessionInitProfiles;
 use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
 use LibreNMS\Plugins\WebSsh\Services\UserPreferences;
 use LibreNMS\Plugins\WebSsh\WebSshServiceProvider;
+use RuntimeException;
 use Throwable;
 
 final class WebSshBulkController
@@ -168,7 +169,11 @@ final class WebSshBulkController
             if (! config('webssh.allow_saved_keys', true)) {
                 return response()->json(['error' => 'Saved SSH keys are disabled.'], 403);
             }
-            $plain = $vault->retrievePlaintext($user, $savedKeyId);
+            try {
+                $plain = $vault->retrievePlaintext($user, $savedKeyId);
+            } catch (RuntimeException $e) {
+                return response()->json(['error' => $e->getMessage()], 422);
+            }
             if ($plain === null) {
                 return response()->json(['error' => 'Saved SSH key not found.'], 404);
             }
@@ -214,11 +219,14 @@ final class WebSshBulkController
             $jobs[] = ['device' => $dev, 'target' => $target];
         }
 
-        // Execute in bounded parallel batches of 5 to avoid sequential PHP-FPM/Nginx timeouts.
+        // Execute in bounded parallel batches (default 10 x 15s) to stay safely under 60s PHP-FPM/Nginx timeouts.
+        $concurrency = max(1, min(20, (int) config('webssh.bulk_concurrency', 10)));
+        $bulkTimeout = max(5, min(30, (int) config('webssh.bulk_timeout_seconds', 15)));
+        $proxyTimeoutMs = max(3000, ($bulkTimeout - 2) * 1000);
         $cmdSummary = substr(str_replace("\n", '; ', $command), 0, 120);
         $actorName = (string) ($user->username ?? 'user');
         $actorUid = (int) ($user->user_id ?? $user->id ?? 0);
-        foreach (array_chunk($jobs, 5) as $batch) {
+        foreach (array_chunk($jobs, $concurrency) as $batch) {
             $responses = Http::pool(static function (Pool $pool) use (
                 $batch,
                 $proxyUrl,
@@ -235,7 +243,9 @@ final class WebSshBulkController
                 $execMode,
                 $autoDisablePaging,
                 $actorName,
-                $actorUid
+                $actorUid,
+                $bulkTimeout,
+                $proxyTimeoutMs
             ): array {
                 $reqs = [];
                 foreach ($batch as $idx => $job) {
@@ -243,7 +253,7 @@ final class WebSshBulkController
                     $dev = $job['device'];
                     $initCmd = $autoDisablePaging ? SessionInitProfiles::resolve($dev->os ?? null) : '';
                     $reqs[] = $pool->as((string) $idx)
-                        ->timeout(25)
+                        ->timeout($bulkTimeout)
                         ->withHeaders(['X-WebSSH-Secret' => $secret])
                         ->post($proxyUrl.'/internal/exec', [
                             'host' => $t['host'],
@@ -258,6 +268,7 @@ final class WebSshBulkController
                             'jti' => $batchJti,
                             'passphrase' => $passphrase,
                             'command' => $command,
+                            'timeoutMs' => $proxyTimeoutMs,
                             'jump' => $jumpClaim,
                             'jumpAuth' => ['sameAsTarget' => true],
                             'actor' => $actorName,
@@ -324,6 +335,11 @@ final class WebSshBulkController
             }
         }
 
-        return response()->json(['ok' => true, 'results' => $results]);
+        return response()->json([
+            'ok' => true,
+            'concurrency' => $concurrency,
+            'timeout_seconds' => $bulkTimeout,
+            'results' => $results,
+        ]);
     }
 }

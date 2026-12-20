@@ -160,7 +160,7 @@ final class WebSshShareController
     private function verifyInvite(string $token): ?array
     {
         try {
-            $decoded = TicketSigner::verify($token, (string) config('webssh.secret', ''));
+            $decoded = TicketSigner::verify($token, (string) config('webssh.secret', ''), null, 'share_invite');
         } catch (InvalidArgumentException) {
             return null;
         }

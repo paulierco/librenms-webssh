@@ -12,16 +12,24 @@ final class AuditLogReader
 {
     public function __construct(private readonly ?string $auditDir = null) {}
 
+    /** Supported event filter categories for audit views and exports. */
+    public const EVENT_FILTERS = ['sessions', 'session_start', 'bulk_exec', 'sftp', 'collab', 'hostkey', 'all'];
+
     /**
-     * Return newest-first session records, optionally filtered by device_id and/or viewer permissions.
+     * Return newest-first audit records, optionally filtered by device_id, viewer permissions, and event type.
+     * Defaults to completed session records ('sessions') so auxiliary events don't pollute session history rows.
      *
      * @return list<array<string,mixed>>
      */
-    public function recent(?int $deviceId = null, int $limit = 50, ?object $viewer = null): array
+    public function recent(?int $deviceId = null, int $limit = 50, ?object $viewer = null, ?string $eventFilter = null): array
     {
-        $limit = max(1, min(200, $limit));
+        $limit = max(1, min(500, $limit));
+        $mode = $eventFilter !== null && in_array($eventFilter, self::EVENT_FILTERS, true) ? $eventFilter : 'sessions';
         $rows = [];
         foreach ($this->loadAll() as $entry) {
+            if (! self::matchesEventFilter($entry, $mode)) {
+                continue;
+            }
             if ($deviceId !== null && (int) ($entry['device_id'] ?? 0) !== $deviceId) {
                 continue;
             }
@@ -34,19 +42,43 @@ final class AuditLogReader
         return array_slice(array_reverse($rows), 0, $limit);
     }
 
+    /** @param array<string,mixed> $entry */
+    public static function matchesEventFilter(array $entry, string $mode): bool
+    {
+        $evt = isset($entry['event']) ? (string) $entry['event'] : '';
+
+        return match ($mode) {
+            'all' => true,
+            'session_start' => $evt === 'session_start',
+            'bulk_exec' => $evt === 'bulk_exec',
+            'sftp' => $evt === 'sftp_download' || $evt === 'sftp_upload',
+            'collab' => str_starts_with($evt, 'collab_'),
+            'hostkey' => $evt === 'hostkey_replaced',
+            default => $evt === '' || $evt === 'session_end',
+        };
+    }
+
     /** Find the audit record for a specific session UUID. */
     public function findSession(string $sessionId): ?array
     {
         if (! preg_match('/\A[a-f0-9-]{16,64}\z/i', $sessionId)) {
             return null;
         }
+        $fallback = null;
         foreach (array_reverse($this->loadAll()) as $entry) {
-            if (($entry['session_id'] ?? '') === $sessionId) {
+            if (($entry['session_id'] ?? '') !== $sessionId) {
+                continue;
+            }
+            $evt = isset($entry['event']) ? (string) $entry['event'] : '';
+            if ($evt === '' || $evt === 'session_end') {
                 return $entry;
+            }
+            if ($fallback === null && $evt === 'session_start') {
+                $fallback = $entry;
             }
         }
 
-        return null;
+        return $fallback;
     }
 
     /** @return list<array<string,mixed>> */

@@ -7,6 +7,10 @@ return [
     // The plugin stays hidden until this is configured.
     'secret' => (string) env('WEBSSH_SECRET', ''),
 
+    // Optional separate encryption key for the saved SSH key vault (min 32 chars).
+    // Falls back to WEBSSH_SECRET when unset so existing deployments keep working.
+    'vault_key' => (string) env('WEBSSH_VAULT_KEY', ''),
+
     // Public WebSocket path (relative to LibreNMS origin) or full wss:// URL proxied to the daemon.
     'ws_path' => (string) env('WEBSSH_WS_PATH', '/plugin/webssh/ws'),
 
@@ -80,4 +84,9 @@ return [
 
     // Optional JSON map overriding per-OS pagination-disable init commands, e.g. '{"aos8":"no paging","aos6":""}'.
     'os_init_commands' => (string) env('WEBSSH_OS_INIT_COMMANDS', ''),
+
+    // Bulk Command Runner bounded parallel batch size (clamped 1-20) and per-device HTTP timeout in seconds (clamped 5-30).
+    // Default 10 x 15s keeps 25 devices (~3 batches) under standard 60s PHP-FPM/Nginx timeouts.
+    'bulk_concurrency' => max(1, min(20, (int) env('WEBSSH_BULK_CONCURRENCY', 10))),
+    'bulk_timeout_seconds' => max(5, min(30, (int) env('WEBSSH_BULK_TIMEOUT', 15))),
 ];

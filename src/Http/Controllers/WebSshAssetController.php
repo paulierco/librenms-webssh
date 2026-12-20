@@ -7,8 +7,8 @@ namespace LibreNMS\Plugins\WebSsh\Http\Controllers;
 use Illuminate\Http\Response;
 
 /**
- * Serves locally bundled xterm.js static assets without requiring vendor:publish
- * or any external CDN. Strictly allowlisted to three filenames.
+ * Serves locally bundled xterm.js and shared WebSSH static assets without requiring
+ * vendor:publish or any external CDN. Strictly allowlisted.
  */
 final class WebSshAssetController
 {
@@ -17,6 +17,7 @@ final class WebSshAssetController
         'xterm-addon-fit.min.js' => 'application/javascript; charset=UTF-8',
         'xterm-addon-search.min.js' => 'application/javascript; charset=UTF-8',
         'xterm.css' => 'text/css; charset=UTF-8',
+        'webssh-common.js' => 'application/javascript; charset=UTF-8',
     ];
 
     public function __invoke(string $file): Response

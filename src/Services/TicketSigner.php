@@ -33,6 +33,7 @@ final class TicketSigner
         $exp = $now + $ttl;
 
         $payload = [
+            'typ' => 'ssh',
             'jti' => bin2hex(random_bytes(16)),
             'uid' => (int) $claims['uid'],
             'user' => substr(trim($claims['user']), 0, 128),
@@ -105,6 +106,7 @@ final class TicketSigner
         $now ??= time();
         $exp = $now + max(10, min(120, $ttlSeconds));
         $payload = [
+            'typ' => 'watch',
             'mode' => 'watch',
             'jti' => bin2hex(random_bytes(16)),
             'uid' => $uid,
@@ -149,6 +151,7 @@ final class TicketSigner
         $now ??= time();
         $exp = $now + max(60, min(7200, $ttlSeconds));
         $payload = [
+            'typ' => 'share_invite',
             'mode' => 'share_invite',
             'jti' => bin2hex(random_bytes(12)),
             'owner_uid' => $ownerUid,
@@ -194,6 +197,7 @@ final class TicketSigner
         $now ??= time();
         $exp = $now + max(10, min(120, $ttlSeconds));
         $payload = [
+            'typ' => 'collab',
             'mode' => 'collab',
             'jti' => bin2hex(random_bytes(16)),
             'uid' => $uid,
@@ -215,11 +219,11 @@ final class TicketSigner
     }
 
     /**
-     * Verify a ticket (used in unit tests and diagnostics).
+     * Verify a ticket (used in unit tests, share invite validation, and diagnostics).
      *
      * @return array<string,mixed>
      */
-    public static function verify(string $token, string $secret, ?int $now = null): array
+    public static function verify(string $token, string $secret, ?int $now = null, ?string $expectedTyp = null): array
     {
         $parts = explode('.', $token, 2);
         if (count($parts) !== 2 || $parts[0] === '' || $parts[1] === '') {
@@ -237,6 +241,12 @@ final class TicketSigner
         $now ??= time();
         if (($decoded['exp'] ?? 0) <= $now) {
             throw new InvalidArgumentException('Ticket expired');
+        }
+        if ($expectedTyp !== null) {
+            $actualTyp = (string) ($decoded['typ'] ?? '');
+            if ($actualTyp !== $expectedTyp) {
+                throw new InvalidArgumentException('Unexpected ticket type');
+            }
         }
 
         return $decoded;

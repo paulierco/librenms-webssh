@@ -730,6 +730,7 @@
 <script src="{{ route('webssh.asset', ['file' => 'xterm.min.js']) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'xterm-addon-fit.min.js']) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'xterm-addon-search.min.js']) }}"></script>
+<script src="{{ route('webssh.asset', ['file' => 'webssh-common.js']) }}?v=0.16.0"></script>
 <script>
 (function () {
     'use strict';
@@ -763,41 +764,8 @@
     const serverSettings = @json($userSettings);
     const customThemeData = @json($customTheme);
 
-    const THEME_PALETTES = {
-        'tokyo-night': { background: '#151921', foreground: '#dce4f0', cursor: '#58a6ff', selectionBackground: 'rgba(88, 166, 255, 0.35)' },
-        'iterm2-dark': {
-            background: '#15191f',
-            foreground: '#dcdcdc',
-            cursor: '#ffffff',
-            cursorAccent: '#000000',
-            selectionBackground: '#b3d7ff',
-            selectionForeground: '#000000',
-            black: '#14191e',
-            red: '#b43c2a',
-            green: '#00c200',
-            yellow: '#c7c400',
-            blue: '#2744c7',
-            magenta: '#c040be',
-            cyan: '#00c5c7',
-            white: '#c7c7c7',
-            brightBlack: '#686868',
-            brightRed: '#dd7975',
-            brightGreen: '#58e790',
-            brightYellow: '#ece100',
-            brightBlue: '#a7abf2',
-            brightMagenta: '#e17ee1',
-            brightCyan: '#60fdff',
-            brightWhite: '#ffffff',
-        },
-        'classic-black': { background: '#000000', foreground: '#e5e5e5', cursor: '#00ff00', selectionBackground: 'rgba(255, 255, 255, 0.25)' },
-        'solarized-dark': { background: '#002b36', foreground: '#93a1a1', cursor: '#268bd2', selectionBackground: 'rgba(38, 139, 210, 0.35)' },
-        'light': { background: '#ffffff', foreground: '#1f2d42', cursor: '#286fbc', selectionBackground: 'rgba(40, 111, 188, 0.22)' },
-    };
-    if (customThemeData && customThemeData.background && customThemeData.foreground) {
-        const pal = { ...customThemeData };
-        delete pal.name;
-        THEME_PALETTES['custom'] = pal;
-    }
+    const WSSH = window.WebSshCommon;
+    const THEME_PALETTES = WSSH.resolveThemes(customThemeData);
 
     // Sub-tab switching.
     const tabBtns = Array.from(root.querySelectorAll('[data-wssh-tab]'));
@@ -815,46 +783,14 @@
         });
     });
 
-    // Live device session history refresh.
-    function fmtDuration(sec) {
-        const s = Math.max(0, Number(sec) || 0);
-        if (s >= 3600) return Math.floor(s / 3600) + 'h ' + Math.floor((s % 3600) / 60) + 'm';
-        if (s >= 60) return Math.floor(s / 60) + 'm ' + (s % 60) + 's';
-        return s + 's';
-    }
-    function cssEsc(v) {
-        return (window.CSS && typeof window.CSS.escape === 'function')
-            ? window.CSS.escape(String(v))
-            : String(v).replace(/["\\]/g, '\\$&');
-    }
-    function copyTextFallback(text) {
-        if (!text) return Promise.resolve(false);
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-            return navigator.clipboard.writeText(text).then(() => true).catch(() => execCopy(text));
-        }
-        return Promise.resolve(execCopy(text));
-    }
-    function execCopy(text) {
-        try {
-            const ta = document.createElement('textarea');
-            ta.value = text;
-            ta.setAttribute('readonly', '');
-            ta.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0';
-            document.body.appendChild(ta);
-            ta.select();
-            const ok = document.execCommand('copy');
-            ta.remove();
-            return ok;
-        } catch (_) { return false; }
-    }
+    // Live device session history refresh (delegated to WebSshCommon).
+    const fmtDuration = WSSH.fmtDuration;
+    const cssEsc = WSSH.cssEsc;
+    const copyTextFallback = WSSH.copyText;
+    const execCopy = WSSH.execCopy;
+    const escHtml = WSSH.escHtml;
     function clearConnectSecrets() {
-        ['wssh-pass', 'wssh-key', 'wssh-passphrase', 'wssh-saved-passphrase', 'wssh-jump-pass', 'wssh-jump-key', 'wssh-jump-passphrase', 'wssh-jump-saved-passphrase'].forEach((id) => {
-            const el = document.getElementById(id);
-            if (el) el.value = '';
-        });
-    }
-    function escHtml(v) {
-        return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        WSSH.clearInputs(['wssh-pass', 'wssh-key', 'wssh-passphrase', 'wssh-saved-passphrase', 'wssh-jump-pass', 'wssh-jump-key', 'wssh-jump-passphrase', 'wssh-jump-saved-passphrase']);
     }
     async function refreshHistory() {
         const container = document.getElementById('wssh-history-container');
@@ -953,7 +889,7 @@
     let copyOnSelect = serverSettings.copy_on_select !== false;
     let dangerGuard = serverSettings.danger_guard !== false;
     let currentTheme = THEME_PALETTES[serverSettings.theme] ? serverSettings.theme : 'tokyo-night';
-    const DANGER_CMD_RE = /\b(reload|reboot|shutdown|poweroff|halt|write\s+erase|erase\s+startup(?:-config)?|format(?:\s+flash|\s+)|\brm\s+-rf|mkfs|dd\s+if=|factory-reset|reset-configuration|delete\s+(?:flash|\/force))\b/i;
+    const DANGER_CMD_RE = WSSH.DANGER_RE;
 
     let term = null;
     let fitAddon = null;
@@ -1715,17 +1651,7 @@
         errEl.hidden = false;
     }
 
-    function buildWsUrl(wsPath, ticket) {
-        if (/^wss?:\/\//i.test(wsPath)) {
-            const u = new URL(wsPath);
-            u.searchParams.set('ticket', ticket);
-            return u.toString();
-        }
-        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const u = new URL(wsPath, proto + '//' + window.location.host);
-        u.searchParams.set('ticket', ticket);
-        return u.toString();
-    }
+    const buildWsUrl = WSSH.buildWsUrl;
 
     window.addEventListener('beforeunload', (e) => {
         if (sessions.some((s) => s.ws && s.ws.readyState === WebSocket.OPEN)) {

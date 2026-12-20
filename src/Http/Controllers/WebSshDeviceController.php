@@ -19,6 +19,7 @@ use LibreNMS\Plugins\WebSsh\Services\TicketSigner;
 use LibreNMS\Plugins\WebSsh\Services\UserPreferences;
 use LibreNMS\Plugins\WebSsh\Tabs\WebSshTab;
 use LibreNMS\Plugins\WebSsh\WebSshServiceProvider;
+use RuntimeException;
 use Throwable;
 
 final class WebSshDeviceController
@@ -112,7 +113,11 @@ final class WebSshDeviceController
             if (! config('webssh.allow_saved_keys', true)) {
                 return response()->json(['error' => 'Saved SSH keys are disabled.'], 403);
             }
-            $plainKey = app(KeyVault::class)->retrievePlaintext($user, $savedKeyId);
+            try {
+                $plainKey = app(KeyVault::class)->retrievePlaintext($user, $savedKeyId);
+            } catch (RuntimeException $e) {
+                return response()->json(['error' => $e->getMessage()], 422);
+            }
             if ($plainKey === null) {
                 return response()->json(['error' => 'Saved SSH key not found.'], 404);
             }
@@ -124,7 +129,11 @@ final class WebSshDeviceController
             if (! config('webssh.allow_saved_keys', true)) {
                 return response()->json(['error' => 'Saved SSH keys are disabled.'], 403);
             }
-            $plainJumpKey = app(KeyVault::class)->retrievePlaintext($user, $savedJumpKeyId);
+            try {
+                $plainJumpKey = app(KeyVault::class)->retrievePlaintext($user, $savedJumpKeyId);
+            } catch (RuntimeException $e) {
+                return response()->json(['error' => $e->getMessage()], 422);
+            }
             if ($plainJumpKey === null) {
                 return response()->json(['error' => 'Saved jump host SSH key not found.'], 404);
             }

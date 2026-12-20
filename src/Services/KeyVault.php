@@ -93,6 +93,20 @@ final class KeyVault
     }
 
     /**
+     * Resolve the encryption key used for at-rest saved SSH keys.
+     * Uses WEBSSH_VAULT_KEY when configured (>=32 chars), falling back to WEBSSH_SECRET.
+     */
+    public static function vaultSecret(): string
+    {
+        $vaultKey = (string) config('webssh.vault_key', '');
+        if (strlen($vaultKey) >= 32) {
+            return $vaultKey;
+        }
+
+        return (string) config('webssh.secret', '');
+    }
+
+    /**
      * Seal a private key into a single-use envelope bound to a ticket's jti,
      * readable only by librenms-webssh-proxy (never by the browser).
      */
@@ -151,7 +165,7 @@ final class KeyVault
 
         $id = bin2hex(random_bytes(8));
         $uid = (string) ($user->user_id ?? $user->id ?? 0);
-        $secret = (string) config('webssh.secret', '');
+        $secret = self::vaultSecret();
         $blob = self::encryptBlob($valid['key'], $secret, 'webssh-key-vault-v1', 'uid:'.$uid.':key:'.$id);
         $createdAt = gmdate('Y-m-d H:i').' UTC';
 
@@ -185,10 +199,23 @@ final class KeyVault
             return null;
         }
         $uid = (string) ($user->user_id ?? $user->id ?? 0);
-        $secret = (string) config('webssh.secret', '');
+        $primarySecret = self::vaultSecret();
+        $fallbackSecret = (string) config('webssh.secret', '');
+        $aad = 'uid:'.$uid.':key:'.$id;
         foreach ($stored as $item) {
             if (is_array($item) && ($item['id'] ?? '') === $id && is_string($item['blob'] ?? null)) {
-                return self::decryptBlob($item['blob'], $secret, 'webssh-key-vault-v1', 'uid:'.$uid.':key:'.$id);
+                try {
+                    return self::decryptBlob($item['blob'], $primarySecret, 'webssh-key-vault-v1', $aad);
+                } catch (RuntimeException $e) {
+                    if ($fallbackSecret !== $primarySecret && strlen($fallbackSecret) >= 32) {
+                        try {
+                            return self::decryptBlob($item['blob'], $fallbackSecret, 'webssh-key-vault-v1', $aad);
+                        } catch (RuntimeException) {
+                            // Fall through to unified message below.
+                        }
+                    }
+                    throw new RuntimeException('Saved SSH key could not be decrypted (WEBSSH_VAULT_KEY or WEBSSH_SECRET may have changed). Re-save the key in My Settings.', 0, $e);
+                }
             }
         }
 
