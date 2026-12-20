@@ -11,6 +11,7 @@ use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Http;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
+use LibreNMS\Plugins\WebSsh\Services\AuditDbStore;
 use LibreNMS\Plugins\WebSsh\Services\AuditLogReader;
 use LibreNMS\Plugins\WebSsh\Services\TicketSigner;
 use LibreNMS\Plugins\WebSsh\WebSshServiceProvider;
@@ -271,5 +272,22 @@ final class WebSshAuditController
             'Content-Type' => 'text/csv; charset=utf-8',
             'Content-Disposition' => 'attachment; filename="librenms-webssh-audit-'.gmdate('Y-m-d').'.csv"',
         ]);
+    }
+
+    /** Authenticated internal endpoint for proxy audit ingestion into webssh_audit_events (Issue #8). */
+    public function ingest(Request $request): JsonResponse
+    {
+        $expected = TicketSigner::internalToken();
+        $provided = (string) ($request->header('X-WebSSH-Internal-Token') ?? $request->header('X-WebSSH-Secret') ?? '');
+        if (strlen($expected) < 32 || $provided === '' || ! hash_equals($expected, $provided)) {
+            return response()->json(['error' => 'Forbidden'], 403);
+        }
+        $payload = $request->json()->all();
+        if (! is_array($payload) || $payload === []) {
+            return response()->json(['error' => 'Invalid payload'], 400);
+        }
+        $stored = AuditDbStore::ingest($payload);
+
+        return response()->json(['ok' => $stored], $stored ? 201 : 202);
     }
 }

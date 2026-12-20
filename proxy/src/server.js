@@ -97,61 +97,7 @@ export function createProxyServer(options = {}) {
       }
       const target = activeSessions.get(killMatch[1]);
       if (!target) {
-        if (reqUrl.pathname === '/internal/bulk/jobs' && req.method === 'POST') {
-      if (!validInternalSecret(req, internalToken)) {
-        res.writeHead(403, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'Forbidden' }));
-        return;
-      }
-      const chunks = [];
-      let total = 0;
-      req.on('data', (c) => {
-        total += c.length;
-        if (total <= 512 * 1024) chunks.push(c);
-      });
-      req.on('end', () => {
-        let body;
-        try {
-          body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-        } catch {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: 'Invalid JSON' }));
-          return;
-        }
-        const job = bulkJobs.start(body);
-        res.writeHead(202, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(job));
-      });
-      return;
-    }
-
-    const bulkJobCancelMatch = reqUrl.pathname.match(/^\/internal\/bulk\/jobs\/([a-f0-9]{16,40})\/cancel$/i);
-    if (bulkJobCancelMatch && req.method === 'POST') {
-      if (!validInternalSecret(req, internalToken)) {
-        res.writeHead(403, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'Forbidden' }));
-        return;
-      }
-      const job = bulkJobs.cancel(bulkJobCancelMatch[1]);
-      res.writeHead(job ? 200 : 404, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(job || { error: 'Job not found' }));
-      return;
-    }
-
-    const bulkJobGetMatch = reqUrl.pathname.match(/^\/internal\/bulk\/jobs\/([a-f0-9]{16,40})$/i);
-    if (bulkJobGetMatch && req.method === 'GET') {
-      if (!validInternalSecret(req, internalToken)) {
-        res.writeHead(403, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'Forbidden' }));
-        return;
-      }
-      const job = bulkJobs.get(bulkJobGetMatch[1]);
-      res.writeHead(job ? 200 : 404, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(job || { error: 'Job not found' }));
-      return;
-    }
-
-    res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.writeHead(404, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: 'Session not found' }));
         return;
       }
@@ -289,6 +235,48 @@ export function createProxyServer(options = {}) {
       const job = bulkJobs.get(bulkJobGetMatch[1]);
       res.writeHead(job ? 200 : 404, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(job || { error: 'Job not found' }));
+      return;
+    }
+
+    if (reqUrl.pathname === '/internal/hostkeys' && req.method === 'GET') {
+      if (!validInternalSecret(req, internalToken)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Forbidden' }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ keys: hostKeys.listAll() }));
+      return;
+    }
+
+    if ((reqUrl.pathname === '/internal/hostkeys/approve' || reqUrl.pathname === '/internal/hostkeys/reject' || reqUrl.pathname === '/internal/hostkeys/seed') && req.method === 'POST') {
+      if (!validInternalSecret(req, internalToken)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Forbidden' }));
+        return;
+      }
+      const chunks = [];
+      let total = 0;
+      req.on('data', (c) => { total += c.length; if (total <= 64 * 1024) chunks.push(c); });
+      req.on('end', () => {
+        let body;
+        try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Invalid JSON' }));
+          return;
+        }
+        let entry = null;
+        if (reqUrl.pathname.endsWith('/approve')) {
+          entry = hostKeys.approvePending(String(body.key || ''), String(body.approved_by || 'admin'));
+          if (entry) audit.record({ event: 'hostkey_replaced', host: entry.host, port: entry.port, new_fingerprint: entry.fingerprint, user: entry.approved_by, at: new Date().toISOString() });
+        } else if (reqUrl.pathname.endsWith('/reject')) {
+          entry = hostKeys.rejectPending(String(body.key || ''), String(body.rejected_by || 'admin'));
+        } else if (reqUrl.pathname.endsWith('/seed') && body.host && body.fingerprint) {
+          entry = hostKeys.seedFingerprint(String(body.host), Number(body.port || 22), String(body.fingerprint), String(body.scope || ''), String(body.approved_by || 'admin'));
+        }
+        res.writeHead(entry ? 200 : 404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(entry ? { ok: true, entry } : { error: 'Host key entry not found' }));
+      });
       return;
     }
 

@@ -7,6 +7,7 @@ use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshAssetController;
 use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshAuditController;
 use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshBulkController;
 use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshDeviceController;
+use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshHostKeyController;
 use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshPreferencesController;
 use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshShareController;
 use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshWorkspaceController;
@@ -188,8 +189,26 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->where('session', '[a-f0-9-]{16,64}')
         ->name('webssh.cast');
 
+    Route::get('/plugin/webssh/host-keys', [WebSshHostKeyController::class, 'index'])
+        ->name('webssh.hostkeys.index');
+
+    Route::post('/plugin/webssh/host-keys/approve', [WebSshHostKeyController::class, 'approve'])
+        ->name('webssh.hostkeys.approve');
+
+    Route::post('/plugin/webssh/host-keys/reject', [WebSshHostKeyController::class, 'reject'])
+        ->name('webssh.hostkeys.reject');
+
+    Route::post('/plugin/webssh/host-keys/scan', [WebSshHostKeyController::class, 'scan'])
+        ->middleware('throttle:20,1')
+        ->name('webssh.hostkeys.scan');
+
     // Locally bundled xterm.js assets (zero external CDN, zero vendor:publish needed).
     Route::get('/plugin/webssh/assets/{file}', WebSshAssetController::class)
         ->where('file', '[a-z0-9.-]+')
         ->name('webssh.asset');
 });
+
+// Internal token-authenticated ingest endpoint called by librenms-webssh-proxy (Issue #8).
+Route::post('/plugin/webssh/internal/audit-ingest', [WebSshAuditController::class, 'ingest'])
+    ->middleware('throttle:600,1')
+    ->name('webssh.internal.audit_ingest');

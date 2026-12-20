@@ -166,5 +166,14 @@ export class AuditLogger {
     } catch (err) {
       console.error(`[webssh-proxy] Failed to append audit record: ${err.message}`);
     }
+    const ingestUrl = String(process.env.WEBSSH_LARAVEL_INGEST_URL || '').trim();
+    const token = String(process.env.WEBSSH_INTERNAL_TOKEN || process.env.WEBSSH_SECRET || '');
+    if (ingestUrl && token.length >= 32 && typeof fetch === 'function') {
+      fetch(ingestUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-WebSSH-Internal-Token': token },
+        body: line,
+      }).catch(() => {});
+    }
   }
 }

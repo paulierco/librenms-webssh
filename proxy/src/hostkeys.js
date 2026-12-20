@@ -111,11 +111,108 @@ export class HostKeyStore {
 
     const prev = existing.fingerprint;
     if (trustNew) {
-      this.entries[key] = { fingerprint: fp, first_seen: now, last_seen: now };
+      const history = Array.isArray(existing.history) ? existing.history.slice(-19) : [];
+      history.push({ action: 'replaced', previous: prev, fingerprint: fp, at: now });
+      this.entries[key] = { fingerprint: fp, previous_fingerprint: prev, first_seen: now, last_seen: now, status: 'verified', history };
       const persisted = this.save();
       return { status: 'tofu', fingerprint: fp, previousFingerprint: prev, persisted, replaced: true };
     }
 
+    // Record pending key change for admin approval workflow (Issue #9) without overwriting trusted key.
+    existing.pending_fingerprint = fp;
+    existing.pending_seen_at = now;
+    existing.status = 'pending';
+    const history = Array.isArray(existing.history) ? existing.history.slice(-19) : [];
+    if (!history.length || history[history.length - 1].fingerprint !== fp) {
+      history.push({ action: 'pending_change', previous: prev, fingerprint: fp, at: now });
+    }
+    existing.history = history;
+    this.save();
+
     return { status: 'changed', fingerprint: fp, previousFingerprint: prev, persisted: true, replaced: false };
+  }
+
+  /** List all known and pending host keys (Issue #9). */
+  listAll() {
+    return Object.entries(this.entries).map(([key, e]) => {
+      const sep = key.indexOf('|');
+      const scope = sep >= 0 ? key.slice(0, sep) : '';
+      const hostPort = sep >= 0 ? key.slice(sep + 1) : key;
+      const colon = hostPort.lastIndexOf(':');
+      const host = colon >= 0 ? hostPort.slice(0, colon) : hostPort;
+      const port = colon >= 0 ? Number(hostPort.slice(colon + 1)) || 22 : 22;
+      return {
+        key,
+        scope,
+        host,
+        port,
+        fingerprint: e.fingerprint || '',
+        previous_fingerprint: e.previous_fingerprint || null,
+        pending_fingerprint: e.pending_fingerprint || null,
+        status: e.status || (e.pending_fingerprint ? 'pending' : 'verified'),
+        approved_by: e.approved_by || null,
+        first_seen: e.first_seen || null,
+        last_seen: e.last_seen || null,
+        history: Array.isArray(e.history) ? e.history : [],
+      };
+    });
+  }
+
+  /** Approve a pending host key change (global trust rotation). */
+  approvePending(key, approvedBy = 'admin') {
+    const existing = this.entries[key];
+    if (!existing) return null;
+    const now = new Date().toISOString();
+    const nextFp = existing.pending_fingerprint || existing.fingerprint;
+    const prevFp = existing.fingerprint;
+    const history = Array.isArray(existing.history) ? existing.history.slice(-19) : [];
+    history.push({ action: 'approved', previous: prevFp, fingerprint: nextFp, by: String(approvedBy), at: now });
+    this.entries[key] = {
+      fingerprint: nextFp,
+      previous_fingerprint: prevFp !== nextFp ? prevFp : (existing.previous_fingerprint || null),
+      first_seen: existing.first_seen || now,
+      last_seen: now,
+      status: 'verified',
+      approved_by: String(approvedBy),
+      history,
+    };
+    this.save();
+    return this.listAll().find((r) => r.key === key) || null;
+  }
+
+  /** Reject a pending host key change, preserving the previously trusted fingerprint. */
+  rejectPending(key, rejectedBy = 'admin') {
+    const existing = this.entries[key];
+    if (!existing) return null;
+    const now = new Date().toISOString();
+    const rejectedFp = existing.pending_fingerprint || null;
+    const history = Array.isArray(existing.history) ? existing.history.slice(-19) : [];
+    history.push({ action: 'rejected', fingerprint: rejectedFp, by: String(rejectedBy), at: now });
+    delete existing.pending_fingerprint;
+    delete existing.pending_seen_at;
+    existing.status = 'verified';
+    existing.history = history;
+    this.save();
+    return this.listAll().find((r) => r.key === key) || null;
+  }
+
+  /** Pre-seed a trusted host key fingerprint (e.g. from admin ssh-keyscan). */
+  seedFingerprint(host, port, fingerprint, scope = '', approvedBy = 'admin') {
+    const key = HostKeyStore.makeKey(host, port, scope);
+    const now = new Date().toISOString();
+    const prev = this.entries[key]?.fingerprint || null;
+    const history = Array.isArray(this.entries[key]?.history) ? this.entries[key].history.slice(-19) : [];
+    history.push({ action: 'seeded', previous: prev, fingerprint, by: String(approvedBy), at: now });
+    this.entries[key] = {
+      fingerprint,
+      previous_fingerprint: prev,
+      first_seen: this.entries[key]?.first_seen || now,
+      last_seen: now,
+      status: 'verified',
+      approved_by: String(approvedBy),
+      history,
+    };
+    this.save();
+    return this.listAll().find((r) => r.key === key) || null;
   }
 }

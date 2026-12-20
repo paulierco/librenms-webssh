@@ -25,6 +25,9 @@ final class AuditLogReader
     {
         $limit = max(1, min(500, $limit));
         $mode = $eventFilter !== null && in_array($eventFilter, self::EVENT_FILTERS, true) ? $eventFilter : 'sessions';
+        if ($this->auditDir === null && AuditDbStore::isAvailable()) {
+            return AuditDbStore::recent($deviceId, $limit, $viewer, $mode);
+        }
         $rows = [];
         foreach ($this->loadAll() as $entry) {
             if (! self::matchesEventFilter($entry, $mode)) {

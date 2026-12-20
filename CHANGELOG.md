@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.20.0
+
+- **Database-Backed Audit Store (Closes #8):**
+  - Added optional migration `2026_12_20_000001_create_webssh_audit_events_table.php`, `WebSshAuditEvent` model, and `AuditDbStore` (deterministic `event_hash` dedup, SQL filtering/search, automatic JSONL fallback when unmigrated).
+  - Added internal token-authenticated ingest endpoint `POST /plugin/webssh/internal/audit-ingest` and optional proxy forwarder (`WEBSSH_LARAVEL_INGEST_URL`) keeping `audit.jsonl` as fallback.
+  - Added idempotent Artisan importer command `php artisan webssh:import-audit`.
+- **Central Host-Key Store & Admin Approval UI (Closes #9):**
+  - Added optional migration `2026_12_20_000002_create_webssh_host_keys_table.php`, `WebSshHostKey` model, and `HostKeyDbStore` syncing cleanly with proxy `known_hosts.json`.
+  - Proxy now records changed host keys as `pending` (with `pending_fingerprint`, `previous_fingerprint`, and audit `history`) instead of silently discarding them in strict mode.
+  - Added `/internal/hostkeys`, `/approve`, `/reject`, and `/seed` proxy APIs plus the Admin UI at `/plugin/webssh/host-keys` (pending change review, global Approve/Reject, and validated `ssh-keyscan` pre-seed).
+
 ## v0.19.0
 
 - **Background Bulk Command Jobs (Closes #3):**

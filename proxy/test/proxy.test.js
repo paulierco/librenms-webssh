@@ -1249,3 +1249,42 @@ test('v0.19.0 #3/#5: proxy async bulk jobs (start/poll/cancel) and webssh-core.j
   assert.equal(ctx.window.WebSshCore.dispatchWsMessage({ type: 'ok', v: 7 }, { ok: (m) => { got = m.v; } }), true);
   assert.equal(got, 7);
 });
+
+test('v0.20.0 #9: HostKeyStore pending change tracking, approve, reject, seed, and /internal/hostkeys API', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-hk-ui-'));
+  const hk = new HostKeyStore({ auditDir: tmpDir });
+  assert.equal(hk.verify('10.0.0.9', 22, Buffer.from('key-v1')).status, 'tofu');
+  assert.equal(hk.verify('10.0.0.9', 22, Buffer.from('key-v2'), false).status, 'changed');
+  const pendingList = hk.listAll();
+  assert.equal(pendingList.length, 1);
+  assert.equal(pendingList[0].status, 'pending');
+  assert.ok(pendingList[0].pending_fingerprint);
+
+  // Reject preserves old key.
+  hk.rejectPending('10.0.0.9:22', 'secadmin');
+  assert.equal(hk.listAll()[0].status, 'verified');
+  assert.equal(hk.listAll()[0].pending_fingerprint, null);
+
+  // Re-trigger pending then approve via internal HTTP API.
+  hk.verify('10.0.0.9', 22, Buffer.from('key-v2'), false);
+  const { httpServer } = createProxyServer({ secret: SECRET, auditDir: tmpDir, recordTranscripts: false, hostKeys: hk });
+  await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
+  const port = httpServer.address().port;
+  t.after(() => { httpServer.close(); fs.rmSync(tmpDir, { recursive: true, force: true }); });
+
+  assert.equal((await fetch(`http://127.0.0.1:${port}/internal/hostkeys`)).status, 403);
+  const listResp = await fetch(`http://127.0.0.1:${port}/internal/hostkeys`, { headers: { 'X-WebSSH-Internal-Token': SECRET } });
+  assert.equal(listResp.status, 200);
+  assert.equal((await listResp.json()).keys[0].status, 'pending');
+
+  const appResp = await fetch(`http://127.0.0.1:${port}/internal/hostkeys/approve`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-WebSSH-Internal-Token': SECRET },
+    body: JSON.stringify({ key: '10.0.0.9:22', approved_by: 'paul' }),
+  });
+  assert.equal(appResp.status, 200);
+  const approved = (await appResp.json()).entry;
+  assert.equal(approved.status, 'verified');
+  assert.equal(approved.approved_by, 'paul');
+  assert.equal(approved.fingerprint, HostKeyStore.fingerprint(Buffer.from('key-v2')));
+});

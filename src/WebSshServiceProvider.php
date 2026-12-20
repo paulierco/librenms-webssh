@@ -8,6 +8,7 @@ use App\View\Components\Device\PageTabs;
 use Illuminate\Support\ServiceProvider;
 use LibreNMS\Interfaces\Plugins\Hooks\MenuEntryHook;
 use LibreNMS\Interfaces\Plugins\PluginManagerInterface;
+use LibreNMS\Plugins\WebSsh\Console\ImportAuditJsonlCommand;
 use LibreNMS\Plugins\WebSsh\Hooks\WebSshAuditMenu;
 use LibreNMS\Plugins\WebSsh\Hooks\WebSshBulkMenu;
 use LibreNMS\Plugins\WebSsh\Hooks\WebSshSettingsMenu;
@@ -29,6 +30,11 @@ final class WebSshServiceProvider extends ServiceProvider
         // LibreNMS resolves device.tabs.{slug} un-namespaced.
         $this->app['view']->addLocation(__DIR__.'/../resources/views');
         $this->loadRoutesFrom(__DIR__.'/../routes/web.php');
+        $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
+
+        if ($this->app->runningInConsole()) {
+            $this->commands([ImportAuditJsonlCommand::class]);
+        }
 
         if (config('webssh.device_tab', true) && class_exists(PageTabs::class) && $plugins->pluginEnabled(self::NAME)) {
             self::registerDeviceTab();

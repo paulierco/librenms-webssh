@@ -808,4 +808,21 @@ ok(is_file($repoRoot.'/phpstan.neon.dist')
     && str_contains($ciSrc, 'lint-inline-js.mjs'),
     'v0.19.0 #6 PHPStan, ESLint, and inline Blade JS linter present and wired in CI');
 
+// 30. v0.20.0: issues #8 (DB audit store) and #9 (central host-key store & approval UI).
+require_once $repoRoot.'/src/Services/AuditDbStore.php';
+require_once $repoRoot.'/src/Services/HostKeyDbStore.php';
+$h1 = \LibreNMS\Plugins\WebSsh\Services\AuditDbStore::eventHash(['b' => 2, 'a' => 1]);
+$h2 = \LibreNMS\Plugins\WebSsh\Services\AuditDbStore::eventHash(['a' => 1, 'b' => 2]);
+ok($h1 === $h2 && strlen($h1) === 64, 'v0.20.0 #8 AuditDbStore::eventHash is deterministic and order-independent');
+$sampleKeyscan = '10.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyDataForTesting1234567890abcdef';
+$parsedFp = \LibreNMS\Plugins\WebSsh\Services\HostKeyDbStore::fingerprintFromKeyscanLine($sampleKeyscan);
+ok(is_string($parsedFp) && str_starts_with($parsedFp, 'SHA256:'), 'v0.20.0 #9 HostKeyDbStore parses ssh-keyscan fingerprints cleanly');
+ok(is_file($repoRoot.'/database/migrations/2026_12_20_000001_create_webssh_audit_events_table.php')
+    && is_file($repoRoot.'/database/migrations/2026_12_20_000002_create_webssh_host_keys_table.php')
+    && is_file($repoRoot.'/src/Console/ImportAuditJsonlCommand.php')
+    && is_file($repoRoot.'/resources/views/hostkeys/index.blade.php')
+    && str_contains($routesSrc, 'webssh.internal.audit_ingest')
+    && str_contains($routesSrc, 'webssh.hostkeys.index'),
+    'v0.20.0 #8/#9 migrations, importer command, ingest route, and host-key approval UI present');
+
 echo "All librenms-webssh PHP unit tests passed.\n";
