@@ -19,6 +19,7 @@ test('ticket signing, verification, expiry, and single-use replay guard', () => 
   const guard = new ReplayGuard();
   const now = 1_700_000_000;
   const payload = {
+    typ: 'ssh',
     jti: 'nonce-12345678',
     uid: 7,
     user: 'netops',
@@ -108,6 +109,7 @@ test('end-to-end WebSocket-to-SSH session, origin check, and audit/transcript lo
   });
 
   const makeTicket = (jti) => signTicket({
+    typ: 'ssh',
     jti,
     uid: 1,
     user: 'paul',
@@ -259,6 +261,7 @@ test('2-hop ProxyJump SSH tunnel forwards through jump server to target switch',
   });
 
   const token = signTicket({
+    typ: 'ssh',
     jti: 'jti-jump-test-01',
     uid: 1,
     user: 'paul',
@@ -347,6 +350,7 @@ test('internal active sessions API enforces secret and lists/kills live sessions
 
   // Open a WS session and verify it appears in /internal/sessions, then kill it.
   const token = signTicket({
+    typ: 'ssh',
     jti: 'jti-active-test-01',
     uid: 1,
     user: 'paul',
@@ -474,6 +478,7 @@ test('watch ticket verifies cleanly and attaches read-only watcher to live sessi
   });
 
   const sessToken = signTicket({
+    typ: 'ssh',
     jti: 'jti-watched-01', uid: 2, user: 'netops', device_id: 9,
     hostname: 'sw9', host: '127.0.0.1', port: 22, legacy: false,
     iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 30,
@@ -484,6 +489,7 @@ test('watch ticket verifies cleanly and attaches read-only watcher to live sessi
   });
 
   const watchToken = signTicket({
+    typ: 'watch',
     mode: 'watch', jti: 'jti-watcher-01', uid: 1, user: 'admin',
     watch_session_id: ready.session_id,
     iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 30,
@@ -681,6 +687,7 @@ test('collaborative session sharing requires explicit owner approval and support
   });
 
   const ownerToken = signTicket({
+    typ: 'ssh',
     jti: 'jti-owner-collab-1', uid: 1, user: 'paul', device_id: 5,
     hostname: 'core01', host: '127.0.0.1', port: sshPort, legacy: false,
     iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 30,
@@ -702,6 +709,7 @@ test('collaborative session sharing requires explicit owner approval and support
   });
 
   const collabToken = signTicket({
+    typ: 'collab',
     mode: 'collab', jti: 'jti-collab-peer-1', uid: 2, user: 'alice',
     collab_session_id: sessionId, access: 'ro',
     iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 30,
@@ -745,6 +753,7 @@ test('collaborative session sharing requires explicit owner approval and support
 
   // Invitations created before revoke_all must be rejected.
   const staleCollabToken = signTicket({
+    typ: 'collab',
     mode: 'collab', jti: 'jti-collab-stale-2', uid: 3, user: 'bob',
     collab_session_id: sessionId, access: 'rw',
     invite_iat: Math.floor(Date.now() / 1000) - 10,
@@ -766,19 +775,40 @@ test('collaborative session sharing requires explicit owner approval and support
   ownerWs.close();
 });
 
-test('WS protocol contract: proxy SFTP/SSH events match both device tab and workspace views', () => {
+test('WS protocol contract (bidirectional via protocol.js): proxy and Blade views match', async () => {
+  const { SERVER_TO_CLIENT } = await import('../src/protocol.js');
   const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..', '..');
+  const proxyBridge = fs.readFileSync(path.join(repoRoot, 'proxy/src/ssh-bridge.js'), 'utf8');
+  const proxyServer = fs.readFileSync(path.join(repoRoot, 'proxy/src/server.js'), 'utf8');
   const deviceBlade = fs.readFileSync(path.join(repoRoot, 'resources/views/device/tabs/webssh.blade.php'), 'utf8');
   const workspaceBlade = fs.readFileSync(path.join(repoRoot, 'resources/views/workspace/index.blade.php'), 'utf8');
-  const sharedEvents = ['ready', 'connected', 'output', 'hostkey', 'watchers', 'kbd_interactive', 'sftp_list', 'sftp_file', 'sftp_uploaded', 'sftp_error', 'error', 'closed'];
-  for (const evt of sharedEvents) {
-    assert.match(deviceBlade, new RegExp(`msg\\.type === '${evt}'`), `device tab missing handler for ${evt}`);
-    assert.match(workspaceBlade, new RegExp(`msg\\.type === '${evt}'`), `workspace missing handler for ${evt}`);
+  const shareBlade = fs.readFileSync(path.join(repoRoot, 'resources/views/share/join.blade.php'), 'utf8');
+  const auditBlade = fs.readFileSync(path.join(repoRoot, 'resources/views/audit/index.blade.php'), 'utf8');
+
+  const specEvents = new Set(Object.keys(SERVER_TO_CLIENT));
+  const emittedEvents = new Set();
+  for (const src of [proxyBridge, proxyServer]) {
+    for (const m of src.matchAll(/(?:sendJson|ws\.send)\([^;]*?type:\s*'([a-z0-9_]+)'/g)) {
+      emittedEvents.add(m[1]);
+    }
   }
-  for (const evt of ['collaborators', 'collab_request', 'diag', 'pong']) {
-    assert.match(workspaceBlade, new RegExp(`msg\\.type === '${evt}'`), `workspace missing handler for ${evt}`);
+  for (const evt of emittedEvents) {
+    assert.ok(specEvents.has(evt), `proxy emits unregistered WS event '${evt}' not in protocol.js`);
   }
-  // Regression guard for F2: ensure legacy wrong names do not return.
+  for (const evt of specEvents) {
+    assert.ok(emittedEvents.has(evt), `protocol.js declares event '${evt}' that proxy never emits`);
+  }
+  for (const [name, content] of [['device', deviceBlade], ['workspace', workspaceBlade], ['share/join', shareBlade], ['audit', auditBlade]]) {
+    for (const m of content.matchAll(/msg\.type === '([a-z0-9_]+)'/g)) {
+      assert.ok(specEvents.has(m[1]), `${name} handles unregistered WS event '${m[1]}' not in protocol.js`);
+    }
+  }
+  for (const [evt, def] of Object.entries(SERVER_TO_CLIENT)) {
+    if (def.shared) {
+      assert.match(deviceBlade, new RegExp(`msg\\.type === '${evt}'`), `device tab missing handler for ${evt}`);
+      assert.match(workspaceBlade, new RegExp(`msg\\.type === '${evt}'`), `workspace missing handler for ${evt}`);
+    }
+  }
   assert.doesNotMatch(workspaceBlade, /msg\.type === 'sftp_download'/);
   assert.doesNotMatch(workspaceBlade, /msg\.type === 'sftp_upload_ok'/);
 });
@@ -848,6 +878,7 @@ test('S3: non-admin cannot overwrite a changed pinned host key even in non-stric
 
   // Non-admin ticket (allow_trust_new_hostkey=false) sending trustNewHostKey=true MUST be rejected.
   const tkt = signTicket({
+    typ: 'ssh',
     jti: 'jti-s3-nonadmin-1', uid: 2, user: 'alice', device_id: 1,
     hostname: 'sw1', host: '127.0.0.1', port: sshPort, legacy: false,
     allow_trust_new_hostkey: false,
@@ -997,4 +1028,63 @@ test('v0.16.0 S4/S5: ticket typ enforcement, session_start/session_end audit rec
   assert.equal(W.DANGER_RE.test('reload in 5'), true);
   assert.equal(W.DANGER_RE.test('show version'), false);
   assert.equal(W.execCopy('abc'), true);
+});
+
+test('v0.17.0 #2/#4/#14/#16: internal token, secret rotation, mandatory typ, minIatSec, /metrics, and share RW gate', async (t) => {
+  const now = Math.floor(Date.now() / 1000);
+  const oldSecret = 'o'.repeat(40);
+  const newSecret = 'n'.repeat(40);
+  const internalTok = 'i'.repeat(40);
+
+  // #2: missing typ MUST be rejected; WEBSSH_SECRET_PREVIOUS works during rotation grace period.
+  const noTyp = signTicket({ jti: 'jti-notyp-1234', user: 'alice', host: '10.0.0.1', port: 22, iat: now, exp: now + 30 }, newSecret);
+  assert.throws(() => verifyTicket(noTyp, newSecret, null, now), /type/i);
+  const rotated = signTicket({ typ: 'ssh', jti: 'jti-rot-12345', user: 'alice', host: '10.0.0.1', port: 22, iat: now, exp: now + 30 }, oldSecret);
+  assert.throws(() => verifyTicket(rotated, newSecret, null, now), /signature/i);
+  assert.equal(verifyTicket(rotated, newSecret, null, now, { previousSecret: oldSecret }).typ, 'ssh');
+
+  // #4: tickets issued before proxy startup (minIatSec) MUST be rejected.
+  const staleIat = signTicket({ typ: 'ssh', jti: 'jti-stale-123', user: 'alice', host: '10.0.0.1', port: 22, iat: now - 10, exp: now + 20 }, newSecret);
+  assert.throws(() => verifyTicket(staleIat, newSecret, null, now, { minIatSec: now }), /startup/i);
+
+  // #2/#14: separate internal token protects /internal/sessions and /metrics.
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-v17-'));
+  const { httpServer } = createProxyServer({
+    secret: newSecret,
+    secretPrevious: oldSecret,
+    internalToken: internalTok,
+    auditDir: tmpDir,
+    recordTranscripts: false,
+    allowShareRw: false,
+  });
+  await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
+  const proxyPort = httpServer.address().port;
+  t.after(() => {
+    httpServer.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  // Wrong token (even WEBSSH_SECRET) MUST get 403 when WEBSSH_INTERNAL_TOKEN is set.
+  const badSessions = await fetch(`http://127.0.0.1:${proxyPort}/internal/sessions`, { headers: { 'X-WebSSH-Secret': newSecret } });
+  assert.equal(badSessions.status, 403);
+  const badMetrics = await fetch(`http://127.0.0.1:${proxyPort}/metrics`);
+  assert.equal(badMetrics.status, 403);
+
+  const okSessions = await fetch(`http://127.0.0.1:${proxyPort}/internal/sessions`, { headers: { 'X-WebSSH-Internal-Token': internalTok } });
+  assert.equal(okSessions.status, 200);
+  const okMetrics = await fetch(`http://127.0.0.1:${proxyPort}/metrics`, { headers: { 'X-WebSSH-Internal-Token': internalTok } });
+  assert.equal(okMetrics.status, 200);
+  const metricsText = await okMetrics.text();
+  for (const name of [
+    'webssh_active_sessions',
+    'webssh_bulk_active',
+    'webssh_sessions_total',
+    'webssh_auth_failures_total',
+    'webssh_bulk_total',
+    'webssh_hostkey_changes_total',
+    'webssh_collab_joins_total',
+    'webssh_connect_latency_ms_bucket',
+  ]) {
+    assert.ok(metricsText.includes(name), `missing Prometheus metric ${name}`);
+  }
 });

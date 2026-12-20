@@ -27,12 +27,13 @@ final class WebSshShareController
         abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::canUse($user) && $user !== null, 403);
 
         $secret = (string) config('webssh.secret', '');
+        $internalToken = TicketSigner::internalToken();
         $proxyUrl = (string) config('webssh.proxy_internal_url', 'http://127.0.0.1:8765');
 
         $liveSession = null;
         try {
             $resp = Http::timeout(4)
-                ->withHeaders(['X-WebSSH-Secret' => $secret])
+                ->withHeaders(['X-WebSSH-Secret' => $internalToken])
                 ->get($proxyUrl.'/internal/sessions');
             if ($resp->ok()) {
                 foreach (($resp->json('sessions') ?? []) as $row) {
@@ -56,6 +57,11 @@ final class WebSshShareController
         }
 
         $access = strtolower(trim((string) $request->input('access', 'ro'))) === 'rw' ? 'rw' : 'ro';
+        if ($access === 'rw' && ! config('webssh.allow_share_rw', false)) {
+            return response()->json([
+                'error' => 'Read-write session sharing is disabled (WEBSSH_ALLOW_SHARE_RW=false). Create a Read-Only share link instead.',
+            ], 403);
+        }
         $ttlMin = max(5, min(60, (int) $request->input('ttl_minutes', 30)));
 
         $invite = TicketSigner::issueShareInvite(
@@ -100,11 +106,13 @@ final class WebSshShareController
             }
         }
 
+        $effectiveAccess = (($invite['access'] ?? 'ro') === 'rw' && config('webssh.allow_share_rw', false)) ? 'rw' : 'ro';
+
         return view('webssh::share.join', [
             'token' => $token,
             'hostname' => (string) ($invite['hostname'] ?? 'device'),
             'owner' => (string) ($invite['owner_user'] ?? 'owner'),
-            'access' => ($invite['access'] ?? 'ro') === 'rw' ? 'rw' : 'ro',
+            'access' => $effectiveAccess,
             'expiresAt' => (int) ($invite['exp'] ?? 0),
             'wsPath' => (string) config('webssh.ws_path', '/plugin/webssh/ws'),
         ]);
@@ -135,12 +143,13 @@ final class WebSshShareController
             }
         }
 
+        $effectiveAccess = (($invite['access'] ?? 'ro') === 'rw' && config('webssh.allow_share_rw', false)) ? 'rw' : 'ro';
         $secret = (string) config('webssh.secret', '');
         $issued = TicketSigner::issueCollabTicket(
             (int) ($user->user_id ?? $user->id ?? 0),
             (string) ($user->username ?? 'user'),
             (string) $invite['session_id'],
-            ($invite['access'] ?? 'ro') === 'rw' ? 'rw' : 'ro',
+            $effectiveAccess,
             $secret,
             30,
             null,
@@ -150,7 +159,7 @@ final class WebSshShareController
         return response()->json([
             'ticket' => $issued['ticket'],
             'ws_path' => (string) config('webssh.ws_path', '/plugin/webssh/ws'),
-            'access' => ($invite['access'] ?? 'ro') === 'rw' ? 'rw' : 'ro',
+            'access' => $effectiveAccess,
             'hostname' => (string) ($invite['hostname'] ?? 'device'),
             'owner' => (string) ($invite['owner_user'] ?? 'owner'),
         ]);
@@ -160,7 +169,13 @@ final class WebSshShareController
     private function verifyInvite(string $token): ?array
     {
         try {
-            $decoded = TicketSigner::verify($token, (string) config('webssh.secret', ''), null, 'share_invite');
+            $decoded = TicketSigner::verify(
+                $token,
+                (string) config('webssh.secret', ''),
+                null,
+                'share_invite',
+                (string) config('webssh.secret_previous', '')
+            );
         } catch (InvalidArgumentException) {
             return null;
         }

@@ -14,6 +14,7 @@ use InvalidArgumentException;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\AdhocPolicyStore;
 use LibreNMS\Plugins\WebSsh\Services\CommandSnippets;
+use LibreNMS\Plugins\WebSsh\Services\DeviceContext;
 use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
 use LibreNMS\Plugins\WebSsh\Services\KeyVault;
 use LibreNMS\Plugins\WebSsh\Services\SnapshotStore;
@@ -179,7 +180,8 @@ final class WebSshWorkspaceController
             'customTheme' => $prefs->getCustomTheme($user),
             'allUserSnippets' => $prefs->getSnippets($user),
             'builtinSnippets' => $builtinSnippets,
-            'allowLegacyCrypto' => (bool) config('webssh.allow_legacy_crypto', true),
+            'allowLegacyCrypto' => (bool) config('webssh.allow_legacy_crypto', false),
+            'allowShareRw' => (bool) config('webssh.allow_share_rw', false),
             'wsPath' => (string) config('webssh.ws_path', '/plugin/webssh/ws'),
             'idleTimeout' => (int) config('webssh.idle_timeout_seconds', 3600),
             'maxTabs' => max(2, min(16, (int) config('webssh.workspace_max_tabs', 8))),
@@ -467,7 +469,7 @@ final class WebSshWorkspaceController
             return response()->json(['error' => 'A Reason / Ticket is required for ad-hoc Quick Connect sessions.'], 422);
         }
 
-        $legacy = (bool) config('webssh.allow_legacy_crypto', true) && filter_var($request->input('legacy', false), FILTER_VALIDATE_BOOLEAN);
+        $legacy = (bool) config('webssh.allow_legacy_crypto', false) && filter_var($request->input('legacy', false), FILTER_VALIDATE_BOOLEAN);
         $secret = (string) config('webssh.secret', '');
         $jumpClaim = null;
         $jumpId = trim((string) $request->input('jump_id', ''));
@@ -587,6 +589,7 @@ final class WebSshWorkspaceController
             'jump' => $defJump,
             'ticket_url' => route('device.webssh.ticket', ['device' => $dev->device_id]),
             'ssh_url' => route('device.webssh', ['device' => $dev->device_id]),
+            'context' => DeviceContext::forDevice($dev),
         ];
     }
 }

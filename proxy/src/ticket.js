@@ -72,7 +72,7 @@ export function isValidTargetHost(host) {
   return /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/i.test(host);
 }
 
-export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Date.now() / 1000)) {
+export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Date.now() / 1000), opts = {}) {
   if (typeof secret !== 'string' || secret.length < 32) {
     throw new Error('Proxy secret not configured');
   }
@@ -84,14 +84,20 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
     throw new Error('Malformed ticket');
   }
   const [encoded, sig] = parts;
-  const expected = crypto.createHmac('sha256', secret).update(encoded).digest();
   let provided;
   try {
     provided = Buffer.from(sig, 'base64url');
   } catch {
     throw new Error('Invalid ticket signature');
   }
-  if (provided.length !== expected.length || !crypto.timingSafeEqual(provided, expected)) {
+  const expected = crypto.createHmac('sha256', secret).update(encoded).digest();
+  let sigOk = provided.length === expected.length && crypto.timingSafeEqual(provided, expected);
+  const prevSecret = typeof opts.previousSecret === 'string' ? opts.previousSecret : '';
+  if (!sigOk && prevSecret.length >= 32 && prevSecret !== secret) {
+    const prevExpected = crypto.createHmac('sha256', prevSecret).update(encoded).digest();
+    sigOk = provided.length === prevExpected.length && crypto.timingSafeEqual(provided, prevExpected);
+  }
+  if (!sigOk) {
     throw new Error('Invalid ticket signature');
   }
 
@@ -110,15 +116,19 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
   if (!Number.isFinite(exp) || exp <= nowSec || (iat > 0 && iat > nowSec + 30)) {
     throw new Error('Ticket expired');
   }
-  const typ = typeof payload.typ === 'string' ? payload.typ : null;
+  const minIatSec = Number(opts.minIatSec ?? 0);
+  if (minIatSec > 0 && (!Number.isFinite(iat) || iat <= 0 || iat < minIatSec)) {
+    throw new Error('Ticket issued before proxy startup');
+  }
+  const typ = typeof payload.typ === 'string' ? payload.typ : '';
   if (typ === 'share_invite' || payload.mode === 'share_invite') {
     throw new Error('Share invite tokens cannot be used directly on WebSocket');
   }
-  if (typ !== null && !['ssh', 'watch', 'collab'].includes(typ)) {
-    throw new Error('Invalid ticket type');
+  if (!['ssh', 'watch', 'collab'].includes(typ)) {
+    throw new Error('Missing or invalid ticket type');
   }
   if (payload.mode === 'collab' || typ === 'collab') {
-    if (typ !== null && typ !== 'collab') {
+    if (typ !== 'collab') {
       throw new Error('Ticket type mismatch');
     }
     const collabSessionId = typeof payload.collab_session_id === 'string' ? payload.collab_session_id.trim() : '';
@@ -148,7 +158,7 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
   }
 
   if (payload.mode === 'watch' || typ === 'watch') {
-    if (typ !== null && typ !== 'watch') {
+    if (typ !== 'watch') {
       throw new Error('Ticket type mismatch');
     }
     const watchSessionId = typeof payload.watch_session_id === 'string' ? payload.watch_session_id.trim() : '';

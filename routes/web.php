@@ -111,6 +111,7 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->name('webssh.snippets.destroy');
 
     Route::post('/plugin/webssh/keys', [WebSshPreferencesController::class, 'storeKey'])
+        ->middleware('throttle:30,1')
         ->name('webssh.keys.store');
 
     Route::delete('/plugin/webssh/keys/{id}', [WebSshPreferencesController::class, 'destroyKey'])
@@ -145,6 +146,7 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->name('webssh.active_sessions.kill');
 
     Route::post('/plugin/webssh/active-sessions/{session}/watch', [WebSshAuditController::class, 'watchTicket'])
+        ->middleware('throttle:60,1')
         ->where('session', '[a-f0-9-]{16,64}')
         ->name('webssh.active_sessions.watch');
 

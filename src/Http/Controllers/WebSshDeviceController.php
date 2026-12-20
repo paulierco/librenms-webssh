@@ -69,8 +69,11 @@ final class WebSshDeviceController
         }
 
         $legacy = $target['legacy'];
+        $legacyPermitted = (bool) config('webssh.allow_legacy_crypto', false)
+            || TargetResolver::isLegacyOs($device->os ?? null)
+            || ! empty($target['legacy']);
         if ($request->has('legacy')) {
-            $legacy = (bool) config('webssh.allow_legacy_crypto', true) && filter_var($request->input('legacy'), FILTER_VALIDATE_BOOLEAN);
+            $legacy = $legacyPermitted && filter_var($request->input('legacy'), FILTER_VALIDATE_BOOLEAN);
         }
 
         $secret = (string) config('webssh.secret', '');

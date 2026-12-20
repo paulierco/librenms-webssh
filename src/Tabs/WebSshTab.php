@@ -11,6 +11,7 @@ use LibreNMS\Interfaces\UI\DeviceTab;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\AuditLogReader;
 use LibreNMS\Plugins\WebSsh\Services\CommandSnippets;
+use LibreNMS\Plugins\WebSsh\Services\DeviceContext;
 use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
 use LibreNMS\Plugins\WebSsh\Services\KeyVault;
 use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
@@ -93,7 +94,9 @@ final class WebSshTab implements DeviceTab
             'defaultUser' => $defaultUser,
             'wsPath' => (string) config('webssh.ws_path', '/plugin/webssh/ws'),
             'idleTimeout' => (int) config('webssh.idle_timeout_seconds', 3600),
-            'allowLegacyCrypto' => (bool) config('webssh.allow_legacy_crypto', true),
+            'allowLegacyCrypto' => (bool) config('webssh.allow_legacy_crypto', false) || (is_array($target) && ! empty($target['legacy'])),
+            'allowShareRw' => (bool) config('webssh.allow_share_rw', false),
+            'deviceContext' => DeviceContext::forDevice($device),
             'auditEnabled' => (bool) config('webssh.audit_enabled', true),
             'isAdmin' => AccessGuard::isAdmin($user),
             'history' => $history,

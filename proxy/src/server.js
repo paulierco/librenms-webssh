@@ -3,19 +3,25 @@ import http from 'node:http';
 import { WebSocketServer } from 'ws';
 import { AuditLogger } from './audit.js';
 import { HostKeyStore } from './hostkeys.js';
+import { createMetrics } from './metrics.js';
 import { attachSshBridge, execSshCommand } from './ssh-bridge.js';
 import { ReplayGuard, verifyTicket } from './ticket.js';
 
-function validInternalSecret(req, secret) {
-  if (!secret || secret.length < 32) return false;
-  const provided = String(req.headers['x-webssh-secret'] || '');
+function validInternalSecret(req, token) {
+  if (!token || token.length < 32) return false;
+  const provided = String(req.headers['x-webssh-internal-token'] || req.headers['x-webssh-secret'] || '');
   const a = Buffer.from(provided, 'utf8');
-  const b = Buffer.from(secret, 'utf8');
+  const b = Buffer.from(token, 'utf8');
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
 export function createProxyServer(options = {}) {
   const secret = options.secret ?? process.env.WEBSSH_SECRET ?? '';
+  const secretPrevious = options.secretPrevious ?? process.env.WEBSSH_SECRET_PREVIOUS ?? '';
+  const internalToken = (options.internalToken ?? process.env.WEBSSH_INTERNAL_TOKEN ?? '') || secret;
+  const replayMinIatSec = options.replayMinIatSec !== undefined
+    ? Number(options.replayMinIatSec)
+    : Math.floor(Date.now() / 1000);
   const wsPath = options.wsPath ?? process.env.WEBSSH_WS_PATH ?? '/plugin/webssh/ws';
   const allowedOrigin = (options.allowedOrigin ?? process.env.WEBSSH_ALLOWED_ORIGIN ?? '').replace(/\/$/, '');
   const idleTimeoutSeconds = Number(options.idleTimeoutSeconds ?? process.env.WEBSSH_IDLE_TIMEOUT ?? 3600);
@@ -26,7 +32,13 @@ export function createProxyServer(options = {}) {
   const maxPendingCollabs = Math.max(1, Number(options.maxPendingCollabs ?? process.env.WEBSSH_MAX_PENDING_COLLABS ?? 5));
   const maxConcurrentBulk = Math.max(1, Number(options.maxConcurrentBulk ?? process.env.WEBSSH_MAX_CONCURRENT_BULK ?? 20));
   let activeBulkCount = 0;
-  const allowLegacyCrypto = options.allowLegacyCrypto ?? (process.env.WEBSSH_ALLOW_LEGACY_CRYPTO !== 'false');
+  // Safe default (Issue #16): honor server-signed ticket.legacy unless explicitly hard-disabled with WEBSSH_ALLOW_LEGACY_CRYPTO=false.
+  const allowLegacyCrypto = options.allowLegacyCrypto !== undefined
+    ? Boolean(options.allowLegacyCrypto)
+    : (process.env.WEBSSH_ALLOW_LEGACY_CRYPTO !== 'false');
+  const allowShareRw = options.allowShareRw !== undefined
+    ? Boolean(options.allowShareRw)
+    : (process.env.WEBSSH_ALLOW_SHARE_RW !== 'false');
   const strictHostKey = options.strictHostKey ?? (process.env.WEBSSH_STRICT_HOSTKEY === 'true');
   const auditDir = options.auditDir ?? process.env.WEBSSH_AUDIT_DIR ?? '/var/log/librenms-webssh';
   const audit = options.audit ?? new AuditLogger({
@@ -34,6 +46,7 @@ export function createProxyServer(options = {}) {
     recordTranscripts: options.recordTranscripts ?? (process.env.WEBSSH_RECORD_TRANSCRIPTS !== 'false'),
   });
   const hostKeys = options.hostKeys ?? new HostKeyStore({ auditDir });
+  const metrics = options.metrics ?? createMetrics();
   const replayGuard = new ReplayGuard();
   const activeSessions = new Map();
 
@@ -45,8 +58,19 @@ export function createProxyServer(options = {}) {
       return;
     }
 
+    if (reqUrl.pathname === '/metrics' && req.method === 'GET') {
+      if (!validInternalSecret(req, internalToken)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Forbidden' }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8' });
+      res.end(metrics.renderPrometheus({ activeSessions: activeSessions.size, bulkActive: activeBulkCount }));
+      return;
+    }
+
     if (reqUrl.pathname === '/internal/sessions' && req.method === 'GET') {
-      if (!validInternalSecret(req, secret)) {
+      if (!validInternalSecret(req, internalToken)) {
         res.writeHead(403, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: 'Forbidden' }));
         return;
@@ -59,7 +83,7 @@ export function createProxyServer(options = {}) {
 
     const killMatch = reqUrl.pathname.match(/^\/internal\/sessions\/([a-f0-9-]{16,64})\/kill$/i);
     if (killMatch && req.method === 'POST') {
-      if (!validInternalSecret(req, secret)) {
+      if (!validInternalSecret(req, internalToken)) {
         res.writeHead(403, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: 'Forbidden' }));
         return;
@@ -77,7 +101,7 @@ export function createProxyServer(options = {}) {
     }
 
     if (reqUrl.pathname === '/internal/exec' && req.method === 'POST') {
-      if (!validInternalSecret(req, secret)) {
+      if (!validInternalSecret(req, internalToken)) {
         res.writeHead(403, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: 'Forbidden' }));
         return;
@@ -103,8 +127,9 @@ export function createProxyServer(options = {}) {
           return;
         }
         activeBulkCount += 1;
+        metrics.incBulk();
         try {
-          const result = await execSshCommand(body, { secret, allowLegacyCrypto, hostKeys, strictHostKey });
+          const result = await execSshCommand(body, { secret, allowLegacyCrypto, hostKeys, strictHostKey, metrics });
           audit.record({
             event: 'bulk_exec',
             uid: Number(body.uid || 0),
@@ -184,7 +209,10 @@ export function createProxyServer(options = {}) {
     const token = url.searchParams.get('ticket') || '';
     let ticket;
     try {
-      ticket = verifyTicket(token, secret, replayGuard);
+      ticket = verifyTicket(token, secret, replayGuard, Math.floor(Date.now() / 1000), {
+        previousSecret: secretPrevious,
+        minIatSec: replayMinIatSec,
+      });
     } catch (err) {
       socket.write(`HTTP/1.1 401 Unauthorized\r\nX-WebSSH-Error: ${err.message}\r\n\r\n`);
       socket.destroy();
@@ -233,15 +261,17 @@ export function createProxyServer(options = {}) {
         maxCollabsPerSession,
         maxPendingCollabs,
         allowLegacyCrypto,
+        allowShareRw,
         strictHostKey,
         hostKeys,
+        metrics,
         activeSessions,
         audit,
       });
     });
   });
 
-  return { httpServer, wss, replayGuard, audit, hostKeys, activeSessions };
+  return { httpServer, wss, replayGuard, audit, hostKeys, metrics, activeSessions };
 }
 
 // Start standalone daemon when executed directly.

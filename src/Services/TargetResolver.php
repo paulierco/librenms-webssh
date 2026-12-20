@@ -16,7 +16,7 @@ final class TargetResolver
     public function resolve(object $device): ?array
     {
         $defaultPort = self::clampPort((int) config('webssh.default_port', 22));
-        $defaultLegacy = (bool) config('webssh.allow_legacy_crypto', true);
+        $defaultLegacy = (bool) config('webssh.allow_legacy_crypto', false) || self::isLegacyOs($device->os ?? null);
 
         $map = $this->parseMap((string) config('webssh.device_map', '{}'));
         $idKey = (string) ($device->device_id ?? '');
@@ -113,6 +113,23 @@ final class TargetResolver
     public static function clampPort(int $port): int
     {
         return ($port >= 1 && $port <= 65535) ? $port : 22;
+    }
+
+    /** Check whether a device OS slug is explicitly permitted to use legacy SSH algorithms via WEBSSH_LEGACY_OS. */
+    public static function isLegacyOs(?string $os): bool
+    {
+        $slug = strtolower(trim((string) $os));
+        if ($slug === '') {
+            return false;
+        }
+        $raw = (string) config('webssh.legacy_os', '');
+        foreach (preg_split('/[\s,;]+/', strtolower(trim($raw))) ?: [] as $entry) {
+            if ($entry !== '' && $entry === $slug) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

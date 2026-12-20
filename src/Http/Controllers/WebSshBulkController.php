@@ -18,6 +18,7 @@ use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
 use LibreNMS\Plugins\WebSsh\Services\KeyVault;
 use LibreNMS\Plugins\WebSsh\Services\SessionInitProfiles;
 use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
+use LibreNMS\Plugins\WebSsh\Services\TicketSigner;
 use LibreNMS\Plugins\WebSsh\Services\UserPreferences;
 use LibreNMS\Plugins\WebSsh\WebSshServiceProvider;
 use RuntimeException;
@@ -115,7 +116,7 @@ final class WebSshBulkController
             'allowSavedKeys' => (bool) config('webssh.allow_saved_keys', true),
             'savedKeys' => config('webssh.allow_saved_keys', true) ? $vault->listForUser($user) : [],
             'jumpHosts' => $jumps->allForUser($user),
-            'allowLegacyCrypto' => (bool) config('webssh.allow_legacy_crypto', true),
+            'allowLegacyCrypto' => (bool) config('webssh.allow_legacy_crypto', false),
             'maxDevices' => self::MAX_DEVICES,
         ]);
     }
@@ -148,7 +149,7 @@ final class WebSshBulkController
         $privateKey = trim((string) $request->input('private_key', ''));
         $savedKeyId = trim((string) $request->input('saved_key_id', ''));
         $passphrase = (string) $request->input('passphrase', '');
-        $legacy = (bool) config('webssh.allow_legacy_crypto', true) && filter_var($request->input('legacy', false), FILTER_VALIDATE_BOOLEAN);
+        $legacy = (bool) config('webssh.allow_legacy_crypto', false) && filter_var($request->input('legacy', false), FILTER_VALIDATE_BOOLEAN);
         $jumpId = trim((string) $request->input('jump_id', ''));
         $execMode = strtolower(trim((string) $request->input('exec_mode', 'auto')));
         if (! in_array($execMode, ['auto', 'exec', 'shell'], true)) {
@@ -194,6 +195,7 @@ final class WebSshBulkController
         }
 
         $proxyUrl = (string) config('webssh.proxy_internal_url', 'http://127.0.0.1:8765');
+        $internalToken = TicketSigner::internalToken();
         $results = [];
         $jobs = [];
 
@@ -230,7 +232,7 @@ final class WebSshBulkController
             $responses = Http::pool(static function (Pool $pool) use (
                 $batch,
                 $proxyUrl,
-                $secret,
+                $internalToken,
                 $legacy,
                 $username,
                 $password,
@@ -254,7 +256,7 @@ final class WebSshBulkController
                     $initCmd = $autoDisablePaging ? SessionInitProfiles::resolve($dev->os ?? null) : '';
                     $reqs[] = $pool->as((string) $idx)
                         ->timeout($bulkTimeout)
-                        ->withHeaders(['X-WebSSH-Secret' => $secret])
+                        ->withHeaders(['X-WebSSH-Secret' => $internalToken])
                         ->post($proxyUrl.'/internal/exec', [
                             'host' => $t['host'],
                             'port' => $t['port'],

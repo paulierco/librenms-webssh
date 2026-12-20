@@ -28,6 +28,13 @@
     $defaultJump = is_array($target) ? ($target['jump'] ?? '') : '';
     $auditEnabled = !empty($data['auditEnabled']);
     $isAdmin = !empty($data['isAdmin']);
+    $allowShareRw = !empty($data['allowShareRw']);
+    $deviceContext = is_array($data['deviceContext'] ?? null) ? $data['deviceContext'] : ['notes' => '', 'notes_required' => false, 'open_alerts' => 0, 'highest_severity' => 'ok', 'alerts_url' => '#'];
+    $ctxNotes = (string) ($deviceContext['notes'] ?? '');
+    $ctxAlerts = (int) ($deviceContext['open_alerts'] ?? 0);
+    $ctxSev = (string) ($deviceContext['highest_severity'] ?? 'ok');
+    $ctxReqAck = !empty($deviceContext['notes_required']);
+    $ctxAlertsUrl = (string) ($deviceContext['alerts_url'] ?? '#');
 @endphp
 <link rel="stylesheet" href="{{ route('webssh.asset', ['file' => 'xterm.css']) }}">
 <div class="row" data-webssh-root>
@@ -124,6 +131,30 @@
                         <div class="alert alert-warning">No resolvable management IP or hostname is configured for this device.</div>
                     @else
                         <div id="wssh-device-active-banner" class="alert alert-info" style="padding:8px 12px;margin-bottom:10px;font-size:12px" hidden></div>
+                        @if($ctxNotes !== '' || $ctxAlerts > 0)
+                            @php
+                                $ctxAlertClass = $ctxSev === 'critical' ? 'alert-danger' : ($ctxAlerts > 0 || $ctxNotes !== '' ? 'alert-warning' : 'alert-info');
+                                $ctxBadgeClass = $ctxSev === 'critical' ? 'label-danger' : 'label-warning';
+                            @endphp
+                            <div id="wssh-device-context-banner" class="alert {{ $ctxAlertClass }}" style="padding:9px 12px;margin-bottom:10px;font-size:12px">
+                                <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
+                                    <strong><i class="fa fa-exclamation-triangle"></i> Pre-connection notices</strong>
+                                    @if($ctxAlerts > 0)
+                                        <a href="{{ $ctxAlertsUrl }}" class="label {{ $ctxBadgeClass }}" style="text-decoration:none">
+                                            {{ $ctxAlerts }} open alert{{ $ctxAlerts === 1 ? '' : 's' }} ({{ ucfirst($ctxSev) }})
+                                        </a>
+                                    @endif
+                                </div>
+                                @if($ctxNotes !== '')
+                                    <div style="margin-top:4px;white-space:pre-wrap;word-break:break-word">{{ $ctxNotes }}</div>
+                                    @if($ctxReqAck)
+                                        <label style="display:inline-flex;align-items:center;gap:6px;margin-top:6px;font-weight:600;cursor:pointer">
+                                            <input type="checkbox" id="wssh-notes-ack"> I have read the device notes above and want to connect
+                                        </label>
+                                    @endif
+                                @endif
+                            </div>
+                        @endif
                         <form id="wssh-connect-form" autocomplete="off">
                             <div class="wssh-connect-bar">
                                 <div>
@@ -1918,6 +1949,12 @@
     form.addEventListener('submit', async (e) => {
         e.preventDefault();
         showError('');
+        const notesAckEl = document.getElementById('wssh-notes-ack');
+        if (notesAckEl && !notesAckEl.checked) {
+            showError('Please acknowledge the device notes above before connecting.');
+            notesAckEl.focus();
+            return;
+        }
         if (hkBanner) hkBanner.hidden = true;
         const s = activeSession || createSessionTab();
         const username = document.getElementById('wssh-user').value.trim();

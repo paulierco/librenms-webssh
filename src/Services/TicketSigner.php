@@ -219,11 +219,26 @@ final class TicketSigner
     }
 
     /**
+     * Resolve the internal HTTP API token shared with librenms-webssh-proxy (/internal/*, /metrics).
+     * Uses WEBSSH_INTERNAL_TOKEN when configured (>=32 chars), falling back to WEBSSH_SECRET.
+     */
+    public static function internalToken(): string
+    {
+        $tok = (string) config('webssh.internal_token', '');
+        if (strlen($tok) >= 32) {
+            return $tok;
+        }
+
+        return (string) config('webssh.secret', '');
+    }
+
+    /**
      * Verify a ticket (used in unit tests, share invite validation, and diagnostics).
+     * Accepts optional previousSecret for zero-downtime secret rotation (Issue #2).
      *
      * @return array<string,mixed>
      */
-    public static function verify(string $token, string $secret, ?int $now = null, ?string $expectedTyp = null): array
+    public static function verify(string $token, string $secret, ?int $now = null, ?string $expectedTyp = null, string $previousSecret = ''): array
     {
         $parts = explode('.', $token, 2);
         if (count($parts) !== 2 || $parts[0] === '' || $parts[1] === '') {
@@ -231,7 +246,12 @@ final class TicketSigner
         }
         [$encoded, $sig] = $parts;
         $expected = self::base64UrlEncode(hash_hmac('sha256', $encoded, $secret, true));
-        if (! hash_equals($expected, $sig)) {
+        $sigOk = hash_equals($expected, $sig);
+        if (! $sigOk && strlen($previousSecret) >= 32 && $previousSecret !== $secret) {
+            $prevExpected = self::base64UrlEncode(hash_hmac('sha256', $encoded, $previousSecret, true));
+            $sigOk = hash_equals($prevExpected, $sig);
+        }
+        if (! $sigOk) {
             throw new InvalidArgumentException('Invalid ticket signature');
         }
         $decoded = json_decode(self::base64UrlDecode($encoded), true);

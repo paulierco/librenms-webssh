@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.17.0
+
+> **Breaking changes (safer defaults — Issue #16):**
+> - `WEBSSH_ALLOW_LEGACY_CRYPTO` now defaults to **`false`**. Enable legacy algorithms per OS with `WEBSSH_LEGACY_OS=aos6,routeros`, per device via `WEBSSH_DEVICE_MAP`, or globally with `WEBSSH_ALLOW_LEGACY_CRYPTO=true`.
+> - Read-Write session sharing (`WEBSSH_ALLOW_SHARE_RW`) now defaults to **`false`**. Share links default to Read-Only unless `WEBSSH_ALLOW_SHARE_RW=true` is set.
+> - Proxy ticket verification now **requires** the explicit `typ` claim (`ssh`, `watch`, `collab`) — upgrade the plugin and restart `librenms-webssh-proxy` together.
+
+- **Secret Separation, Rotation & Mandatory `typ` (Issue #2):**
+  - Added optional `WEBSSH_INTERNAL_TOKEN` for `/internal/*` and `/metrics` (accepts `X-WebSSH-Internal-Token` or `X-WebSSH-Secret`, falling back to `WEBSSH_SECRET` when unset).
+  - Added `WEBSSH_SECRET_PREVIOUS` grace-period verification in both `TicketSigner::verify()` and `proxy/src/ticket.js`.
+  - Made `typ` mandatory on WebSocket proxy verification.
+- **Startup-Bounded Replay Protection & Rate Limits (Issue #4):**
+  - Proxy rejects tickets with `iat` earlier than proxy startup time (blocking post-restart replay within the 30 s TTL window).
+  - Added `throttle:60,1` on `webssh.active_sessions.watch` and `throttle:30,1` on `webssh.keys.store`.
+- **Protocol Schema & Bidirectional Contract Test (Issue #5):**
+  - Added `proxy/src/protocol.js` as the single source of truth for `SERVER_TO_CLIENT` and `CLIENT_TO_SERVER` WebSocket message types, enforced bidirectionally against `proxy/src/*` and all Blade views in `proxy/test/proxy.test.js`.
+- **Prometheus `/metrics` Endpoint (Issue #14):**
+  - Added `GET /metrics` (authenticated via internal token) exposing `webssh_active_sessions`, `webssh_bulk_active`, `webssh_sessions_total`, `webssh_auth_failures_total`, `webssh_bulk_total`, `webssh_hostkey_changes_total`, `webssh_collab_joins_total`, and `webssh_connect_latency_ms` histogram.
+- **Pre-Connection Device Notes & Open Alerts Banner (Issue #15):**
+  - Added schema-guarded `DeviceContext::forDevice()` displaying LibreNMS device notes and open alert counts/severity (linked to the Alerts tab) above both the Device tab and Workspace login forms, with optional `WEBSSH_REQUIRE_NOTES_ACK=true` acknowledgment gating.
+
 ## v0.16.0
 
 - **Complete Audit Trail & Event Filtering (S4):**

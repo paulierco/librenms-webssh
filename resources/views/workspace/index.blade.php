@@ -233,6 +233,9 @@
                 {{-- Draggable Tab Strip --}}
                 <div class="wssh-ws-tabs" id="wssh-ws-tabs" role="tablist"></div>
 
+                {{-- Device Notes & Open Alerts Context Banner (Issue #15) --}}
+                <div id="wssh-ws-context-banner" style="display:none;margin:0 0 8px;padding:8px 12px;border-radius:6px;border:1px solid #d97706;background:#352408;color:#fde68a;font-size:12px"></div>
+
                 {{-- Connect Bar for Active Tab --}}
                 <form class="wssh-ws-connect" id="wssh-ws-connect-form" autocomplete="off" hidden>
                     <div>
@@ -529,6 +532,7 @@
     const playbooksCatalog = @json($playbooks);
     const osRegistry = @json($osRegistry);
     const canBroadcast = @json(!empty($canBroadcast));
+    const allowShareRw = @json(!empty($allowShareRw));
     const initialDevice = @json($initialDevice);
     const initialPort = @json($initialPort);
 
@@ -1234,6 +1238,8 @@
         });
 
         if (!active) {
+            const cb = document.getElementById('wssh-ws-context-banner');
+            if (cb) { cb.style.display = 'none'; cb.innerHTML = ''; }
             connectForm.hidden = true;
             termBar.hidden = true;
             reconnectBar.hidden = true;
@@ -1250,12 +1256,47 @@
         const connectBtn = document.getElementById('wssh-ws-connect-btn');
         if (showConnect) {
             populateConnectFormFor(active);
+            const ctxBanner = document.getElementById('wssh-ws-context-banner');
+            if (ctxBanner) {
+                const ctx = active.device && active.device.context ? active.device.context : null;
+                const notes = ctx && ctx.notes ? String(ctx.notes).trim() : '';
+                const alertCount = ctx ? Number(ctx.open_alerts || 0) : 0;
+                const sev = ctx && ctx.highest_severity ? String(ctx.highest_severity) : 'ok';
+                const reqAck = Boolean(ctx && ctx.notes_required && notes);
+                if (activeDisconnected && (notes || alertCount > 0)) {
+                    const isCrit = sev === 'critical';
+                    ctxBanner.style.borderColor = isCrit ? '#dc2626' : '#d97706';
+                    ctxBanner.style.background = isCrit ? '#3b1014' : '#352408';
+                    ctxBanner.style.color = isCrit ? '#fecaca' : '#fde68a';
+                    const alertBadge = alertCount > 0
+                        ? '<a href="' + escapeHtml(ctx.alerts_url || '#') + '" target="_blank" rel="noopener" style="padding:1px 7px;border-radius:3px;font-size:11px;font-weight:600;color:#fff;text-decoration:none;background:' + (isCrit ? '#dc2626' : '#d97706') + '">' + alertCount + ' open alert' + (alertCount === 1 ? '' : 's') + ' (' + escapeHtml(sev) + ')</a>'
+                        : '';
+                    const ackKey = 'ack-' + (active.device.device_id || active.id);
+                    const ackChecked = Boolean(active._notesAcked);
+                    const notesHtml = notes
+                        ? '<div style="margin-top:4px;white-space:pre-wrap;word-break:break-word">' + escapeHtml(notes) + '</div>'
+                            + (reqAck ? '<label style="display:inline-flex;align-items:center;gap:6px;margin-top:6px;font-weight:600;cursor:pointer"><input type="checkbox" id="wssh-ws-notes-ack" data-ack-key="' + escapeHtml(ackKey) + '"' + (ackChecked ? ' checked' : '') + '> I have read the device notes and want to connect</label>' : '')
+                        : '';
+                    ctxBanner.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px"><strong><i class="fa fa-exclamation-triangle"></i> Pre-connection notices — ' + escapeHtml(active.device.hostname || '') + '</strong>' + alertBadge + '</div>' + notesHtml;
+                    ctxBanner.style.display = 'block';
+                    const ackCb = document.getElementById('wssh-ws-notes-ack');
+                    if (ackCb) {
+                        ackCb.addEventListener('change', () => { active._notesAcked = ackCb.checked; });
+                    }
+                } else {
+                    ctxBanner.style.display = 'none';
+                    ctxBanner.innerHTML = '';
+                }
+            }
             if (connectBtn) {
                 connectBtn.disabled = !activeDisconnected;
                 connectBtn.innerHTML = activeDisconnected
                     ? '<i class="fa fa-plug"></i> Connect ' + escapeHtml(active.customLabel || active.device.hostname)
                     : '<i class="fa fa-check"></i> Connected';
             }
+        } else {
+            const cb = document.getElementById('wssh-ws-context-banner');
+            if (cb) { cb.style.display = 'none'; cb.innerHTML = ''; }
         }
 
         termBar.hidden = false;
@@ -1403,6 +1444,16 @@
     async function connectActive(trustNewHostKey) {
         const s = getActive();
         if (!s) return;
+        const ctx = s.device && s.device.context ? s.device.context : null;
+        if (ctx && ctx.notes_required && ctx.notes && !s._notesAcked) {
+            const ackCb = document.getElementById('wssh-ws-notes-ack');
+            if (!ackCb || !ackCb.checked) {
+                showToast('Please acknowledge the device notes above before connecting.');
+                ackCb?.focus();
+                return;
+            }
+            s._notesAcked = true;
+        }
 
         const authMode = document.getElementById('wssh-ws-auth').value;
         const sshUser = document.getElementById('wssh-ws-user').value.trim();
@@ -1910,7 +1961,9 @@
     document.getElementById('wssh-ws-share-btn')?.addEventListener('click', async () => {
         const s = getActive();
         if (!s || s.state !== 'connected' || !s.sessionId) return;
-        const allowWrite = window.confirm('Allow Read-Write access?\n\nClick OK for Read-Write (shared input), or Cancel for Read-Only.');
+        const allowWrite = allowShareRw
+            ? window.confirm('Allow Read-Write access?\n\nClick OK for Read-Write (shared input), or Cancel for Read-Only.')
+            : false;
         try {
             const resp = await fetch(shareBaseUrl + '/' + encodeURIComponent(s.sessionId) + '/share', {
                 method: 'POST',

@@ -7,6 +7,13 @@ return [
     // The plugin stays hidden until this is configured.
     'secret' => (string) env('WEBSSH_SECRET', ''),
 
+    // Optional previous HMAC secret accepted during zero-downtime key rotation (Issue #2).
+    'secret_previous' => (string) env('WEBSSH_SECRET_PREVIOUS', ''),
+
+    // Optional separate token for proxy internal HTTP APIs (/internal/*, /metrics).
+    // Falls back to WEBSSH_SECRET when unset so existing deployments keep working.
+    'internal_token' => (string) env('WEBSSH_INTERNAL_TOKEN', ''),
+
     // Optional separate encryption key for the saved SSH key vault (min 32 chars).
     // Falls back to WEBSSH_SECRET when unset so existing deployments keep working.
     'vault_key' => (string) env('WEBSSH_VAULT_KEY', ''),
@@ -39,9 +46,18 @@ return [
     // Short-lived ticket lifetime in seconds (clamped 10-120s).
     'ticket_ttl_seconds' => (int) env('WEBSSH_TICKET_TTL', 30),
 
-    // Allow opt-in legacy SSH algorithms (diffie-hellman-group14-sha1, ssh-rsa, aes128-cbc)
-    // for older network switches (OmniSwitch, older IOS/RouterOS).
-    'allow_legacy_crypto' => (bool) env('WEBSSH_ALLOW_LEGACY_CRYPTO', true),
+    // Allow opt-in legacy SSH algorithms globally (false by default since v0.17.0 — Issue #16).
+    // Prefer enabling per-OS via WEBSSH_LEGACY_OS or per-device via WEBSSH_DEVICE_MAP.
+    'allow_legacy_crypto' => (bool) env('WEBSSH_ALLOW_LEGACY_CRYPTO', false),
+
+    // Comma-separated LibreNMS OS slugs allowed to use legacy SSH algorithms (e.g. "aos6,routeros").
+    'legacy_os' => (string) env('WEBSSH_LEGACY_OS', ''),
+
+    // Allow Read-Write collaborative session sharing (false by default since v0.17.0 — Issue #16).
+    'allow_share_rw' => (bool) env('WEBSSH_ALLOW_SHARE_RW', false),
+
+    // Require users to check an acknowledgement box before connecting to devices with LibreNMS notes (Issue #15).
+    'require_notes_ack' => (bool) env('WEBSSH_REQUIRE_NOTES_ACK', false),
 
     // Directory where librenms-webssh-proxy writes audit.jsonl and optional session transcripts.
     'audit_dir' => rtrim((string) env('WEBSSH_AUDIT_DIR', '/var/log/librenms-webssh'), '/'),

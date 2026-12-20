@@ -90,10 +90,10 @@ final class WebSshAuditController
         );
 
         $proxyUrl = (string) config('webssh.proxy_internal_url', 'http://127.0.0.1:8765');
-        $secret = (string) config('webssh.secret', '');
+        $internalToken = TicketSigner::internalToken();
         try {
             $resp = Http::timeout(3)
-                ->withHeaders(['X-WebSSH-Secret' => $secret])
+                ->withHeaders(['X-WebSSH-Secret' => $internalToken])
                 ->get($proxyUrl.'/internal/sessions');
             if (! $resp->ok()) {
                 return response()->json(['sessions' => [], 'error' => 'Proxy unavailable'], 200);
@@ -151,10 +151,10 @@ final class WebSshAuditController
         );
 
         $proxyUrl = (string) config('webssh.proxy_internal_url', 'http://127.0.0.1:8765');
-        $secret = (string) config('webssh.secret', '');
+        $internalToken = TicketSigner::internalToken();
         try {
             $resp = Http::timeout(3)
-                ->withHeaders(['X-WebSSH-Secret' => $secret])
+                ->withHeaders(['X-WebSSH-Secret' => $internalToken])
                 ->post($proxyUrl.'/internal/sessions/'.urlencode($session).'/kill');
 
             return response()->json(['ok' => $resp->ok()], $resp->ok() ? 200 : 404);

@@ -512,6 +512,7 @@ export function attachSshBridge(ws, ticket, options) {
           if (!options.hostKeys) return true;
           const res = options.hostKeys.verify(ticket.host, ticket.port, keyMaterial, trustNewHostKey, jumpHostLabel || '');
           if (res.replaced) {
+            options.metrics?.incHostkeyChanges();
             options.audit?.record({
               event: 'hostkey_replaced',
               session_id: sessionId,
@@ -540,6 +541,7 @@ export function attachSshBridge(ws, ticket, options) {
             return false;
           }
           if (res.status === 'changed' && !trustNewHostKey) {
+            options.metrics?.incHostkeyChanges();
             return false;
           }
           return true;
@@ -569,6 +571,8 @@ export function attachSshBridge(ws, ticket, options) {
 
       ssh.on('ready', () => {
         status = 'connected';
+        options.metrics?.incSessions();
+        options.metrics?.observeConnectLatency(Date.now() - startedMs);
         emitDiag('auth', 'SSH authentication', 'ok', Date.now() - phaseStartedMs, `Authenticated as ${username}`);
         phaseStep = 'shell';
         phaseLabel = 'PTY shell initialization';
@@ -688,6 +692,9 @@ export function attachSshBridge(ws, ticket, options) {
 
       ssh.on('error', (err) => {
         status = 'ssh_error';
+        if (phaseStep === 'auth' || /auth|permission denied|publickey|keyboard-interactive/i.test(String(err.message || ''))) {
+          options.metrics?.incAuthFailures();
+        }
         const hint = classifySshError(err.message);
         emitDiag(phaseStep, phaseLabel, 'error', Date.now() - phaseStartedMs, err.message, hint);
         sendJson(ws, { type: 'error', message: `SSH error: ${err.message}`, hint });
@@ -909,8 +916,10 @@ export function attachSshBridge(ws, ticket, options) {
         return;
       }
       const collabId = crypto.randomBytes(6).toString('hex');
-      const entry = { id: collabId, user: pending.user, uid: pending.uid, access: pending.access, cmdBuf: '' };
+      const effectiveAccess = (pending.access === 'rw' && options.allowShareRw !== false) ? 'rw' : 'ro';
+      const entry = { id: collabId, user: pending.user, uid: pending.uid, access: effectiveAccess, cmdBuf: '' };
       collaborators.set(pending.ws, entry);
+      options.metrics?.incCollabJoins();
       auditCollab('collab_approved', { collab_id: collabId, collab_user: entry.user, collab_uid: entry.uid, access: entry.access });
       notifyCollaborators();
       sendJson(pending.ws, {

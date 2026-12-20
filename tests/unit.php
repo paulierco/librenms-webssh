@@ -687,4 +687,55 @@ ok(is_file($commonJsPath)
     && str_contains($joinBlade, "file' => 'webssh-common.js'"),
     'v0.16.0 shared webssh-common.js asset exists, is allowlisted, and is loaded in all 5 views');
 
+// 27. v0.17.0: issues #2, #4, #5, #14, #15, #16.
+require_once $repoRoot.'/src/Services/DeviceContext.php';
+$origIntTok = $GLOBALS['wssh_cfg']['webssh.internal_token'] ?? '';
+$GLOBALS['wssh_cfg']['webssh.secret'] = $hmacSecretB;
+$GLOBALS['wssh_cfg']['webssh.internal_token'] = '';
+ok(TicketSigner::internalToken() === $hmacSecretB, 'v0.17.0 #2 internalToken falls back to WEBSSH_SECRET when unset');
+$intTok = str_repeat('t', 40);
+$GLOBALS['wssh_cfg']['webssh.internal_token'] = $intTok;
+ok(TicketSigner::internalToken() === $intTok, 'v0.17.0 #2 internalToken uses WEBSSH_INTERNAL_TOKEN when configured');
+$GLOBALS['wssh_cfg']['webssh.internal_token'] = $origIntTok;
+
+$oldSec = str_repeat('o', 40);
+$rotToken = TicketSigner::issue(['uid' => 1, 'user' => 'admin', 'device_id' => 1, 'hostname' => 'sw1', 'host' => '10.0.0.1', 'port' => 22, 'legacy' => false], $oldSec);
+ok((TicketSigner::verify($rotToken['ticket'], $hmacSecretB, null, 'ssh', $oldSec)['typ'] ?? '') === 'ssh',
+    'v0.17.0 #2 TicketSigner::verify accepts WEBSSH_SECRET_PREVIOUS during rotation');
+
+ok(str_contains($routesSrc, "webssh.active_sessions.watch")
+    && substr_count($routesSrc, 'throttle:60,1') >= 4
+    && str_contains($routesSrc, 'throttle:30,1'),
+    'v0.17.0 #4 watch and keys.store routes are rate-limited');
+
+$ctxCrit = \LibreNMS\Plugins\WebSsh\Services\DeviceContext::summarize('Maintenance window!', 3, 'critical', true);
+ok($ctxCrit['notes_required'] === true && $ctxCrit['open_alerts'] === 3 && $ctxCrit['highest_severity'] === 'critical',
+    'v0.17.0 #15 DeviceContext::summarize formats notes ack and alert severity');
+ok(str_contains($blade, 'wssh-device-context-banner')
+    && str_contains($blade, 'wssh-notes-ack')
+    && str_contains($wsBlade, 'wssh-ws-context-banner')
+    && str_contains($wsBlade, 'wssh-ws-notes-ack'),
+    'v0.17.0 #15 Device tab and Workspace render pre-connection notes/alerts banner');
+
+$origAllowLegacy = $GLOBALS['wssh_cfg']['webssh.allow_legacy_crypto'] ?? false;
+$origLegacyOs = $GLOBALS['wssh_cfg']['webssh.legacy_os'] ?? '';
+$GLOBALS['wssh_cfg']['webssh.allow_legacy_crypto'] = false;
+$GLOBALS['wssh_cfg']['webssh.legacy_os'] = 'aos6,routeros';
+ok(TargetResolver::isLegacyOs('aos6') && TargetResolver::isLegacyOs('RouterOS') && ! TargetResolver::isLegacyOs('ios'),
+    'v0.17.0 #16 TargetResolver::isLegacyOs matches WEBSSH_LEGACY_OS allowlist');
+$legacyResolved = (new TargetResolver())->resolve((object) ['device_id' => 999, 'hostname' => 'old-sw', 'ip' => '10.9.9.9', 'os' => 'aos6']);
+$modernResolved = (new TargetResolver())->resolve((object) ['device_id' => 998, 'hostname' => 'new-sw', 'ip' => '10.9.9.8', 'os' => 'linux']);
+ok(($legacyResolved['legacy'] ?? false) === true && ($modernResolved['legacy'] ?? true) === false,
+    'v0.17.0 #16 legacy crypto defaults off except OS in WEBSSH_LEGACY_OS or device map');
+$GLOBALS['wssh_cfg']['webssh.allow_legacy_crypto'] = $origAllowLegacy;
+$GLOBALS['wssh_cfg']['webssh.legacy_os'] = $origLegacyOs;
+
+ok(str_contains($cfgSrc, "env('WEBSSH_ALLOW_LEGACY_CRYPTO', false)")
+    && str_contains($cfgSrc, "env('WEBSSH_ALLOW_SHARE_RW', false)")
+    && str_contains($cfgSrc, "'secret_previous'")
+    && str_contains($cfgSrc, "'internal_token'")
+    && str_contains($cfgSrc, "'legacy_os'")
+    && str_contains($cfgSrc, "'require_notes_ack'"),
+    'v0.17.0 config/webssh.php sets safe defaults and exposes #2/#15/#16 env vars');
+
 echo "All librenms-webssh PHP unit tests passed.\n";
