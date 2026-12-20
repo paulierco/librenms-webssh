@@ -317,7 +317,16 @@
                     <div>
                         <label for="wssh-ws-reason">Reason / Ticket</label>
                         <input id="wssh-ws-reason" type="text" maxlength="120" class="wssh-ws-input" style="width:135px" placeholder="Optional">
+                        <small id="wssh-ws-reason-hint" style="display:none;color:#fbbf24;font-size:10px"></small>
                     </div>
+                    @if(!empty($canBreakGlass))
+                    <div id="wssh-ws-bg-wrap" style="display:none;align-items:flex-end;gap:4px">
+                        <label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#f87171;margin:0 0 5px;cursor:pointer">
+                            <input type="checkbox" id="wssh-ws-break-glass" style="margin:0"> Break-glass
+                        </label>
+                        <input id="wssh-ws-bg-reason" type="text" maxlength="100" class="wssh-ws-input" style="width:140px;display:none" placeholder="Justification">
+                    </div>
+                    @endif
                     @if($allowLegacyCrypto)
                     <label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#cbd5e1;margin:0 4px 5px;cursor:pointer">
                         <input type="checkbox" id="wssh-ws-legacy" style="margin:0"> Legacy SSH
@@ -452,6 +461,11 @@
                     @endif
                 </div>
 
+                {{-- Approval required banner (Issue #18) --}}
+                <div id="wssh-ws-approval-banner" style="display:none;padding:8px 12px;background:#3b2f0b;border-bottom:1px solid #92400e;color:#fde68a;font-size:12px;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+                    <span id="wssh-ws-approval-msg"></span>
+                    <button type="button" class="wssh-ws-btn is-active" id="wssh-ws-approval-retry"><i class="fa fa-refresh"></i> Retry with approval</button>
+                </div>
                 {{-- Multi-Pane Terminal Viewport --}}
                 <div class="wssh-ws-viewport" id="wssh-ws-viewport">
                     <div class="wssh-ws-resizer wssh-ws-resizer-x" id="wssh-ws-resizer-x" title="Drag to resize columns (double-click to reset 50/50)" hidden></div>
@@ -1491,6 +1505,11 @@
 
         const authStartMs = Date.now();
         try {
+            const wsBgCb = document.getElementById('wssh-ws-break-glass');
+            const wsBgReasonEl = document.getElementById('wssh-ws-bg-reason');
+            const wsApprovalBanner = document.getElementById('wssh-ws-approval-banner');
+            const wsApprovalMsg = document.getElementById('wssh-ws-approval-msg');
+            const wsReasonHint = document.getElementById('wssh-ws-reason-hint');
             const ackCb = document.getElementById('wssh-ws-notes-ack');
             const ticketBody = {
                 port,
@@ -1501,6 +1520,9 @@
                 saved_jump_key_id: savedJumpKeyId,
                 reason,
                 notes_ack: Boolean(s._notesAcked || (ackCb && ackCb.checked)),
+                approval_id: s.approvalId || '',
+                break_glass: Boolean(wsBgCb && wsBgCb.checked),
+                break_glass_reason: wsBgReasonEl ? wsBgReasonEl.value.trim() : '',
             };
             if (s.device.ad_hoc) {
                 ticketBody.host = s.device.host;
@@ -1510,13 +1532,30 @@
                 headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrfToken, 'Accept': 'application/json' },
                 body: JSON.stringify(ticketBody),
             });
-            const tData = await ticketRes.json();
+            const tData = await ticketRes.json().catch(() => ({}));
+            if (ticketRes.status === 202 && tData.approval_required) {
+                s.approvalId = tData.approval_id || '';
+                s.state = 'idle';
+                if (wsApprovalMsg) wsApprovalMsg.textContent = tData.message || ('Second-person approval required (ID: ' + s.approvalId + ').');
+                if (wsApprovalBanner) wsApprovalBanner.style.display = 'flex';
+                s.term.writeln('\x1b[33m' + (tData.message || ('Approval required: ' + s.approvalId)) + '\x1b[0m');
+                syncUi();
+                return;
+            }
+            if (wsApprovalBanner) wsApprovalBanner.style.display = 'none';
             if (!ticketRes.ok || !tData.ticket) {
+                if (tData.sensitive_device && wsReasonHint) {
+                    wsReasonHint.textContent = 'Pattern: ' + (tData.reason_pattern || '^CHG-\\d+');
+                    wsReasonHint.style.display = 'block';
+                    const bgWrap = document.getElementById('wssh-ws-bg-wrap');
+                    if (bgWrap && tData.can_break_glass) bgWrap.style.display = 'inline-flex';
+                }
                 s.diagSteps.push({ step: 'authz', label: 'LibreNMS authorization', status: 'error', ms: Date.now() - authStartMs, detail: tData.error || ('HTTP ' + ticketRes.status) });
                 s.diagHint = 'Verify your LibreNMS role permissions and WEBSSH_SECRET configuration.';
                 s.diagOpen = true;
                 throw new Error(tData.error || ('Ticket request failed (HTTP ' + ticketRes.status + ')'));
             }
+            s.approvalId = '';
             s.diagSteps.push({ step: 'authz', label: 'LibreNMS authorization', status: 'ok', ms: Date.now() - authStartMs, detail: 'Ticket minted' });
 
             const wsStartMs = Date.now();
@@ -1750,6 +1789,13 @@
         showToast('Opened ad-hoc tab for ' + host + ':' + port);
     });
 
+    document.getElementById('wssh-ws-break-glass')?.addEventListener('change', (e) => {
+        const bgR = document.getElementById('wssh-ws-bg-reason');
+        if (bgR) bgR.style.display = e.target.checked ? '' : 'none';
+    });
+    document.getElementById('wssh-ws-approval-retry')?.addEventListener('click', () => {
+        document.getElementById('wssh-ws-connect-form')?.dispatchEvent(new Event('submit', { cancelable: true }));
+    });
     root.querySelectorAll('[data-ws-layout]').forEach(btn => {
         btn.addEventListener('click', () => {
             layoutMode = btn.dataset.wsLayout;

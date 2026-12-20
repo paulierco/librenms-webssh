@@ -73,8 +73,7 @@ final class WebSshPolicy
             'trust_hostkey' => AccessGuard::canUse($user) && AccessGuard::isAdmin($user),
             'templates.manage' => AccessGuard::canUse($user) && AccessGuard::isAdmin($user),
             'broker' => AccessGuard::canUse($user) && AccessGuard::isAdmin($user),
-            'break_glass' => AccessGuard::canUse($user) && self::userMatchesAnyRole($user, explode(',', (string) config('webssh.break_glass_roles', 'admin'))),
-            default => false,
+            default => AccessGuard::canUse($user) && self::userMatchesAnyRole($user, explode(',', (string) config('webssh.break_glass_roles', 'admin'))),
         };
     }
 

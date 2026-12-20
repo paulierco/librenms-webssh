@@ -106,6 +106,7 @@
                                 @endif
                             </div>
                             <textarea id="wssh-bulk-cmd" class="form-control input-sm" rows="3" maxlength="1024" placeholder="e.g. show version  or  uname -a" required></textarea>
+                            <input id="wssh-bulk-reason" type="text" class="form-control input-sm" maxlength="120" placeholder="Reason / Ticket (required for sensitive groups, e.g. CHG-1234)" style="margin-top:6px;max-width:420px">
                         </div>
 
                         <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
@@ -271,23 +272,49 @@
     let activeJobId = null;
     let pollTimer = null;
 
+    function buildRowHtml(r) {
+        const badge = r.ok ? '<span class="label label-success">OK</span>' : '<span class="label label-danger">Failed</span>';
+        const truncBadge = r.truncated ? ' <span class="label label-warning">Truncated</span>' : '';
+        const snapBtn = (activeJobId && r.ok && r.stdout)
+            ? `<button type="button" class="btn btn-default btn-xs" data-bulk-snap="${esc(r.device_id)}" style="margin-left:8px"><i class="fa fa-camera"></i> Save snapshot</button>`
+            : '';
+        const outText = (r.stdout || '') + (r.stderr ? '\n[stderr]\n' + r.stderr : '');
+        return `<summary style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                <span><strong>${esc(r.hostname)}</strong> <code style="margin-left:6px">${esc(r.host)}</code> ${badge}${truncBadge}${snapBtn}</span>
+                <small class="text-muted">${esc(r.duration_ms)} ms</small>
+            </summary>
+            <pre style="margin:8px 0 0;max-height:260px;overflow:auto;background:#15191f;color:#dcdcdc;font-size:11px;padding:8px 10px;border-radius:4px">${esc(outText.trim() || '(no output)')}</pre>`;
+    }
+
+    // Incrementally patch rows by device_id so open/closed <details>, <pre> scrollTop,
+    // and "✓ Saved" buttons are preserved across polls (Issue #22).
     function renderResults(results) {
         if (!resultsEl) return;
-        resultsEl.innerHTML = results.map((r) => {
-            const badge = r.ok ? '<span class="label label-success">OK</span>' : '<span class="label label-danger">Failed</span>';
-            const truncBadge = r.truncated ? ' <span class="label label-warning">Truncated</span>' : '';
-            const snapBtn = (activeJobId && r.ok && r.stdout)
-                ? `<button type="button" class="btn btn-default btn-xs" data-bulk-snap="${esc(r.device_id)}" style="margin-left:8px"><i class="fa fa-camera"></i> Save snapshot</button>`
-                : '';
-            const outText = (r.stdout || '') + (r.stderr ? '\n[stderr]\n' + r.stderr : '');
-            return `<details open style="border:1px solid #d7dde6;border-radius:6px;margin-bottom:10px;padding:8px 12px">
-                <summary style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-                    <span><strong>${esc(r.hostname)}</strong> <code style="margin-left:6px">${esc(r.host)}</code> ${badge}${truncBadge}${snapBtn}</span>
-                    <small class="text-muted">${esc(r.duration_ms)} ms</small>
-                </summary>
-                <pre style="margin:8px 0 0;max-height:260px;overflow:auto;background:#15191f;color:#dcdcdc;font-size:11px;padding:8px 10px;border-radius:4px">${esc(outText.trim() || '(no output)')}</pre>
-            </details>`;
-        }).join('');
+        for (const r of results) {
+            const devKey = String(r.device_id);
+            const sig = JSON.stringify([r.ok, r.exit_code, r.truncated, r.duration_ms, (r.stdout || '').length, (r.stderr || '').length]);
+            let el = resultsEl.querySelector('details[data-bulk-dev="' + devKey + '"]');
+            if (!el) {
+                el = document.createElement('details');
+                el.open = true;
+                el.dataset.bulkDev = devKey;
+                el.dataset.bulkSig = sig;
+                el.style.cssText = 'border:1px solid #d7dde6;border-radius:6px;margin-bottom:10px;padding:8px 12px';
+                el.innerHTML = buildRowHtml(r);
+                resultsEl.appendChild(el);
+            } else if (el.dataset.bulkSig !== sig) {
+                const prevPre = el.querySelector('pre');
+                const scrollTop = prevPre ? prevPre.scrollTop : 0;
+                const savedBtn = el.querySelector('[data-bulk-snap]');
+                const wasSaved = savedBtn && savedBtn.textContent.includes('Saved');
+                el.dataset.bulkSig = sig;
+                el.innerHTML = buildRowHtml(r);
+                const nextPre = el.querySelector('pre');
+                if (nextPre && scrollTop > 0) nextPre.scrollTop = scrollTop;
+                const nextSnap = el.querySelector('[data-bulk-snap]');
+                if (nextSnap && wasSaved) { nextSnap.disabled = true; nextSnap.textContent = '✓ Saved'; }
+            }
+        }
     }
 
     resultsEl?.addEventListener('click', async (e) => {
@@ -322,7 +349,8 @@
     document.getElementById('wssh-bulk-form')?.addEventListener('submit', async (e) => {
         e.preventDefault();
         if (errEl) { errEl.hidden = true; errEl.textContent = ''; }
-        if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+        if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+        activeJobId = null;
         const deviceIds = Array.from(root.querySelectorAll('.wssh-bulk-cb:checked')).map((cb) => Number(cb.value));
         if (!deviceIds.length) {
             if (errEl) { errEl.textContent = 'Select at least one device.'; errEl.hidden = false; }
@@ -348,6 +376,7 @@
                 body: JSON.stringify({
                     device_ids: deviceIds,
                     command: cmd,
+                    reason: (document.getElementById('wssh-bulk-reason')?.value || '').trim(),
                     username: document.getElementById('wssh-bulk-user').value.trim(),
                     password: mode === 'password' ? document.getElementById('wssh-bulk-pass').value : '',
                     saved_key_id: mode === 'saved_key' ? (document.getElementById('wssh-bulk-saved-key')?.value || '') : '',
@@ -361,38 +390,61 @@
             });
             const started = await resp.json();
             if (!resp.ok || !started.job_id) throw new Error(started.error || 'Failed to start bulk job');
-            activeJobId = started.job_id;
+            const myJobId = started.job_id;
+            activeJobId = myJobId;
             if (cancelBtn) cancelBtn.hidden = false;
 
+            let retryDelay = 1000;
+            const scheduleNext = (delay) => {
+                if (myJobId !== activeJobId) return;
+                pollTimer = setTimeout(pollOnce, delay);
+            };
             const pollOnce = async () => {
+                if (myJobId !== activeJobId) return;
                 try {
-                    const pr = await fetch(jobsBaseUrl + '/' + encodeURIComponent(activeJobId), { headers: { 'Accept': 'application/json' } });
+                    const pr = await fetch(jobsBaseUrl + '/' + encodeURIComponent(myJobId), { headers: { 'Accept': 'application/json' } });
+                    if (myJobId !== activeJobId) return;
+                    if (pr.status === 403 || pr.status === 404) {
+                        const errBody = await pr.json().catch(() => ({}));
+                        pollTimer = null;
+                        activeJobId = null;
+                        if (cancelBtn) cancelBtn.hidden = true;
+                        runBtn.disabled = false;
+                        if (errEl) { errEl.textContent = errBody.error || ('Job tracking stopped (HTTP ' + pr.status + ')'); errEl.hidden = false; }
+                        return;
+                    }
+                    if (!pr.ok) {
+                        retryDelay = Math.min(8000, retryDelay * 2);
+                        if (statusEl) statusEl.textContent = 'Transient error (HTTP ' + pr.status + '), retrying in ' + (retryDelay / 1000) + 's…';
+                        scheduleNext(retryDelay);
+                        return;
+                    }
                     const job = await pr.json();
-                    if (!pr.ok) throw new Error(job.error || 'Polling failed');
+                    if (myJobId !== activeJobId) return;
+                    retryDelay = 1000;
+                    if (errEl) { errEl.hidden = true; errEl.textContent = ''; }
                     lastResults = Array.isArray(job.results) ? job.results : [];
                     renderResults(lastResults);
                     if (exportBtn) exportBtn.hidden = lastResults.length === 0;
                     const okCount = lastResults.filter((r) => r.ok).length;
                     if (job.status === 'running') {
                         if (statusEl) statusEl.textContent = 'Running: ' + job.completed + '/' + job.total + ' done (' + okCount + ' ok)…';
+                        scheduleNext(1000);
                     } else {
-                        clearInterval(pollTimer); pollTimer = null;
+                        pollTimer = null;
                         if (cancelBtn) cancelBtn.hidden = true;
                         runBtn.disabled = false;
                         const label = job.status === 'cancelled' ? 'Cancelled' : 'Done';
                         if (statusEl) statusEl.textContent = label + ': ' + okCount + '/' + lastResults.length + ' succeeded.';
                     }
-                } catch (pe) {
-                    clearInterval(pollTimer); pollTimer = null;
-                    if (cancelBtn) cancelBtn.hidden = true;
-                    runBtn.disabled = false;
-                    if (errEl) { errEl.textContent = pe.message || 'Bulk polling error'; errEl.hidden = false; }
+                } catch (_) {
+                    if (myJobId !== activeJobId) return;
+                    retryDelay = Math.min(8000, retryDelay * 2);
+                    if (statusEl) statusEl.textContent = 'Network glitch while polling, retrying in ' + (retryDelay / 1000) + 's…';
+                    scheduleNext(retryDelay);
                 }
             };
             await pollOnce();
-            if (statusEl && statusEl.textContent.startsWith('Running:')) {
-                pollTimer = setInterval(pollOnce, 1000);
-            }
         } catch (err) {
             if (errEl) { errEl.textContent = err.message || 'Execution failed'; errEl.hidden = false; }
             if (statusEl) statusEl.textContent = '';

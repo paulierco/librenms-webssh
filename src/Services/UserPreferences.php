@@ -49,7 +49,7 @@ final class UserPreferences
         'linux' => 'Linux / Unix',
     ];
 
-    /** @return array{default_username:string,font_size:int,scrollback:int,theme:string,copy_on_select:bool,danger_guard:bool} */
+    /** @return array{default_username:string,font_size:int,scrollback:int,theme:string,copy_on_select:bool,danger_guard:bool,auto_disable_paging:bool,bell_mode:string} */
     public static function defaults(): array
     {
         return [
@@ -578,7 +578,7 @@ final class UserPreferences
         return true;
     }
 
-    /** @return array<string, string> */
+    /** @return array<int|string, string> */
     public function getDeviceUsernames(?User $user): array
     {
         if ($user === null || ! class_exists(UserPref::class)) {

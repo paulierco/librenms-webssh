@@ -425,7 +425,11 @@
         }, 40);
         updateHud();
     }
+    let replaySeq = 0;
+    let scrubRaf = null;
     function closeReplay() {
+        replaySeq += 1;
+        if (scrubRaf) { cancelAnimationFrame(scrubRaf); scrubRaf = null; }
         stop();
         if (term) { try { term.dispose(); } catch {} term = null; }
         termEl.innerHTML = '';
@@ -438,6 +442,15 @@
     playBtn?.addEventListener('click', () => (playing ? stop() : start()));
     restartBtn?.addEventListener('click', () => { stop(); seekTo(0); start(); });
     scrub?.addEventListener('input', () => {
+        if (scrubRaf) return;
+        scrubRaf = requestAnimationFrame(() => {
+            scrubRaf = null;
+            const target = (Number(scrub.value) / 1000) * duration;
+            seekTo(target);
+        });
+    });
+    scrub?.addEventListener('change', () => {
+        if (scrubRaf) { cancelAnimationFrame(scrubRaf); scrubRaf = null; }
         const target = (Number(scrub.value) / 1000) * duration;
         seekTo(target);
     });
@@ -446,6 +459,7 @@
         const btn = e.target.closest ? e.target.closest('[data-wssh-replay]') : null;
         if (!btn || typeof window.Terminal !== 'function') return;
         closeReplay();
+        const mySeq = ++replaySeq;
         if (titleEl) titleEl.textContent = 'Replay: ' + (btn.dataset.label || '');
         modal.style.display = 'flex';
         term = new window.Terminal({
@@ -465,8 +479,10 @@
         }
         try {
             const resp = await fetch(btn.dataset.castUrl, { headers: { 'Accept': 'application/x-asciicast,text/plain' } });
+            if (mySeq !== replaySeq || !term) return;
             if (!resp.ok) throw new Error('Recording unavailable (HTTP ' + resp.status + ')');
             const raw = await resp.text();
+            if (mySeq !== replaySeq || !term) return;
             const lines = raw.split(/\r?\n/).filter((l) => l.trim() !== '');
             if (lines.length < 1) throw new Error('Empty recording');
             let header = {};
@@ -488,7 +504,9 @@
             idx = 0;
             start();
         } catch (err) {
-            term.writeln('\x1b[31mFailed to load recording: ' + (err.message || 'error') + '\x1b[0m');
+            if (mySeq === replaySeq && term) {
+                term.writeln('\x1b[31mFailed to load recording: ' + (err.message || 'error') + '\x1b[0m');
+            }
         }
     });
 })();

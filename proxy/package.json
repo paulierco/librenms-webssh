@@ -1,12 +1,13 @@
 {
   "name": "librenms-webssh-proxy",
-  "version": "0.22.0",
+  "version": "0.23.0",
   "description": "Lightweight WebSocket-to-SSH bridge for community/librenms-webssh",
   "private": true,
   "type": "module",
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",
+    "lint": "eslint src test",
     "test": "node --test test/proxy.test.js"
   },
   "engines": {
@@ -15,5 +16,8 @@
   "dependencies": {
     "ssh2": "^1.16.0",
     "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "eslint": "^9.39.5"
   }
 }

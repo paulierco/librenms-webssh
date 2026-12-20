@@ -11,7 +11,7 @@ namespace LibreNMS\Plugins\WebSsh\Services;
 final class TargetResolver
 {
     /**
-     * @return null|array{host:string,port:int,legacy:bool,source:string}
+     * @return null|array{host:string,port:int,legacy:bool,jump?:string|null,username?:string|null,source:string}
      */
     public function resolve(object $device): ?array
     {

@@ -1,5 +1,27 @@
 # Changelog
 
+## v0.23.0
+
+- **Approval & Break-Glass Frontend Flows (Closes #18):**
+  - Device tab and Network Workspace now handle HTTP `202 { approval_required, approval_id, message }` explicitly with a persistent banner, per-session `approval_id` storage, and **Retry with approval** button (never throwing `"HTTP 202"` error).
+  - Both views display the `sensitive_device` 422 `reason_pattern` hint next to the Reason field, expose an optional Break-Glass checkbox + justification input when `canBreakGlass` is allowed, and pass `approval_id`, `break_glass`, and `break_glass_reason` to `ticket()`.
+  - Added optional `Reason / Ticket` input to the Bulk Command Runner UI for `bulk.sensitive` runs.
+  - Duplicate pending requests for the same user and device are reused server-side (`ChangeApprovalStore::createRequest()`).
+- **Bulk Job Polling & Incremental DOM Patching (Closes #22):**
+  - Replaced overlapping `setInterval` polls with chained `setTimeout` guarded by captured `myJobId === activeJobId`.
+  - Transient network/5xx errors retry with exponential backoff (1–8 s); polling stops only on `403`/`404`.
+  - Rows patch incrementally by `device_id`, preserving open/closed `<details>`, `<pre>` scroll position, and `✓ Saved` labels.
+- **CI Static Analysis & Stricter Inline JS Linting (Closes #23):**
+  - Added `phpstan/phpstan` (`^2.0`) to `composer.json` `require-dev` and `eslint` (`^9.17.0`) to `proxy/package.json` `devDependencies` (lockfile updated).
+  - Wired `npx eslint src test` and `vendor/bin/phpstan analyse --no-progress` into `.github/workflows/ci.yml`.
+  - Hardened `scripts/lint-inline-js.mjs` to fail on any unescaped `{{` or `{!!` inside `<script>` (except `@{{`), neutralize Blade directives (`@php`, `@if`/`@else`/`@endif`, etc.), and run ESLint checks on extracted inline scripts.
+- **Minor Fixes from v0.21.0 Review (Closes #24):**
+  - `ChangeApprovalStore`: `flock()` across entire read-modify-write, configurable single-use approval consumption (`WEBSSH_APPROVAL_SINGLE_USE=true`), and `~`-delimited regex validation.
+  - Added confirmation prompts on Approve and Deny buttons in `/plugin/webssh/approvals`.
+  - Audit replay player: added sequence guard + null `term` check against rapid switches/modal close, and `requestAnimationFrame` throttling on scrub input.
+  - `DeviceContext`: uses `url(...)` for `alerts_url` so subdirectory LibreNMS installs work cleanly.
+  - Wired all `webssh-core.js` exports (`readFileAsBase64`, `joinRemotePath`, `attachWatchStream`, `dispatchWsMessage`) in `device/tabs/webssh.blade.php` — zero dead exports.
+
 ## v0.22.0
 
 > **Security default change (Issue #19):** `WEBSSH_ALLOW_BREAK_GLASS` now defaults to **`false`**. Enable explicitly alongside `WEBSSH_BREAK_GLASS_ROLES` (default: `admin`) if needed.

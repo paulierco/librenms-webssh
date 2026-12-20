@@ -153,7 +153,7 @@ final class JumpHostStore
     /**
      * Global admin-configured jump hosts from WEBSSH_JUMP_HOSTS JSON.
      *
-     * @return list<array{id:string,name:string,host:string,port:int,username:string,scope:string}>
+     * @return list<array{id:string,name:string,host:string,port:int,username:string,saved_key_id:string,auto_subnets:string,scope:string}>
      */
     public function globalHosts(): array
     {
@@ -191,7 +191,7 @@ final class JumpHostStore
     /**
      * Per-user saved jump hosts from LibreNMS users_prefs.
      *
-     * @return list<array{id:string,name:string,host:string,port:int,username:string,scope:string}>
+     * @return list<array{id:string,name:string,host:string,port:int,username:string,saved_key_id:string,auto_subnets:string,scope:string}>
      */
     public function userHosts(?User $user): array
     {

@@ -43,7 +43,7 @@ test('ticket signing, verification, expiry, and single-use replay guard', () => 
   const expired = signTicket({ ...payload, jti: 'nonce-expired1', exp: now - 1 }, SECRET);
   assert.throws(() => verifyTicket(expired, SECRET, guard, now), /expired/);
   // Tampered payload must fail.
-  const [b64, sig] = token.split('.');
+  const [, sig] = token.split('.');
   const tampered = Buffer.from(JSON.stringify({ ...payload, host: '10.0.0.1' })).toString('base64url') + '.' + sig;
   assert.throws(() => verifyTicket(tampered, SECRET, guard, now), /Invalid ticket signature/);
 });
@@ -805,8 +805,9 @@ test('WS protocol contract (bidirectional via protocol.js): proxy and Blade view
   }
   for (const [evt, def] of Object.entries(SERVER_TO_CLIENT)) {
     if (def.shared) {
-      assert.match(deviceBlade, new RegExp(`msg\\.type === '${evt}'`), `device tab missing handler for ${evt}`);
-      assert.match(workspaceBlade, new RegExp(`msg\\.type === '${evt}'`), `workspace missing handler for ${evt}`);
+      const handlerRe = new RegExp(`(?:msg\\.type === '${evt}'|\\b${evt}:\\s*\\()`);
+      assert.match(deviceBlade, handlerRe, `device tab missing handler for ${evt}`);
+      assert.match(workspaceBlade, handlerRe, `workspace missing handler for ${evt}`);
     }
   }
   assert.doesNotMatch(workspaceBlade, /msg\.type === 'sftp_download'/);

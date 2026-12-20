@@ -9,6 +9,9 @@ export default [
       ecmaVersion: 2022,
       sourceType: 'module',
       globals: {
+        atob: 'readonly',
+        Blob: 'readonly',
+        btoa: 'readonly',
         Buffer: 'readonly',
         URL: 'readonly',
         console: 'readonly',

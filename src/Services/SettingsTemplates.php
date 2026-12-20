@@ -61,10 +61,11 @@ final class SettingsTemplates
      *
      * @return array{
      *   schema:string,
-     *   settings:array{default_username:string,font_size:int,theme:string,copy_on_select:bool},
+     *   settings:array<string, mixed>,
+     *   custom_theme:array<string, mixed>|null,
      *   os_usernames:list<array{os:string,mode:string,username:string}>,
      *   snippets:list<array{id:string,label:string,command:string,os:string}>,
-     *   jump_hosts:list<array{name:string,host:string,port:int,username:string}>
+     *   jump_hosts:list<array<string, mixed>>
      * }
      */
     public static function validateBundle(array $input): array

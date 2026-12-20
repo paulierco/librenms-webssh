@@ -936,4 +936,31 @@ $multiKs = "10.0.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyDataForTesting1
 $fps = \LibreNMS\Plugins\WebSsh\Services\HostKeyDbStore::fingerprintsFromKeyscanOutput($multiKs);
 ok(count($fps) === 2, 'v0.22.0 #21 fingerprintsFromKeyscanOutput deduplicates and returns all key types');
 
+// 33. v0.23.0: #18 approval UI, #22 bulk polling, #23 CI linters, #24 minor fixes.
+$devBlade = (string) file_get_contents($repoRoot.'/resources/views/device/tabs/webssh.blade.php');
+$wsBlade = (string) file_get_contents($repoRoot.'/resources/views/workspace/index.blade.php');
+$bulkBlade = (string) file_get_contents($repoRoot.'/resources/views/bulk/index.blade.php');
+$auditBlade = (string) file_get_contents($repoRoot.'/resources/views/audit/index.blade.php');
+$appBlade = (string) file_get_contents($repoRoot.'/resources/views/approvals/index.blade.php');
+ok(str_contains($devBlade, 'approval_required') && str_contains($devBlade, 'wssh-approval-retry')
+    && str_contains($wsBlade, 'approval_required') && str_contains($wsBlade, 'wssh-ws-approval-retry'),
+    'v0.23.0 #18 Device tab and Workspace handle 202 approval_required with Retry');
+ok(str_contains($bulkBlade, 'setTimeout(pollOnce') && ! str_contains($bulkBlade, 'setInterval(pollOnce')
+    && str_contains($bulkBlade, 'data-bulk-dev'),
+    'v0.23.0 #22 Bulk job UI uses chained setTimeout and incremental row patching');
+ok(str_contains((string) file_get_contents($repoRoot.'/composer.json'), 'phpstan/phpstan')
+    && str_contains((string) file_get_contents($repoRoot.'/proxy/package.json'), '"eslint"')
+    && str_contains((string) file_get_contents($repoRoot.'/.github/workflows/ci.yml'), 'phpstan analyse')
+    && str_contains((string) file_get_contents($repoRoot.'/.github/workflows/ci.yml'), 'npx eslint src test'),
+    'v0.23.0 #23 PHPStan and ESLint declared as dev deps and wired in CI');
+ok(str_contains($appBlade, 'window.confirm')
+    && str_contains($auditBlade, 'replaySeq')
+    && str_contains($auditBlade, 'requestAnimationFrame')
+    && str_contains((string) file_get_contents($repoRoot.'/src/Services/DeviceContext.php'), "function_exists('url')")
+    && str_contains($devBlade, 'WebSshCore.readFileAsBase64')
+    && str_contains($devBlade, 'WebSshCore.joinRemotePath')
+    && str_contains($devBlade, 'WebSshCore.attachWatchStream')
+    && str_contains($devBlade, 'WebSshCore.dispatchWsMessage'),
+    'v0.23.0 #24 approvals confirm, replay race guard/rAF, url() alerts_url, and webssh-core.js wired');
+
 echo "All librenms-webssh PHP unit tests passed.\n";

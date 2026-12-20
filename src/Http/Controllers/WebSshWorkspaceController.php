@@ -138,7 +138,7 @@ final class WebSshWorkspaceController
         ];
 
         $initialDevice = null;
-        $initialDeviceId = (int) $request->query('device', 0);
+        $initialDeviceId = (int) $request->query('device', '0');
         if ($initialDeviceId > 0) {
             if (isset($deviceMap[$initialDeviceId])) {
                 $initialDevice = $deviceMap[$initialDeviceId];
@@ -183,6 +183,8 @@ final class WebSshWorkspaceController
             'builtinSnippets' => $builtinSnippets,
             'allowLegacyCrypto' => (bool) config('webssh.allow_legacy_crypto', false),
             'allowShareRw' => (bool) config('webssh.allow_share_rw', false),
+            'canBreakGlass' => WebSshPolicy::allows($user, 'break_glass'),
+            'sensitiveReasonPattern' => (string) config('webssh.sensitive_reason_pattern', '^CHG-\d+'),
             'wsPath' => (string) config('webssh.ws_path', '/plugin/webssh/ws'),
             'idleTimeout' => (int) config('webssh.idle_timeout_seconds', 3600),
             'maxTabs' => max(2, min(16, (int) config('webssh.workspace_max_tabs', 8))),
@@ -550,7 +552,7 @@ final class WebSshWorkspaceController
     }
 
     /**
-     * @param array<string, string> $devUsers
+     * @param array<int|string, string> $devUsers
      * @param list<array{os:string,mode:string,username:string}> $osRules
      * @param array<string, mixed> $userSettings
      * @param list<array<string, mixed>> $jumpHosts

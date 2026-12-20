@@ -77,7 +77,8 @@ final class DeviceContext
             }
         }
 
-        $alertsUrl = $deviceId > 0 ? '/device/device='.$deviceId.'/tab=alerts/' : '#';
+        $alertsPath = '/device/device='.$deviceId.'/tab=alerts/';
+        $alertsUrl = $deviceId > 0 ? (function_exists('url') ? url($alertsPath) : $alertsPath) : '#';
 
         return [
             'notes' => $notes,

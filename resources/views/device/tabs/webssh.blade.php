@@ -29,6 +29,9 @@
     $auditEnabled = !empty($data['auditEnabled']);
     $isAdmin = !empty($data['isAdmin']);
     $allowShareRw = !empty($data['allowShareRw']);
+    $canBreakGlass = !empty($data['canBreakGlass']);
+    $isSensitiveDevice = !empty($data['isSensitiveDevice']);
+    $sensitiveReasonPattern = (string) ($data['sensitiveReasonPattern'] ?? '^CHG-\d+');
     $deviceContext = is_array($data['deviceContext'] ?? null) ? $data['deviceContext'] : ['notes' => '', 'notes_required' => false, 'open_alerts' => 0, 'highest_severity' => 'ok', 'alerts_url' => '#'];
     $ctxNotes = (string) ($deviceContext['notes'] ?? '');
     $ctxAlerts = (int) ($deviceContext['open_alerts'] ?? 0);
@@ -208,9 +211,18 @@
                                     </div>
                                 @endif
                                 <div>
-                                    <label for="wssh-reason">Reason / Ticket (optional)</label>
-                                    <input id="wssh-reason" type="text" class="form-control input-sm" maxlength="120" placeholder="e.g. CHG-1245" style="width:140px">
+                                    <label for="wssh-reason">Reason / Ticket {{ $isSensitiveDevice ? '(required)' : '(optional)' }}</label>
+                                    <input id="wssh-reason" type="text" class="form-control input-sm" maxlength="120" placeholder="{{ $isSensitiveDevice ? 'Matches '.$sensitiveReasonPattern : 'e.g. CHG-1245' }}" style="width:155px">
+                                    <small id="wssh-reason-hint" class="text-warning" style="display:{{ $isSensitiveDevice ? 'block' : 'none' }};font-size:10px">Required pattern: <code>{{ $sensitiveReasonPattern }}</code></small>
                                 </div>
+                                @if($canBreakGlass)
+                                    <div id="wssh-break-glass-wrap" style="display:{{ $isSensitiveDevice ? 'flex' : 'none' }};align-items:flex-end;gap:6px">
+                                        <label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;margin:0 0 6px;color:#c9302c;cursor:pointer" title="Emergency bypass (logged and notifies admins)">
+                                            <input id="wssh-break-glass" type="checkbox" style="margin:0"> Break-glass
+                                        </label>
+                                        <input id="wssh-break-glass-reason" type="text" class="form-control input-sm" maxlength="100" placeholder="Emergency justification" style="width:165px;display:none">
+                                    </div>
+                                @endif
                                 @if($allowLegacy)
                                     <div class="checkbox" style="margin-bottom:5px">
                                         <label style="display:inline;font-size:12px" title="Enable legacy SSH KEX/ciphers for older network switches">
@@ -301,6 +313,10 @@
                         </form>
 
                         <div id="wssh-error" class="alert alert-danger" style="padding:8px 12px;margin-bottom:10px" hidden></div>
+                        <div id="wssh-approval-banner" class="alert alert-warning" style="padding:8px 12px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px" hidden>
+                            <span id="wssh-approval-msg"></span>
+                            <button type="button" id="wssh-approval-retry" class="btn btn-primary btn-xs"><i class="fa fa-refresh"></i> Retry with approval</button>
+                        </div>
                         <div id="wssh-hostkey-banner" class="alert alert-danger" style="padding:8px 12px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px" hidden>
                             <span id="wssh-hostkey-msg"></span>
                             <button type="button" id="wssh-trust-new-key" class="btn btn-warning btn-xs"><i class="fa fa-shield"></i> Trust new key &amp; reconnect</button>
@@ -1777,22 +1793,21 @@
         const parent = cur.includes('/') ? (cur.slice(0, cur.lastIndexOf('/')) || '/') : '..';
         requestSftpList(parent);
     });
-    document.getElementById('wssh-sftp-upload')?.addEventListener('click', () => {
+    document.getElementById('wssh-sftp-upload')?.addEventListener('click', async () => {
         if (!activeSession || !activeSession.ws || activeSession.ws.readyState !== WebSocket.OPEN) return;
         const fileEl = document.getElementById('wssh-sftp-file');
         const file = fileEl?.files?.[0];
         if (!file) { if (sftpStatusEl) sftpStatusEl.textContent = 'Choose a file first.'; return; }
         if (file.size > 10 * 1024 * 1024) { if (sftpStatusEl) sftpStatusEl.textContent = 'Max upload size is 10 MB.'; return; }
-        const dir = (sftpPathInput?.value || '.').replace(/\/+$/, '');
-        const dest = (dir === '' ? '' : dir + '/') + file.name;
-        const reader = new FileReader();
-        reader.onload = () => {
-            const b64 = String(reader.result || '').split(',')[1] || '';
+        const dest = window.WebSshCore.joinRemotePath(sftpPathInput?.value || '.', file.name);
+        try {
+            const b64 = await window.WebSshCore.readFileAsBase64(file);
             if (sftpStatusEl) sftpStatusEl.textContent = 'Uploading ' + file.name + '…';
             activeSession.ws.send(JSON.stringify({ type: 'sftp_upload', path: dest, data: b64 }));
             fileEl.value = '';
-        };
-        reader.readAsDataURL(file);
+        } catch (err) {
+            if (sftpStatusEl) sftpStatusEl.textContent = 'Error: ' + (err.message || 'Failed to read file');
+        }
     });
     sftpListEl?.addEventListener('click', (e) => {
         const dirLink = e.target.closest ? e.target.closest('[data-sftp-dir]') : null;
@@ -2017,6 +2032,11 @@
                 }
             }
 
+            const approvalBanner = document.getElementById('wssh-approval-banner');
+            const approvalMsgEl = document.getElementById('wssh-approval-msg');
+            const reasonHintEl = document.getElementById('wssh-reason-hint');
+            const bgCb = document.getElementById('wssh-break-glass');
+            const bgReasonEl = document.getElementById('wssh-break-glass-reason');
             const resp = await fetch(s.ticketUrl || ticketUrl, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
@@ -2029,12 +2049,30 @@
                     jump_id: jumpId || null,
                     saved_jump_key_id: savedJumpKeyId || null,
                     notes_ack: Boolean(notesAckEl && notesAckEl.checked),
+                    approval_id: s.approvalId || '',
+                    break_glass: Boolean(bgCb && bgCb.checked),
+                    break_glass_reason: bgReasonEl ? bgReasonEl.value.trim() : '',
                 }),
             });
             const data = await resp.json().catch(() => ({}));
+            if (resp.status === 202 && data.approval_required) {
+                s.approvalId = data.approval_id || '';
+                if (approvalMsgEl) approvalMsgEl.textContent = data.message || ('Second-person approval required (ID: ' + s.approvalId + ').');
+                if (approvalBanner) approvalBanner.hidden = false;
+                setSessionStatus(s, 'idle', 'Awaiting approval');
+                return;
+            }
+            if (approvalBanner) approvalBanner.hidden = true;
             if (!resp.ok || !data.ticket) {
+                if (data.sensitive_device && reasonHintEl) {
+                    reasonHintEl.innerHTML = 'Required pattern: <code>' + escHtml(data.reason_pattern || '^CHG-\\d+') + '</code>';
+                    reasonHintEl.style.display = 'block';
+                    const bgWrap = document.getElementById('wssh-break-glass-wrap');
+                    if (bgWrap && data.can_break_glass) bgWrap.style.display = 'flex';
+                }
                 throw new Error(data.error || ('Ticket request failed (HTTP ' + resp.status + ')'));
             }
+            s.approvalId = '';
 
             const wsUrl = buildWsUrl(data.ws_path || @json($wsPath), data.ticket);
             const sock = new WebSocket(wsUrl);
@@ -2141,21 +2179,32 @@
                             ? `<table><thead><tr><th>Name</th><th>Size</th><th style="text-align:right">Action</th></tr></thead><tbody>${rows}</tbody></table>`
                             : '<span style="opacity:.7">Empty directory.</span>';
                     }
-                } else if (msg.type === 'sftp_file' && s === activeSession) {
-                    const fname = window.WebSshCore.saveSftpFile(msg, WSSH);
-                    if (sftpStatusEl) sftpStatusEl.textContent = 'Downloaded ' + fname;
-                } else if (msg.type === 'sftp_uploaded' && s === activeSession) {
-                    if (sftpStatusEl) sftpStatusEl.textContent = 'Uploaded ' + msg.path + ' (' + msg.size + ' B)';
-                    requestSftpList(sftpPathInput?.value || '.');
-                } else if (msg.type === 'sftp_error' && s === activeSession) {
-                    if (sftpStatusEl) sftpStatusEl.textContent = 'Error: ' + (msg.message || 'SFTP error');
-                } else if (msg.type === 'error') {
-                    showError(msg.message || 'SSH session error');
-                    setSessionStatus(s, 'error', 'Error');
-                } else if (msg.type === 'closed') {
-                    s.term.writeln('\r\n\x1b[90m[' + (msg.message || 'Session closed') + ']\x1b[0m');
-                    setSessionStatus(s, 'idle', 'Disconnected');
-                    setTimeout(refreshHistory, 400);
+                } else if (window.WebSshCore.dispatchWsMessage(msg, {
+                    sftp_file: (m) => {
+                        if (s !== activeSession) return;
+                        const fname = window.WebSshCore.saveSftpFile(m, WSSH);
+                        if (sftpStatusEl) sftpStatusEl.textContent = 'Downloaded ' + fname;
+                    },
+                    sftp_uploaded: (m) => {
+                        if (s !== activeSession) return;
+                        if (sftpStatusEl) sftpStatusEl.textContent = 'Uploaded ' + m.path + ' (' + m.size + ' B)';
+                        requestSftpList(sftpPathInput?.value || '.');
+                    },
+                    sftp_error: (m) => {
+                        if (s !== activeSession) return;
+                        if (sftpStatusEl) sftpStatusEl.textContent = 'Error: ' + (m.message || 'SFTP error');
+                    },
+                    error: (m) => {
+                        showError(m.message || 'SSH session error');
+                        setSessionStatus(s, 'error', 'Error');
+                    },
+                    closed: (m) => {
+                        s.term.writeln('\r\n\x1b[90m[' + (m.message || 'Session closed') + ']\x1b[0m');
+                        setSessionStatus(s, 'idle', 'Disconnected');
+                        setTimeout(refreshHistory, 400);
+                    },
+                })) {
+                    // handled via WebSshCore.dispatchWsMessage
                 }
             };
 
@@ -2267,24 +2316,24 @@
             const data = await resp.json();
             if (!resp.ok || !data.ticket) throw new Error('Unable to start watch session');
             if (mySeq !== watchSeq || watchModal.style.display === 'none') return;
-            watchWs = new WebSocket(buildWsUrl(data.ws_path || @json($wsPath), data.ticket));
-            const sock = watchWs;
-            sock.onmessage = (ev) => {
-                if (watchWs !== sock) return;
-                try {
-                    const m = JSON.parse(ev.data);
-                    if (m.type === 'output' && typeof m.data === 'string') {
-                        watchTerm.write(m.data, () => watchTerm?.scrollToBottom());
-                    } else if (m.type === 'closed' || m.type === 'error') {
-                        watchTerm.writeln('\r\n\x1b[90m[' + (m.message || 'Session ended') + ']\x1b[0m');
-                    }
-                } catch {}
-            };
+            watchWs = window.WebSshCore.attachWatchStream({
+                wsPath: data.ws_path || @json($wsPath),
+                ticket: data.ticket,
+                term: watchTerm,
+                isCurrent: (s) => watchWs === s,
+            });
         } catch (err) {
             if (mySeq === watchSeq && watchTerm) watchTerm.writeln('\x1b[31mFailed to attach read-only monitor stream.\x1b[0m');
         }
     });
 
+    document.getElementById('wssh-break-glass')?.addEventListener('change', (e) => {
+        const bgR = document.getElementById('wssh-break-glass-reason');
+        if (bgR) bgR.style.display = e.target.checked ? '' : 'none';
+    });
+    document.getElementById('wssh-approval-retry')?.addEventListener('click', () => {
+        form?.dispatchEvent(new Event('submit', { cancelable: true }));
+    });
     pollDeviceActiveSessions();
     setInterval(() => { if (!document.hidden) pollDeviceActiveSessions(); }, 10000);
 })();

@@ -65,9 +65,12 @@
     root.addEventListener('click', async (e) => {
         const btn = e.target.closest ? e.target.closest('[data-app-act]') : null;
         if (!btn) return;
+        const act = btn.dataset.appAct;
+        const id = btn.dataset.id;
+        if (!window.confirm((act === 'approve' ? 'Approve' : 'Deny') + ' access request ' + id + '?')) return;
         btn.disabled = true;
         try {
-            const resp = await fetch(base + '/' + encodeURIComponent(btn.dataset.id) + '/' + btn.dataset.appAct, {
+            const resp = await fetch(base + '/' + encodeURIComponent(id) + '/' + act, {
                 method: 'POST',
                 headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrf },
             });

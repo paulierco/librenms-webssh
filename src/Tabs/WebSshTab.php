@@ -10,12 +10,14 @@ use Illuminate\Support\Facades\Gate;
 use LibreNMS\Interfaces\UI\DeviceTab;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\AuditLogReader;
+use LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore;
 use LibreNMS\Plugins\WebSsh\Services\CommandSnippets;
 use LibreNMS\Plugins\WebSsh\Services\DeviceContext;
 use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
 use LibreNMS\Plugins\WebSsh\Services\KeyVault;
 use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
 use LibreNMS\Plugins\WebSsh\Services\UserPreferences;
+use LibreNMS\Plugins\WebSsh\Services\WebSshPolicy;
 use LibreNMS\Plugins\WebSsh\WebSshServiceProvider;
 
 final class WebSshTab implements DeviceTab
@@ -96,6 +98,9 @@ final class WebSshTab implements DeviceTab
             'idleTimeout' => (int) config('webssh.idle_timeout_seconds', 3600),
             'allowLegacyCrypto' => (bool) config('webssh.allow_legacy_crypto', false) || (is_array($target) && ! empty($target['legacy'])),
             'allowShareRw' => (bool) config('webssh.allow_share_rw', false),
+            'canBreakGlass' => WebSshPolicy::allows($user, 'break_glass'),
+            'isSensitiveDevice' => ChangeApprovalStore::isSensitiveDevice($device),
+            'sensitiveReasonPattern' => (string) config('webssh.sensitive_reason_pattern', '^CHG-\d+'),
             'deviceContext' => DeviceContext::forDevice($device),
             'auditEnabled' => (bool) config('webssh.audit_enabled', true),
             'isAdmin' => AccessGuard::isAdmin($user),

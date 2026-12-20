@@ -13,8 +13,8 @@ use InvalidArgumentException;
 final class TicketSigner
 {
     /**
-     * @param array{uid:int,user:string,device_id:int,hostname:string,host:string,port:int,legacy:bool} $claims
-     * @return array{ticket:string,expires_at:int}
+     * @param array<string, mixed> $claims
+     * @return array{ticket:string,expires_at:int,jti:string}
      */
     public static function issue(array $claims, string $secret, int $ttlSeconds = 30, ?int $now = null): array
     {

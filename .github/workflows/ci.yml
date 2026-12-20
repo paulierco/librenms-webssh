@@ -17,11 +17,16 @@ jobs:
         with:
           php-version: ${{ matrix.php }}
       - name: Lint PHP files
-        run: find src config routes scripts tests -name '*.php' -exec php -l {} +
+        run: find src config routes scripts tests database -name '*.php' -exec php -l {} +
       - name: Run PHP tests
         run: |
           php -d zend.assertions=1 -d assert.exception=1 tests/unit.php
           php -d zend.assertions=1 -d assert.exception=1 tests/blade-compile.php
+      - name: Run PHPStan static analysis
+        if: matrix.php == '8.3'
+        run: |
+          composer install --no-interaction --no-scripts --prefer-dist
+          vendor/bin/phpstan analyse --no-progress
 
   proxy:
     runs-on: ubuntu-latest
@@ -33,10 +38,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
-      - name: Install, syntax-check & test WebSocket-to-SSH proxy
+      - name: Install, lint, syntax-check & test WebSocket-to-SSH proxy
         working-directory: proxy
         run: |
           npm ci
           for f in src/*.js test/*.js; do node --check "$f"; done
+          npx eslint src test
           node ../scripts/lint-inline-js.mjs
           npm test
