@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Support\Facades\Route;
+use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshApprovalController;
 use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshAssetController;
 use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshAuditController;
 use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshBulkController;
@@ -201,6 +202,17 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::post('/plugin/webssh/host-keys/scan', [WebSshHostKeyController::class, 'scan'])
         ->middleware('throttle:20,1')
         ->name('webssh.hostkeys.scan');
+
+    Route::get('/plugin/webssh/approvals', [WebSshApprovalController::class, 'index'])
+        ->name('webssh.approvals.index');
+
+    Route::post('/plugin/webssh/approvals/{id}/approve', [WebSshApprovalController::class, 'approve'])
+        ->where('id', '[a-f0-9]{16}')
+        ->name('webssh.approvals.approve');
+
+    Route::post('/plugin/webssh/approvals/{id}/deny', [WebSshApprovalController::class, 'deny'])
+        ->where('id', '[a-f0-9]{16}')
+        ->name('webssh.approvals.deny');
 
     // Locally bundled xterm.js assets (zero external CDN, zero vendor:publish needed).
     Route::get('/plugin/webssh/assets/{file}', WebSshAssetController::class)

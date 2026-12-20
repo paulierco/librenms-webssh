@@ -67,6 +67,24 @@ return [
     // e.g. '{"readonly":{"allow":"^(show|display|get|ping|traceroute)\\b"},"operator":{"deny":"\\b(reload|write\\s+erase)\\b"}}'.
     'command_policies' => (string) env('WEBSSH_COMMAND_POLICIES', ''),
 
+    // Pluggable credential brokering (Issue #10): none | librenms | vault | http
+    'credential_provider' => (string) env('WEBSSH_CREDENTIAL_PROVIDER', 'none'),
+    'credential_map' => (string) env('WEBSSH_CREDENTIAL_MAP', ''),
+    'vault_addr' => (string) env('WEBSSH_VAULT_ADDR', ''),
+    'vault_token' => (string) env('WEBSSH_VAULT_TOKEN', ''),
+    'vault_mount' => (string) env('WEBSSH_VAULT_MOUNT', 'secret'),
+    'vault_prefix' => (string) env('WEBSSH_VAULT_PREFIX', 'librenms/webssh'),
+    'broker_url' => (string) env('WEBSSH_BROKER_URL', ''),
+    'broker_token' => (string) env('WEBSSH_BROKER_TOKEN', ''),
+
+    // Sensitive device group approval & break-glass policy (Issue #11)
+    'sensitive_groups' => (string) env('WEBSSH_SENSITIVE_GROUPS', ''),
+    'sensitive_reason_pattern' => (string) env('WEBSSH_SENSITIVE_REASON_PATTERN', '^CHG-\d+'),
+    'require_second_person' => (bool) env('WEBSSH_REQUIRE_SECOND_PERSON', false),
+    'allow_break_glass' => (bool) env('WEBSSH_ALLOW_BREAK_GLASS', true),
+    'approval_ttl_minutes' => max(1, min(120, (int) env('WEBSSH_APPROVAL_TTL_MINUTES', 15))),
+    'approvals_file' => (string) env('WEBSSH_APPROVALS_FILE', ''),
+
     // Directory where librenms-webssh-proxy writes audit.jsonl and optional session transcripts.
     'audit_dir' => rtrim((string) env('WEBSSH_AUDIT_DIR', '/var/log/librenms-webssh'), '/'),
     'audit_enabled' => (bool) env('WEBSSH_AUDIT_ENABLED', true),

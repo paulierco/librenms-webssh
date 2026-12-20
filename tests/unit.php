@@ -825,4 +825,41 @@ ok(is_file($repoRoot.'/database/migrations/2026_12_20_000001_create_webssh_audit
     && str_contains($routesSrc, 'webssh.hostkeys.index'),
     'v0.20.0 #8/#9 migrations, importer command, ingest route, and host-key approval UI present');
 
+// 31. v0.21.0: issues #10 (credential broker) and #11 (sensitive group approvals / break-glass).
+require_once $repoRoot.'/src/Contracts/CredentialProvider.php';
+require_once $repoRoot.'/src/Services/CredentialBroker.php';
+require_once $repoRoot.'/src/Services/ChangeApprovalStore.php';
+$origCp = $GLOBALS['wssh_cfg']['webssh.credential_provider'] ?? 'none';
+$origCm = $GLOBALS['wssh_cfg']['webssh.credential_map'] ?? '';
+$GLOBALS['wssh_cfg']['webssh.credential_provider'] = 'librenms';
+$GLOBALS['wssh_cfg']['webssh.credential_map'] = json_encode(['os:aos8' => ['ref' => 'librenms:aos8-ro', 'username' => 'netops', 'password' => 'broker-secret']]);
+$broker = new \LibreNMS\Plugins\WebSsh\Services\CredentialBroker();
+$resolved = $broker->resolve((object) ['device_id' => 55, 'os' => 'aos8'], null);
+ok($resolved !== null && $resolved['ref'] === 'librenms:aos8-ro' && $resolved['username'] === 'netops' && $resolved['password'] === 'broker-secret',
+    'v0.21.0 #10 CredentialBroker resolves map provider credentials server-side');
+$GLOBALS['wssh_cfg']['webssh.credential_provider'] = $origCp;
+$GLOBALS['wssh_cfg']['webssh.credential_map'] = $origCm;
+
+$appFile = sys_get_temp_dir().'/webssh-approvals-'.bin2hex(random_bytes(4)).'.json';
+$appStore = new \LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore($appFile);
+$GLOBALS['wssh_cfg']['webssh.sensitive_groups'] = 'core,dc-spine';
+$GLOBALS['wssh_cfg']['webssh.sensitive_reason_pattern'] = '^CHG-\d+';
+ok(\LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore::isSensitiveDevice((object) ['device_id' => 1, 'groups' => [(object) ['id' => 3, 'name' => 'Core']]]),
+    'v0.21.0 #11 detects sensitive device group membership');
+ok(\LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore::reasonMatchesPattern('CHG-12345')
+    && ! \LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore::reasonMatchesPattern('testing'),
+    'v0.21.0 #11 validates reason against WEBSSH_SENSITIVE_REASON_PATTERN');
+$req = $appStore->createRequest(10, 'core-01', 2, 'alice', 'CHG-1001');
+ok($appStore->decide($req['id'], 2, 'alice', true)['ok'] === false, 'v0.21.0 #11 blocks self-approval');
+ok($appStore->decide($req['id'], 1, 'admin', true)['ok'] === true, 'v0.21.0 #11 allows second-person approval');
+ok($appStore->isApprovedFor($req['id'], 10, 2) === true && $appStore->isApprovedFor($req['id'], 10, 3) === false,
+    'v0.21.0 #11 approval strictly bound to requester and device');
+@unlink($appFile);
+$tBr = TicketSigner::issue(['uid' => 2, 'user' => 'alice', 'device_id' => 10, 'hostname' => 'core-01', 'host' => '10.0.0.1', 'port' => 22, 'legacy' => false, 'cred_ref' => 'vault:secret/core-01', 'break_glass' => true], $hmacSecretB);
+$vBr = TicketSigner::verify($tBr['ticket'], $hmacSecretB, null, 'ssh');
+ok(($vBr['cred_ref'] ?? '') === 'vault:secret/core-01' && ($vBr['break_glass'] ?? false) === true,
+    'v0.21.0 #10/#11 TicketSigner embeds cred_ref and break_glass claims');
+ok(is_file($repoRoot.'/resources/views/approvals/index.blade.php') && str_contains($routesSrc, 'webssh.approvals.index'),
+    'v0.21.0 #11 Approvals UI and routes present');
+
 echo "All librenms-webssh PHP unit tests passed.\n";

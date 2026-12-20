@@ -51,7 +51,7 @@ Run as the `librenms` user from `/opt/librenms` (`"no-api": true` uses plain git
 
 ```bash
 composer config --global repositories.librenms-webssh '{"type":"vcs","url":"https://github.com/paulierco/librenms-webssh.git","no-api":true}'
-./lnms plugin:add community/librenms-webssh 0.20.0 && php artisan config:clear && php artisan view:clear && php artisan route:clear
+./lnms plugin:add community/librenms-webssh 0.21.0 && php artisan config:clear && php artisan view:clear && php artisan route:clear
 ```
 
 Enable **webssh** in LibreNMS **Plugins → Plugin Admin**.

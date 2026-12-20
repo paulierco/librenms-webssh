@@ -1288,3 +1288,74 @@ test('v0.20.0 #9: HostKeyStore pending change tracking, approve, reject, seed, a
   assert.equal(approved.approved_by, 'paul');
   assert.equal(approved.fingerprint, HostKeyStore.fingerprint(Buffer.from('key-v2')));
 });
+
+test('v0.21.0 #10/#11: ticket cred_ref/break_glass claims and sealedPassword auth flow', async (t) => {
+  const now = Math.floor(Date.now() / 1000);
+  const tok = signTicket({
+    typ: 'ssh', jti: 'jti-broker-01', uid: 2, user: 'alice', host: '10.0.0.1', port: 22,
+    cred_ref: 'vault:secret/sw1', break_glass: true, iat: now, exp: now + 30,
+  }, SECRET);
+  const verified = verifyTicket(tok, SECRET, null, now);
+  assert.equal(verified.cred_ref, 'vault:secret/sw1');
+  assert.equal(verified.break_glass, true);
+
+  // Seal a password bound to jti and authenticate live without browser ever knowing plaintext.
+  const jti = 'jti-broker-live-1';
+  const derived = crypto.createHmac('sha256', SECRET).update('webssh-sealed-key-v1').digest();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', derived, iv);
+  cipher.setAAD(Buffer.from(jti, 'utf8'));
+  const ct = Buffer.concat([cipher.update('super-broker-pw', 'utf8'), cipher.final()]);
+  const sealedPassword = `${iv.toString('base64url')}.${cipher.getAuthTag().toString('base64url')}.${ct.toString('base64url')}`;
+
+  const { privateKey: hostKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  let receivedPw = '';
+  const sshServer = new SshServer({ hostKeys: [hostKey] }, (client) => {
+    client.on('error', () => {});
+    client.on('authentication', (ctx) => {
+      if (ctx.method === 'password') {
+        receivedPw = ctx.password;
+        if (ctx.password === 'super-broker-pw') return ctx.accept();
+      }
+      ctx.reject(['password']);
+    });
+    client.on('ready', () => {
+      client.on('session', (accept) => {
+        const s = accept();
+        s.on('pty', (ok) => ok());
+        s.on('shell', (acceptShell) => { const sh = acceptShell(); sh.write('broker-ok> '); sh.on('data', () => {}); });
+      });
+    });
+  });
+  await new Promise((r) => sshServer.listen(0, '127.0.0.1', r));
+  const sshPort = sshServer.address().port;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-br-'));
+  const { httpServer } = createProxyServer({ secret: SECRET, auditDir: tmpDir, recordTranscripts: false });
+  await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
+  const proxyPort = httpServer.address().port;
+  t.after(() => { httpServer.close(); sshServer.close(); fs.rmSync(tmpDir, { recursive: true, force: true }); });
+
+  const liveTok = signTicket({
+    typ: 'ssh', jti, uid: 2, user: 'alice', device_id: 9, hostname: 'core01', host: '127.0.0.1', port: sshPort,
+    cred_ref: 'vault:secret/core01', break_glass: true,
+    iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 30,
+  }, SECRET);
+  const ws = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(liveTok)}`);
+  await new Promise((resolve) => {
+    ws.on('message', (raw) => {
+      const m = JSON.parse(raw.toString('utf8'));
+      if (m.type === 'ready') ws.send(JSON.stringify({ type: 'auth', username: 'netops', sealedPassword }));
+      else if (m.type === 'connected') { setTimeout(() => { ws.close(); resolve(); }, 60); }
+    });
+  });
+  assert.equal(receivedPw, 'super-broker-pw');
+  await new Promise((r) => setTimeout(r, 80));
+  const auditLines = fs.readFileSync(path.join(tmpDir, 'audit.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const startRec = auditLines.find((r) => r.event === 'session_start');
+  assert.equal(startRec.cred_ref, 'vault:secret/core01');
+  assert.equal(startRec.break_glass, true);
+  assert.equal(startRec.auth_method, 'broker');
+  assert.ok(!JSON.stringify(auditLines).includes('super-broker-pw'), 'broker password must NEVER appear in audit log');
+});

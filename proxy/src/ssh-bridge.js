@@ -361,6 +361,8 @@ export function attachSshBridge(ws, ticket, options) {
       port: ticket.port,
       jump_host: jumpHostLabel,
       reason: reasonLabel,
+      cred_ref: ticket.cred_ref || null,
+      break_glass: Boolean(ticket.break_glass),
       auth_method: authMethod,
       status,
       started_at: startedAt,
@@ -386,6 +388,8 @@ export function attachSshBridge(ws, ticket, options) {
       port: ticket.port,
       jump_host: jumpHostLabel,
       reason: reasonLabel,
+      cred_ref: ticket.cred_ref || null,
+      break_glass: Boolean(ticket.break_glass),
       auth_method: authMethod,
       status,
       started_at: startedAt,
@@ -513,10 +517,19 @@ export function attachSshBridge(ws, ticket, options) {
         sendJson(ws, { type: 'error', message: 'Invalid SSH username.' });
         return;
       }
-      const password = typeof msg.password === 'string' ? msg.password : '';
+      let password = typeof msg.password === 'string' ? msg.password : '';
+      const sealedPassword = typeof msg.sealedPassword === 'string' ? msg.sealedPassword.trim() : '';
       let privateKey = typeof msg.privateKey === 'string' ? msg.privateKey.trim() : '';
       const sealedKey = typeof msg.sealedKey === 'string' ? msg.sealedKey.trim() : '';
       const passphrase = typeof msg.passphrase === 'string' ? msg.passphrase : undefined;
+      if (!password && sealedPassword) {
+        try {
+          password = unsealKey(sealedPassword, options.secret, ticket.jti);
+        } catch {
+          sendJson(ws, { type: 'error', message: 'Brokered SSH password could not be decrypted for this session.' });
+          return;
+        }
+      }
       if (!privateKey && sealedKey) {
         try {
           privateKey = unsealKey(sealedKey, options.secret, ticket.jti);
@@ -532,7 +545,7 @@ export function attachSshBridge(ws, ticket, options) {
       authenticated = true;
       clearTimeout(authTimer);
       sshUser = username;
-      authMethod = sealedKey ? 'saved_key' : (privateKey ? 'key' : 'password');
+      authMethod = ticket.cred_ref ? 'broker' : (sealedKey ? 'saved_key' : (privateKey ? 'key' : 'password'));
 
       const cols = clampDim(msg.cols, 120, 20, 400);
       const rows = clampDim(msg.rows, 32, 5, 160);
@@ -648,6 +661,8 @@ export function attachSshBridge(ws, ticket, options) {
           port: ticket.port,
           jump_host: jumpHostLabel,
           reason: reasonLabel,
+          cred_ref: ticket.cred_ref || null,
+          break_glass: Boolean(ticket.break_glass),
           auth_method: authMethod,
           started_at: startedAt,
           at: new Date().toISOString(),

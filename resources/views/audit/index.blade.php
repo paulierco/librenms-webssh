@@ -21,6 +21,7 @@
                     {{ !empty($isAdmin) ? 'Admin view · All users' : 'Your sessions only' }}
                 </span>
                 @if(!empty($isAdmin))
+                    <a href="{{ route('webssh.approvals.index') }}" class="btn btn-default btn-xs"><i class="fa fa-shield"></i> Approvals</a>
                     <a href="{{ route('webssh.hostkeys.index') }}" class="btn btn-default btn-xs"><i class="fa fa-key"></i> Host Keys</a>
                 @endif
                 <a href="{{ route('webssh.settings.index') }}" class="btn btn-default btn-xs"><i class="fa fa-sliders"></i> My Settings</a>

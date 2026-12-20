@@ -261,6 +261,8 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
     allow_trust_new_hostkey: Boolean(payload.allow_trust_new_hostkey),
     abilities,
     cmd_policy: cmdPolicy,
+    cred_ref: typeof payload.cred_ref === 'string' ? payload.cred_ref.slice(0, 128) : '',
+    break_glass: Boolean(payload.break_glass),
     exp,
   };
 }

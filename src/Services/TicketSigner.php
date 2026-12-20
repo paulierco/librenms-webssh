@@ -93,6 +93,12 @@ final class TicketSigner
                 $payload['cmd_policy'] = $pol;
             }
         }
+        if (isset($claims['cred_ref']) && is_string($claims['cred_ref']) && trim($claims['cred_ref']) !== '') {
+            $payload['cred_ref'] = substr(trim($claims['cred_ref']), 0, 128);
+        }
+        if (! empty($claims['break_glass'])) {
+            $payload['break_glass'] = true;
+        }
 
         $encoded = self::base64UrlEncode((string) json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
         $sig = self::base64UrlEncode(hash_hmac('sha256', $encoded, $secret, true));

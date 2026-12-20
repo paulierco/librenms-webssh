@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.21.0
+
+- **Pluggable Credential Brokering (Closes #10):**
+  - Added `src/Contracts/CredentialProvider.php` and `src/Services/CredentialBroker.php` supporting `none`, `librenms` (`WEBSSH_CREDENTIAL_MAP`), `vault` (HashiCorp Vault KV v2), and `http` (generic CyberArk/Passbolt/PAM endpoint).
+  - Secrets are resolved strictly server-side, sealed with the `jti`-bound AES-256-GCM envelope (`sealed_password` / `sealed_key`), unsealed by `proxy/src/ssh-bridge.js`, and audited only by reference (`cred_ref`).
+- **Sensitive Group Change Approval & Break-Glass Mode (Closes #11):**
+  - Added `src/Services/ChangeApprovalStore.php` (atomic JSON store, zero migration required), configurable via `WEBSSH_SENSITIVE_GROUPS`, `WEBSSH_SENSITIVE_REASON_PATTERN`, `WEBSSH_REQUIRE_SECOND_PERSON`, `WEBSSH_ALLOW_BREAK_GLASS`, and `WEBSSH_APPROVAL_TTL_MINUTES`.
+  - Enforced in `WebSshDeviceController::ticket()` with second-person verification (`approver_uid !== requester_uid`), prominent `[BREAK-GLASS]` Eventlog & ticket flagging, and Admin Approvals UI at `/plugin/webssh/approvals`.
+
 ## v0.20.0
 
 - **Database-Backed Audit Store (Closes #8):**
