@@ -16,6 +16,7 @@ export class HostKeyStore {
     this.entries = {};
     this.corrupted = false;
     this.loadError = null;
+    this.loadErrorCode = null;
     this.load();
   }
 
@@ -36,6 +37,7 @@ export class HostKeyStore {
   load() {
     this.corrupted = false;
     this.loadError = null;
+    this.loadErrorCode = null;
     if (!this.filePath) return;
     if (!fs.existsSync(this.filePath)) {
       this.entries = {};
@@ -52,7 +54,12 @@ export class HostKeyStore {
       this.entries = {};
       this.corrupted = true;
       this.loadError = err instanceof Error ? err.message : String(err);
-      console.error(`[webssh-proxy] CRITICAL: known_hosts.json is corrupted or unreadable (${this.filePath}): ${this.loadError}`);
+      this.loadErrorCode = (err && typeof err === 'object' && typeof err.code === 'string') ? err.code : '';
+      if (this.loadErrorCode === 'EACCES' || this.loadErrorCode === 'EPERM') {
+        console.error(`[webssh-proxy] CRITICAL: known_hosts.json is not readable by the proxy process (${this.filePath}): ${this.loadError}. Fix ownership/permissions so the proxy user can read and write it.`);
+      } else {
+        console.error(`[webssh-proxy] CRITICAL: known_hosts.json is corrupted or unreadable (${this.filePath}): ${this.loadError}`);
+      }
     }
   }
 
@@ -79,12 +86,15 @@ export class HostKeyStore {
   verify(host, port, keyMaterial, trustNew = false, jumpScope = '') {
     const fp = HostKeyStore.fingerprint(keyMaterial);
     if (this.corrupted) {
+      const permissionError = this.loadErrorCode === 'EACCES' || this.loadErrorCode === 'EPERM';
       return {
         status: 'error',
         fingerprint: fp,
         previousFingerprint: null,
         persisted: false,
-        error: `Host key database is corrupted (${this.loadError || 'unreadable'})`,
+        error: permissionError
+          ? `Host key database is unreadable (${this.loadError || 'permission denied'}): fix ownership/permissions on ${this.filePath} for the WebSSH proxy user.`
+          : `Host key database is corrupted (${this.loadError || 'unreadable'}): restore or remove ${this.filePath} to re-establish host-key trust.`,
       };
     }
 

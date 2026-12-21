@@ -2119,16 +2119,30 @@
                     });
                     sock.send(JSON.stringify({ type: 'kbd_interactive_response', responses: answers }));
                 } else if (msg.type === 'hostkey') {
-                    s.hostKeyText = msg.status === 'changed' ? '⚠ Key changed' : '🔒 Verified';
-                    s.hostKeyTitle = (msg.status === 'changed' ? 'Host key changed: ' : 'SSH host key: ') + (msg.fingerprint || '');
-                    if (s === activeSession && hkBadge) {
-                        hkBadge.hidden = false;
-                        hkBadge.textContent = s.hostKeyText;
-                        hkBadge.title = s.hostKeyTitle;
-                    }
-                    if (msg.status === 'changed' && hkBanner && hkMsg) {
-                        hkMsg.textContent = 'WARNING: SSH host key changed! Previous: ' + (msg.previousFingerprint || '?') + ' · New: ' + (msg.fingerprint || '?');
-                        hkBanner.hidden = false;
+                    if (msg.status === 'error') {
+                        s.hostKeyText = '⚠ Host key error';
+                        s.hostKeyTitle = msg.error || 'SSH host key verification error';
+                        if (s === activeSession && hkBadge) {
+                            hkBadge.hidden = false;
+                            hkBadge.textContent = s.hostKeyText;
+                            hkBadge.title = s.hostKeyTitle;
+                        }
+                        if (s === activeSession && hkBanner && hkMsg) {
+                            hkMsg.textContent = msg.error || 'SSH host key verification failed.';
+                            hkBanner.hidden = false;
+                        }
+                    } else {
+                        s.hostKeyText = msg.status === 'changed' ? '⚠ Key changed' : '🔒 Verified';
+                        s.hostKeyTitle = (msg.status === 'changed' ? 'Host key changed: ' : 'SSH host key: ') + (msg.fingerprint || '');
+                        if (s === activeSession && hkBadge) {
+                            hkBadge.hidden = false;
+                            hkBadge.textContent = s.hostKeyText;
+                            hkBadge.title = s.hostKeyTitle;
+                        }
+                        if (msg.status === 'changed' && hkBanner && hkMsg) {
+                            hkMsg.textContent = 'WARNING: SSH host key changed! Previous: ' + (msg.previousFingerprint || '?') + ' · New: ' + (msg.fingerprint || '?');
+                            hkBanner.hidden = false;
+                        }
                     }
                 } else if (msg.type === 'watchers') {
                     const count = Number(msg.count) || 0;
