@@ -635,6 +635,7 @@ export function attachSshBridge(ws, ticket, options) {
       const rows = clampDim(msg.rows, 32, 5, 160);
 
       const trustNewHostKey = Boolean(msg.trustNewHostKey) && Boolean(ticket.allow_trust_new_hostkey);
+      let hostKeyVerificationError = null;
       ssh = new SshClient();
       const connectCfg = {
         host: ticket.host,
@@ -674,9 +675,11 @@ export function attachSshBridge(ws, ticket, options) {
             error: res.error || null,
           });
           if (res.status === 'error') {
+            hostKeyVerificationError = res.error || 'Host key verification failed.';
             return false;
           }
           if (res.status === 'changed' && !trustNewHostKey) {
+            hostKeyVerificationError = `Host key changed for ${ticket.host}:${ticket.port} (previous ${res.previousFingerprint || 'unknown'}, new ${res.fingerprint || 'unknown'}).`;
             options.metrics?.incHostkeyChanges();
             return false;
           }
@@ -832,12 +835,15 @@ export function attachSshBridge(ws, ticket, options) {
 
       ssh.on('error', (err) => {
         status = 'ssh_error';
-        if (phaseStep === 'auth' || /auth|permission denied|publickey|keyboard-interactive/i.test(String(err.message || ''))) {
+        const errorMessage = hostKeyVerificationError || err.message;
+        if (!hostKeyVerificationError && (phaseStep === 'auth' || /auth|permission denied|publickey|keyboard-interactive/i.test(String(err.message || '')))) {
           options.metrics?.incAuthFailures();
         }
-        const hint = classifySshError(err.message);
-        emitDiag(phaseStep, phaseLabel, 'error', Date.now() - phaseStartedMs, err.message, hint);
-        sendJson(ws, { type: 'error', message: `SSH error: ${err.message}`, hint });
+        const hint = hostKeyVerificationError
+          ? 'Verify the host key fingerprint or fix access to the WebSSH proxy known_hosts.json file, then retry.'
+          : classifySshError(err.message);
+        emitDiag(phaseStep, phaseLabel, 'error', Date.now() - phaseStartedMs, errorMessage, hint);
+        sendJson(ws, { type: 'error', message: `SSH error: ${errorMessage}`, hint });
         cleanup();
       });
 

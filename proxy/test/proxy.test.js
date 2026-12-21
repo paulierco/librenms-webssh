@@ -522,6 +522,8 @@ test('HostKeyStore detects corrupted known_hosts.json and scopes overlapping IPs
     assert.equal(badStore.corrupted, true);
     const badRes = badStore.verify('10.0.0.1', 22, Buffer.from('key1'));
     assert.equal(badRes.status, 'error');
+    assert.match(badRes.error, /Host key database is corrupted/i);
+    assert.match(badRes.error, /known_hosts\.json/i);
 
     fs.unlinkSync(path.join(tmpDir, 'known_hosts.json'));
     const store = new HostKeyStore({ auditDir: tmpDir });
@@ -534,6 +536,55 @@ test('HostKeyStore detects corrupted known_hosts.json and scopes overlapping IPs
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('corrupted known_hosts.json surfaces an actionable host-key error over WebSocket', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-hkerr-'));
+  fs.writeFileSync(path.join(tmpDir, 'known_hosts.json'), '{not-valid-json');
+  const { privateKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  const sshServer = new SshServer({ hostKeys: [privateKey] }, (client) => {
+    client.on('error', () => {});
+    client.on('authentication', (ctx) => ctx.accept());
+  });
+  await new Promise((r) => sshServer.listen(0, '127.0.0.1', r));
+  const sshPort = sshServer.address().port;
+  const { httpServer } = createProxyServer({ secret: SECRET, auditDir: tmpDir, recordTranscripts: false });
+  await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
+  const proxyPort = httpServer.address().port;
+  t.after(() => {
+    httpServer.close();
+    sshServer.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+  const now = Math.floor(Date.now() / 1000);
+  const tkt = signTicket({
+    typ: 'ssh', jti: 'jti-hkerr-1', uid: 2, user: 'alice', device_id: 1,
+    hostname: 'sw1', host: '127.0.0.1', port: sshPort, legacy: false,
+    allow_trust_new_hostkey: false, iat: now, exp: now + 30,
+  }, SECRET);
+  const ws = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(tkt)}`);
+  const msgs = [];
+  await new Promise((resolve) => {
+    ws.on('message', (raw) => {
+      const m = JSON.parse(raw.toString('utf8'));
+      msgs.push(m);
+      if (m.type === 'ready') {
+        ws.send(JSON.stringify({ type: 'auth', username: 'netops', password: 'pw' }));
+      } else if (m.type === 'error' || m.type === 'connected') {
+        resolve();
+      }
+    });
+  });
+  ws.close();
+  const err = msgs.find((m) => m.type === 'error');
+  assert.ok(err, 'expected host-key error event');
+  assert.match(err.message, /Host key database is corrupted/i);
+  assert.match(err.hint, /known_hosts\.json/i);
+  assert.ok(msgs.some((m) => m.type === 'hostkey' && m.status === 'error'));
 });
 
 test('/internal/exec reports ok=false when remote command exits non-zero', async (t) => {
@@ -901,6 +952,7 @@ test('S3: non-admin cannot overwrite a changed pinned host key even in non-stric
   ws.close();
   assert.ok(msgs.some((m) => m.type === 'hostkey' && m.status === 'changed'));
   assert.ok(msgs.some((m) => m.type === 'error'));
+  assert.ok(msgs.some((m) => m.type === 'error' && /Host key changed/i.test(m.message || '')));
 
   // Pinned key MUST remain unchanged.
   const seed2 = new HostKeyStore({ auditDir: tmpDir });

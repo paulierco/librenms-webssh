@@ -1637,10 +1637,18 @@
                     syncUi();
                     s.term.focus();
                 } else if (msg.type === 'hostkey') {
-                    if (msg.fingerprint) s.hostKeyFp = msg.fingerprint;
-                    if (msg.status === 'changed') {
+                    if (msg.status === 'error') {
+                        s.hostKeyFp = '';
+                        s.hostKeyError = msg.error || 'SSH host key verification failed.';
+                        s.term.writeln('\r\n\x1b[31m[Host key verification error: ' + s.hostKeyError + ']\x1b[0m');
+                    } else if (msg.status === 'changed') {
+                        s.hostKeyError = '';
                         s.pendingHostKey = { expected: msg.previousFingerprint || 'unknown', actual: msg.fingerprint || 'unknown' };
+                        if (msg.fingerprint) s.hostKeyFp = msg.fingerprint;
                         s.term.writeln('\r\n\x1b[31m[Host key mismatch! Expected ' + s.pendingHostKey.expected + ', got ' + s.pendingHostKey.actual + ']\x1b[0m');
+                    } else {
+                        s.hostKeyError = '';
+                        if (msg.fingerprint) s.hostKeyFp = msg.fingerprint;
                     }
                     if (s.id === activeId) syncUi();
                 } else if (msg.type === 'watchers') {
