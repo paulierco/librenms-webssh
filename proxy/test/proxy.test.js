@@ -3578,7 +3578,7 @@ test('v0.29.0 Item 11: DANGER_RE matches wr er, write er, rel, relo at start of 
   }
 });
 
-// ── v0.29.1 ──────────────────────────────────────────────────────────────────
+// ── v0.30.1 ──────────────────────────────────────────────────────────────────
 
 /** Poll until cond() is truthy (or fail after timeoutMs), so tests do not depend on machine speed. */
 async function until(cond, label, timeoutMs = 5000) {
@@ -3685,7 +3685,7 @@ async function startEchoSwitch(t, { mask = '' } = {}) {
 const ALLOW_SHOW = { role: 'readonly', allow: '^show\\b' };
 const DENY_RELOAD = { role: 'operator', deny: '\\breload\\b' };
 
-test('v0.29.1: typed text that looks like a password prompt does not bypass command policies', async (t) => {
+test('v0.30.1: typed text that looks like a password prompt does not bypass command policies', async (t) => {
   const sw = await startEchoSwitch(t);
   for (const [policy, bait] of [[ALLOW_SHOW, 'x password:'], [DENY_RELOAD, 'pin:'], [ALLOW_SHOW, 'show token:']]) {
     const c = await sw.owner(policy);
@@ -3708,7 +3708,7 @@ test('v0.29.1: typed text that looks like a password prompt does not bypass comm
   }
 });
 
-test('v0.29.1: a late echo of an already submitted line is not mistaken for a password prompt', async () => {
+test('v0.30.1: a late echo of an already submitted line is not mistaken for a password prompt', async () => {
   const { createSecretState, trackSecretOutput } = await import('../src/ssh-bridge.js');
   const pol = compileCommandPolicy(DENY_RELOAD);
   const shared = createSecretState();
@@ -3723,7 +3723,7 @@ test('v0.29.1: a late echo of an already submitted line is not mistaken for a pa
   assert.equal(shared.atSecretPrompt, true, 'a real prompt is still recognised');
 });
 
-test('v0.29.1: owner and collaborator share one command line, so neither can finish a blocked command for the other', async (t) => {
+test('v0.30.1: owner and collaborator share one command line, so neither can finish a blocked command for the other', async (t) => {
   const sw = await startEchoSwitch(t);
   // Owner has no policy; the collaborator does. Then the reverse split.
   const free = await sw.owner(null);
@@ -3745,7 +3745,7 @@ test('v0.29.1: owner and collaborator share one command line, so neither can fin
   owner.sock.terminate();
 });
 
-test('v0.29.1: real password prompts still accept special characters and never record them', async (t) => {
+test('v0.30.1: real password prompts still accept special characters and never record them', async (t) => {
   for (const mask of ['', '*']) {
     const sw = await startEchoSwitch(t, { mask });
     const c = await sw.owner(DENY_RELOAD);
@@ -3781,7 +3781,7 @@ test('v0.29.1: real password prompts still accept special characters and never r
   }
 });
 
-test('v0.29.1: a password blocked at an unconfirmed prompt is hidden from the audit log and the screen', async (t) => {
+test('v0.30.1: a password blocked at an unconfirmed prompt is hidden from the audit log and the screen', async (t) => {
   const sw = await startEchoSwitch(t);
   const c = await sw.owner(DENY_RELOAD);
   c.send('~'); // single key without Enter, then the device asks for a password
@@ -3806,7 +3806,7 @@ test('v0.29.1: a password blocked at an unconfirmed prompt is hidden from the au
   c.sock.terminate();
 });
 
-test('v0.29.1: browser danger guard stays active when the user types text that looks like a password prompt', async () => {
+test('v0.30.1: browser danger guard stays active when the user types text that looks like a password prompt', async () => {
   const vm = await import('node:vm');
   let asked = 0;
   const w = { confirm: () => { asked += 1; return false; }, document: {} };
@@ -3837,7 +3837,7 @@ test('v0.29.1: browser danger guard stays active when the user types text that l
   assert.deepEqual(commands, ['enable'], 'password must not be saved as a command');
 });
 
-test('v0.29.1: scanning or seeding a host never re-trusts a rejected key', async (t) => {
+test('v0.30.1: scanning or seeding a host never re-trusts a rejected key', async (t) => {
   const { privateKey: hk } = crypto.generateKeyPairSync('rsa', {
     modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' },
   });

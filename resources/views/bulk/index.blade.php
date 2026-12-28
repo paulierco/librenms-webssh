@@ -1,16 +1,20 @@
 @extends('layouts.librenmsv1')
 
 @section('content')
-<div class="container-fluid" style="max-width:1300px;margin:22px auto" data-webssh-bulk-page>
-    <div class="panel panel-default">
-        <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-            <strong><i class="fa fa-tasks"></i> WebSSH — Bulk Command Runner</strong>
-            <div style="display:flex;gap:8px">
+@include('webssh::partials.styles')
+<div class="container-fluid wssh-wrap wssh-page" style="max-width:1300px" data-webssh-bulk-page>
+    <div class="wssh-card">
+        <div class="wssh-head">
+            <div>
+                <h3><i class="fa fa-tasks wssh-head-icon" aria-hidden="true"></i>WebSSH — Bulk Command Runner</h3>
+                <div class="wssh-sub">Run one command on up to {{ $maxDevices }} devices</div>
+            </div>
+            <div class="wssh-head-actions">
                 <a href="{{ route('webssh.history') }}" class="btn btn-default btn-xs"><i class="fa fa-history"></i> Session History</a>
                 <a href="{{ route('webssh.settings.index') }}" class="btn btn-default btn-xs"><i class="fa fa-sliders"></i> My Settings</a>
             </div>
         </div>
-        <div class="panel-body">
+        <div>
             <form id="wssh-bulk-form" autocomplete="off">
                 <div class="row">
                     <div class="col-md-5">
@@ -27,7 +31,7 @@
                             <input id="wssh-bulk-filter" type="search" class="form-control input-sm" placeholder="Filter hostname or OS…" style="flex:1;min-width:140px">
                             <button type="button" id="wssh-bulk-clear-sel" class="btn btn-default btn-xs">Clear</button>
                         </div>
-                        <div id="wssh-bulk-devices" style="max-height:270px;overflow-y:auto;border:1px solid #d7dde6;border-radius:6px;padding:6px 10px;font-size:12px">
+                        <div id="wssh-bulk-devices" class="wssh-list-box">
                             @forelse($devices as $dev)
                                 <label class="wssh-bulk-dev-row" data-hostname="{{ strtolower($dev['hostname']) }}" data-os="{{ strtolower($dev['os']) }}" style="display:flex;justify-content:space-between;align-items:center;font-weight:normal;margin:2px 0;cursor:pointer">
                                     <span>
@@ -137,7 +141,7 @@
     </div>
 </div>
 
-<script src="{{ route('webssh.asset', ['file' => 'webssh-common.js']) }}?v=0.29.1"></script>
+<script src="{{ route('webssh.asset', ['file' => 'webssh-common.js']) }}?v=0.30.1"></script>
 <script>
 (function () {
     'use strict';
@@ -302,7 +306,7 @@
                 el.open = true;
                 el.dataset.bulkDev = devKey;
                 el.dataset.bulkSig = sig;
-                el.style.cssText = 'border:1px solid #d7dde6;border-radius:6px;margin-bottom:10px;padding:8px 12px';
+                el.className = 'wssh-result';
                 el.innerHTML = buildRowHtml(r);
                 resultsEl.appendChild(el);
             } else if (el.dataset.bulkSig !== sig) {

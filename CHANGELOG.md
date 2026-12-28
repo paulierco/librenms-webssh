@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.29.1
+## v0.30.1
 
 ### Security
 - Command policies can no longer be bypassed by typing text that looks like a password prompt.
@@ -8,6 +8,14 @@
 - Scanning a host no longer re-trusts a host key that an administrator rejected.
 - The browser warning for dangerous commands stays active after typing text that looks like a password prompt.
 - Possible passwords in blocked input are hidden in the audit log.
+
+## v0.30.0
+
+### UI Refresh & Documentation
+- **Shared Design Refresh Across WebSSH Pages (#29):** Introduced a shared stylesheet partial (`resources/views/partials/styles.blade.php`) with unified light/dark design tokens matching `librenms-semaphore`, replacing duplicated inline styles across the Device SSH tab, Session History, Bulk Runner, Approvals, Host Keys, and My Settings pages. Added cleaner page headers (including device OS and hardware model on the SSH tab), underline tabs, soft status badges, status pills, empty states, and colored row edges highlighting failed, blocked, timed-out, or pending items.
+- **Host Keys Fingerprint Wrapping (#29):** Wrapped long SHA-256 host key fingerprints on the Host Keys page so Approve and Reject actions remain visible without overflowing off-screen.
+- **Rewritten README & Split Documentation (#26):** Streamlined `README.md` and split detailed operational guides into `docs/INSTALL.md`, `docs/CONFIGURATION.md`, and `docs/TROUBLESHOOTING.md`, alongside updated security boundary documentation in `SECURITY.md`.
+- **Test Stability (#27):** Updated the proxy secret-prompt collaborator test to wait deterministically for output instead of fixed delays.
 
 ## v0.29.0
 

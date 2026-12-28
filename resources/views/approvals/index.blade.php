@@ -1,13 +1,14 @@
 @extends('layouts.librenmsv1')
 
 @section('content')
-<div class="container-fluid" style="max-width:1200px;margin:22px auto" data-webssh-approvals-page>
-    <div class="panel panel-default">
-        <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-            <strong><i class="fa fa-shield"></i> WebSSH — Change Approvals &amp; Break-Glass Policy</strong>
+@include('webssh::partials.styles')
+<div class="container-fluid wssh-wrap wssh-page" style="max-width:1200px" data-webssh-approvals-page>
+    <div class="wssh-card">
+        <div class="wssh-head">
+            <h3><i class="fa fa-shield wssh-head-icon" aria-hidden="true"></i>WebSSH — Change Approvals</h3>
             <a href="{{ route('webssh.history') }}" class="btn btn-default btn-xs"><i class="fa fa-history"></i> Session History</a>
         </div>
-        <div class="panel-body">
+        <div>
             <p class="text-muted" style="font-size:12px">
                 Sensitive groups: <code>{{ $sensitiveGroups !== '' ? $sensitiveGroups : 'none configured (WEBSSH_SENSITIVE_GROUPS)' }}</code> ·
                 Reason regex: <code>{{ $reasonPattern }}</code> ·
@@ -15,7 +16,7 @@
                 Break-glass: <strong>{{ $allowBreakGlass ? 'Allowed (audited)' : 'Disabled' }}</strong>
             </p>
             <div class="table-responsive">
-                <table class="table table-striped table-hover">
+                <table class="wssh-table">
                     <thead>
                         <tr><th>Status</th><th>Device</th><th>Requester</th><th>Reason</th><th>Expires (UTC)</th><th>Reviewer</th><th class="text-right">Action</th></tr>
                     </thead>
@@ -30,7 +31,7 @@
                                     default => 'label-warning',
                                 };
                             @endphp
-                            <tr>
+                            <tr data-wssh-tone="{{ ['approved' => 'ok', 'denied' => 'err', 'pending' => 'warn'][$st] ?? '' }}">
                                 <td><span class="label {{ $cls }}">{{ ucfirst($st) }}</span></td>
                                 <td><strong>{{ $req['hostname'] ?? '' }}</strong></td>
                                 <td>{{ $req['requester_user'] ?? '' }}</td>
@@ -47,7 +48,13 @@
                                 </td>
                             </tr>
                         @empty
-                            <tr><td colspan="7" class="text-muted">No approval requests recorded.</td></tr>
+                            <tr><td colspan="7"><div class="wssh-empty">
+                    <div class="wssh-empty-icon"><i class="fa fa-shield" aria-hidden="true"></i></div>
+                    <div>
+                        <div class="wssh-empty-title">No approval requests</div>
+                        <div class="wssh-empty-body">Requests for sensitive devices appear here.</div>
+                    </div>
+                </div></td></tr>
                         @endforelse
                     </tbody>
                 </table>
