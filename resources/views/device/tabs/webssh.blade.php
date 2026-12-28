@@ -38,21 +38,12 @@
     $ctxAlertsUrl = (string) ($deviceContext['alerts_url'] ?? '#');
 @endphp
 <link rel="stylesheet" href="{{ route('webssh.asset', ['file' => 'xterm.css']) }}">
-<div class="row" data-webssh-root>
+<div class="row wssh-ui" data-webssh-root>
     <div class="col-md-12">
+        @include('webssh::partials.styles')
         <style>
-            .wssh-wrap { --wssh-border:#e5eaf2; --wssh-card:#fff; --wssh-muted:#68758a; --wssh-ink:#1f2d42; --wssh-stripe:#f6f8fb; --wssh-hover:#edf4fd; margin-top:12px; }
-            .dark .wssh-wrap { --wssh-border:#3e444c; --wssh-card:#2e3338; --wssh-muted:#7a8288; --wssh-ink:#c8c8c8; --wssh-stripe:#353a41; --wssh-hover:#3b4450; }
-            .wssh-head { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; }
-            .wssh-status { display:inline-flex; align-items:center; gap:6px; padding:3px 10px; border-radius:999px; font-size:12px; font-weight:600; background:rgba(128,128,128,.14); color:var(--wssh-muted); }
-            .wssh-status[data-state="connected"] { background:rgba(24,119,59,.15); color:#18773b; }
-            .dark .wssh-status[data-state="connected"] { color:#62c462; }
-            .wssh-status[data-state="connecting"] { background:rgba(217,130,43,.16); color:#b4690e; }
-            .wssh-status[data-state="error"] { background:rgba(201,48,44,.15); color:#c9302c; }
-            .wssh-tabs { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; border-bottom:1px solid var(--wssh-border); padding-bottom:8px; }
-            .wssh-tabs button { padding:6px 13px; border:1px solid var(--wssh-border); background:var(--wssh-card); color:var(--wssh-ink); border-radius:6px; font-weight:600; font-size:12px; cursor:pointer; }
-            .wssh-tabs button[aria-selected="true"] { background:#eaf4ff; border-color:#84baf2; color:#146bad; }
-            .dark .wssh-tabs button[aria-selected="true"] { background:#3e444c; border-color:#4f565d; color:#f9fafb; }
+            .wssh-wrap { margin-top:12px; }
+            .wssh-term-shell code { color:inherit; background:rgba(255,255,255,.08); border-color:transparent; }
             .wssh-connect-bar { display:flex; flex-wrap:wrap; gap:8px 10px; align-items:flex-end; margin-bottom:10px; }
             .wssh-connect-bar label { display:block; font-size:11px; margin-bottom:2px; color:var(--wssh-muted); }
             .wssh-key-box { margin:8px 0 10px; padding:10px; border:1px solid var(--wssh-border); border-radius:6px; background:var(--wssh-stripe); }
@@ -92,26 +83,20 @@
             .wssh-dev-results { position:absolute; top:100%; left:0; margin-top:3px; min-width:260px; max-height:240px; overflow-y:auto; background:#1e2430; border:1px solid #3a4457; border-radius:6px; box-shadow:0 8px 22px rgba(0,0,0,.45); z-index:100001; }
             .wssh-dev-results button { display:flex; width:100%; justify-content:space-between; align-items:center; gap:8px; padding:5px 9px; border:0; background:transparent; color:#dce4f0; font-size:11px; text-align:left; cursor:pointer; }
             .wssh-dev-results button:hover { background:#2c3649; }
-            .wssh-table { width:100%; font-size:12px; border-collapse:separate; border-spacing:0; }
-            .wssh-table th { padding:7px 10px; border-bottom:1px solid var(--wssh-border); color:var(--wssh-muted); font-size:11px; text-align:left; }
-            .wssh-table th.text-right { text-align:right; }
-            .wssh-table td { padding:7px 10px; border:0; }
-            .wssh-table tbody tr:nth-child(even) td { background:var(--wssh-stripe); }
-            .wssh-table tbody tr:hover td { background:var(--wssh-hover); }
-            .wssh-table tbody tr td:first-child { border-radius:5px 0 0 5px; }
-            .wssh-table tbody tr td:last-child { border-radius:0 5px 5px 0; }
-            .wssh-settings-card { border:1px solid var(--wssh-border); border-radius:8px; padding:14px 16px; margin-bottom:14px; background:var(--wssh-card); }
-            .wssh-settings-card h4 { margin:0 0 10px; font-size:14px; font-weight:650; }
         </style>
 
         <div class="panel panel-default wssh-wrap">
             <div class="panel-heading wssh-head">
                 <div>
-                    <strong>WebSSH Terminal</strong>
-                    <small class="text-muted" style="margin-left:6px">{{ $device->hostname }}@if($target) · <code>{{ $target['host'] }}:{{ $target['port'] }}</code>@endif</small>
+                    <h3 class="wssh-title"><i class="fa fa-terminal" aria-hidden="true"></i>WebSSH Terminal</h3>
+                    <div class="wssh-sub">
+                        @if($target)<span>SSH target <code>{{ $target['host'] }}:{{ $target['port'] }}</code></span>@endif
+                        @if($deviceOs !== '')<span class="label label-info">{{ $deviceOs }}</span>@endif
+                        @if(!empty($device->hardware))<span class="label label-default">{{ $device->hardware }}</span>@endif
+                    </div>
                 </div>
-                <div style="display:flex;align-items:center;gap:8px">
-                    <span class="wssh-status" data-wssh-status data-state="idle">● Disconnected</span>
+                <div class="wssh-head-actions">
+                    <span class="wssh-status" data-wssh-status data-state="idle">Disconnected</span>
                     @if($auditEnabled)
                         <a href="{{ route('webssh.history') }}" class="btn btn-default btn-xs"><i class="fa fa-history"></i> All sessions</a>
                     @endif
@@ -129,7 +114,7 @@
                 {{-- Terminal pane --}}
                 <div data-wssh-pane="terminal">
                     @if($target === null)
-                        <div class="alert alert-warning">No resolvable management IP or hostname is configured for this device.</div>
+                        @include('webssh::partials.empty-state', ['icon' => 'fa-plug', 'title' => 'No SSH address for this device', 'body' => 'No resolvable management IP or hostname is configured for this device.'])
                     @else
                         <div id="wssh-device-active-banner" class="alert alert-info" style="padding:8px 12px;margin-bottom:10px;font-size:12px" hidden></div>
                         @if($ctxNotes !== '' || $ctxAlerts > 0)
@@ -403,7 +388,7 @@
                     </p>
                     <div id="wssh-history-container">
                         @if(count($history) === 0)
-                            <p class="text-muted">No recorded SSH sessions for this device yet.</p>
+                            @include('webssh::partials.empty-state', ['icon' => 'fa-history', 'title' => 'No SSH sessions yet', 'body' => 'Sessions on this device are listed here after they end.'])
                         @else
                             <div class="table-responsive">
                                 <table class="wssh-table">
@@ -422,6 +407,12 @@
                                     <tbody>
                                         @foreach($history as $row)
                                             @php
+                                                $rowStatus = (string) ($row['status'] ?? '') ?: '—';
+                                                $statusClass = match (true) {
+                                                    str_ends_with($rowStatus, '_error'), $rowStatus === 'admin_killed' => 'label-danger',
+                                                    str_ends_with($rowStatus, '_timeout'), $rowStatus === 'max_duration' => 'label-warning',
+                                                    default => 'label-default',
+                                                };
                                                 $dur = (int) ($row['duration_s'] ?? 0);
                                                 $durLabel = $dur >= 3600
                                                     ? sprintf('%dh %dm', intdiv($dur, 3600), intdiv($dur % 3600, 60))
@@ -439,7 +430,7 @@
                                                 </td>
                                                 <td>{{ $row['auth_method'] ?? '—' }}</td>
                                                 <td class="text-nowrap">{{ $durLabel }}</td>
-                                                <td>{{ $row['status'] ?? '—' }}</td>
+                                                <td><span class="label {{ $statusClass }}">{{ ucfirst(str_replace(['ssh_', '_'], ['SSH ', ' '], $rowStatus)) }}</span></td>
                                                 <td class="text-right text-nowrap">
                                                     @if(!empty($row['has_transcript']) && !empty($row['session_id']))
                                                         <button type="button" class="btn btn-default btn-xs"
@@ -764,6 +755,13 @@
     function clearConnectSecrets() {
         WSSH.clearInputs(['wssh-pass', 'wssh-key', 'wssh-passphrase', 'wssh-saved-passphrase', 'wssh-jump-pass', 'wssh-jump-key', 'wssh-jump-passphrase', 'wssh-jump-saved-passphrase']);
     }
+    function statusBadge(status) {
+        const st = String(status || '—');
+        const cls = /_error$|^admin_killed$/.test(st) ? 'label-danger' : (/_timeout$|^max_duration$/.test(st) ? 'label-warning' : 'label-default');
+        const label = st.replace('ssh_', 'SSH ').replace(/_/g, ' ');
+        const text = label.charAt(0).toUpperCase() + label.slice(1);
+        return `<span class="label ${cls}">${escHtml(text)}</span>`;
+    }
     async function refreshHistory() {
         const container = document.getElementById('wssh-history-container');
         const countEl = document.getElementById('wssh-history-count');
@@ -775,7 +773,7 @@
             const rows = Array.isArray(json.rows) ? json.rows : [];
             if (countEl) countEl.textContent = String(rows.length);
             if (!rows.length) {
-                container.innerHTML = '<p class="text-muted">No recorded SSH sessions for this device yet.</p>';
+                container.innerHTML = '<p class="text-muted">No SSH sessions on this device yet.</p>';
                 return;
             }
             const body = rows.map((r) => {
@@ -792,7 +790,7 @@
                     <td><code>${escHtml((r.host || '') + ':' + (r.port || 22))}</code>${r.jump_host ? '<br><small class="text-muted">via ' + escHtml(r.jump_host) + '</small>' : ''}</td>
                     <td>${escHtml(r.auth_method || '—')}</td>
                     <td class="text-nowrap">${escHtml(fmtDuration(r.duration_s))}</td>
-                    <td>${escHtml(r.status || '—')}</td>
+                    <td>${statusBadge(r.status)}</td>
                     <td class="text-right text-nowrap">${txHtml}</td>
                 </tr>`;
             }).join('');
@@ -1392,7 +1390,7 @@
         if (!activeSession || !statusEl) return;
         const state = activeSession.state;
         statusEl.dataset.state = state;
-        statusEl.textContent = '● ' + activeSession.statusText;
+        statusEl.textContent = activeSession.statusText;
         const active = (state === 'connected' || state === 'connecting');
         btnConnect.hidden = active;
         btnDisconnect.hidden = !active;

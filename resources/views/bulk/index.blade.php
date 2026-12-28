@@ -1,11 +1,12 @@
 @extends('layouts.librenmsv1')
 
 @section('content')
-<div class="container-fluid" style="max-width:1300px;margin:22px auto" data-webssh-bulk-page>
+<div class="container-fluid wssh-ui" style="max-width:1300px;margin:22px auto" data-webssh-bulk-page>
+    @include('webssh::partials.styles')
     <div class="panel panel-default">
-        <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-            <strong><i class="fa fa-tasks"></i> WebSSH — Bulk Command Runner</strong>
-            <div style="display:flex;gap:8px">
+        <div class="panel-heading wssh-head">
+            <h3 class="wssh-title"><i class="fa fa-tasks" aria-hidden="true"></i>WebSSH — Bulk Command Runner</h3>
+            <div class="wssh-head-actions">
                 <a href="{{ route('webssh.history') }}" class="btn btn-default btn-xs"><i class="fa fa-history"></i> Session History</a>
                 <a href="{{ route('webssh.settings.index') }}" class="btn btn-default btn-xs"><i class="fa fa-sliders"></i> My Settings</a>
             </div>
@@ -27,7 +28,7 @@
                             <input id="wssh-bulk-filter" type="search" class="form-control input-sm" placeholder="Filter hostname or OS…" style="flex:1;min-width:140px">
                             <button type="button" id="wssh-bulk-clear-sel" class="btn btn-default btn-xs">Clear</button>
                         </div>
-                        <div id="wssh-bulk-devices" style="max-height:270px;overflow-y:auto;border:1px solid #d7dde6;border-radius:6px;padding:6px 10px;font-size:12px">
+                        <div id="wssh-bulk-devices" style="max-height:270px;overflow-y:auto;border:1px solid var(--wssh-border);border-radius:6px;padding:6px 10px;font-size:12px">
                             @forelse($devices as $dev)
                                 <label class="wssh-bulk-dev-row" data-hostname="{{ strtolower($dev['hostname']) }}" data-os="{{ strtolower($dev['os']) }}" style="display:flex;justify-content:space-between;align-items:center;font-weight:normal;margin:2px 0;cursor:pointer">
                                     <span>
@@ -302,7 +303,7 @@
                 el.open = true;
                 el.dataset.bulkDev = devKey;
                 el.dataset.bulkSig = sig;
-                el.style.cssText = 'border:1px solid #d7dde6;border-radius:6px;margin-bottom:10px;padding:8px 12px';
+                el.style.cssText = 'border:1px solid var(--wssh-border);border-radius:6px;margin-bottom:10px;padding:8px 12px';
                 el.innerHTML = buildRowHtml(r);
                 resultsEl.appendChild(el);
             } else if (el.dataset.bulkSig !== sig) {

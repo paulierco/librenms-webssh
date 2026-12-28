@@ -1,11 +1,12 @@
 @extends('layouts.librenmsv1')
 
 @section('content')
-<div class="container-fluid" style="max-width:1280px;margin:22px auto" data-webssh-hostkeys-page>
+<div class="container-fluid wssh-ui" style="max-width:1280px;margin:22px auto" data-webssh-hostkeys-page>
+    @include('webssh::partials.styles')
     <div class="panel panel-default">
-        <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-            <strong><i class="fa fa-key"></i> WebSSH — Trusted SSH Host Keys &amp; Pending Changes</strong>
-            <div style="display:flex;gap:6px;align-items:center">
+        <div class="panel-heading wssh-head">
+            <h3 class="wssh-title"><i class="fa fa-key" aria-hidden="true"></i>WebSSH — Trusted SSH Host Keys &amp; Pending Changes</h3>
+            <div class="wssh-head-actions">
                 <span class="label {{ !empty($dbEnabled) ? 'label-success' : 'label-default' }}">
                     {{ !empty($dbEnabled) ? 'DB synced' : 'Proxy known_hosts.json' }}
                 </span>
@@ -48,7 +49,7 @@
             </form>
 
             <div class="table-responsive">
-                <table class="table table-striped table-hover">
+                <table class="wssh-table">
                     <thead>
                         <tr>
                             <th>Status</th>
@@ -114,7 +115,7 @@
                                 </td>
                             </tr>
                         @empty
-                            <tr><td colspan="8" class="text-muted">No SSH host keys recorded yet.</td></tr>
+                            <tr><td colspan="8">@include('webssh::partials.empty-state', ['icon' => 'fa-key', 'title' => 'No host keys yet', 'body' => 'Keys appear here after the first connection to a device, or when you scan a host above.'])</td></tr>
                         @endforelse
                     </tbody>
                 </table>

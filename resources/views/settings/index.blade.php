@@ -4,23 +4,12 @@
 @php
     $osLabels = array_merge($osGroups, $registeredOses);
 @endphp
-<div class="container-fluid" style="max-width:1200px;margin:22px auto" data-webssh-settings-page>
-    <style>
-        .wssh-s-wrap { --wssh-border:#e5eaf2; --wssh-card:#fff; --wssh-muted:#68758a; --wssh-stripe:#f6f8fb; --wssh-hover:#edf4fd; }
-        .dark .wssh-s-wrap { --wssh-border:#3e444c; --wssh-card:#2e3338; --wssh-muted:#7a8288; --wssh-stripe:#353a41; --wssh-hover:#3b4450; }
-        .wssh-settings-card { border:1px solid var(--wssh-border); border-radius:8px; padding:14px 16px; margin-bottom:14px; background:var(--wssh-card); }
-        .wssh-settings-card h4 { margin:0 0 10px; font-size:14px; font-weight:650; }
-        .wssh-table { width:100%; font-size:12px; border-collapse:separate; border-spacing:0; }
-        .wssh-table th { padding:7px 10px; border-bottom:1px solid var(--wssh-border); color:var(--wssh-muted); font-size:11px; text-align:left; }
-        .wssh-table th.text-right { text-align:right; }
-        .wssh-table td { padding:7px 10px; border:0; }
-        .wssh-table tbody tr:nth-child(even) td { background:var(--wssh-stripe); }
-        .wssh-table tbody tr:hover td { background:var(--wssh-hover); }
-    </style>
+<div class="container-fluid wssh-ui" style="max-width:1200px;margin:22px auto" data-webssh-settings-page>
+    @include('webssh::partials.styles')
 
-    <div class="panel panel-default wssh-s-wrap">
-        <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-            <strong><i class="fa fa-sliders"></i> WebSSH — My Settings</strong>
+    <div class="panel panel-default">
+        <div class="panel-heading wssh-head">
+            <h3 class="wssh-title"><i class="fa fa-sliders" aria-hidden="true"></i>WebSSH — My Settings</h3>
             @if(!empty($auditEnabled))
                 <a href="{{ route('webssh.history') }}" class="btn btn-default btn-xs"><i class="fa fa-history"></i> Session History</a>
             @endif

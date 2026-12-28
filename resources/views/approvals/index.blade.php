@@ -1,10 +1,11 @@
 @extends('layouts.librenmsv1')
 
 @section('content')
-<div class="container-fluid" style="max-width:1200px;margin:22px auto" data-webssh-approvals-page>
+<div class="container-fluid wssh-ui" style="max-width:1200px;margin:22px auto" data-webssh-approvals-page>
+    @include('webssh::partials.styles')
     <div class="panel panel-default">
-        <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-            <strong><i class="fa fa-shield"></i> WebSSH — Change Approvals &amp; Break-Glass Policy</strong>
+        <div class="panel-heading wssh-head">
+            <h3 class="wssh-title"><i class="fa fa-shield" aria-hidden="true"></i>WebSSH — Change Approvals &amp; Break-Glass Policy</h3>
             <a href="{{ route('webssh.history') }}" class="btn btn-default btn-xs"><i class="fa fa-history"></i> Session History</a>
         </div>
         <div class="panel-body">
@@ -15,7 +16,7 @@
                 Break-glass: <strong>{{ $allowBreakGlass ? 'Allowed (audited)' : 'Disabled' }}</strong>
             </p>
             <div class="table-responsive">
-                <table class="table table-striped table-hover">
+                <table class="wssh-table">
                     <thead>
                         <tr><th>Status</th><th>Device</th><th>Requester</th><th>Reason</th><th>Expires (UTC)</th><th>Reviewer</th><th class="text-right">Action</th></tr>
                     </thead>
@@ -47,7 +48,7 @@
                                 </td>
                             </tr>
                         @empty
-                            <tr><td colspan="7" class="text-muted">No approval requests recorded.</td></tr>
+                            <tr><td colspan="7">@include('webssh::partials.empty-state', ['icon' => 'fa-shield', 'title' => 'No approval requests', 'body' => 'Requests to connect to sensitive devices appear here for review.'])</td></tr>
                         @endforelse
                     </tbody>
                 </table>
