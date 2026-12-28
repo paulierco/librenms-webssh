@@ -121,13 +121,6 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->where('id', '[a-f0-9]{12,24}')
         ->name('webssh.templates.destroy');
 
-    Route::post('/plugin/webssh/snippets', [WebSshPreferencesController::class, 'storeSnippet'])
-        ->name('webssh.snippets.store');
-
-    Route::delete('/plugin/webssh/snippets/{id}', [WebSshPreferencesController::class, 'destroySnippet'])
-        ->where('id', '[a-f0-9]{12,24}')
-        ->name('webssh.snippets.destroy');
-
     Route::post('/plugin/webssh/keys', [WebSshPreferencesController::class, 'storeKey'])
         ->middleware('throttle:30,1')
         ->name('webssh.keys.store');

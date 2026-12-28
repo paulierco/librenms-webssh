@@ -4,9 +4,6 @@
 <x-device.page :device="$device">
 @php
     $target = $data['target'] ?? null;
-    $snippets = $data['snippets'] ?? [];
-    $customSnippets = $data['customSnippets'] ?? [];
-    $allUserSnippets = $data['allUserSnippets'] ?? [];
     $userSettings = $data['userSettings'] ?? \LibreNMS\Plugins\WebSsh\Services\UserPreferences::defaults();
     $customTheme = $data['customTheme'] ?? null;
     $osUsernames = $data['osUsernames'] ?? [];
@@ -63,13 +60,6 @@
             .wssh-term-shell.is-fullscreen { position:fixed; inset:0; z-index:99999; border:0; border-radius:0; display:flex; flex-direction:column; box-shadow:none; }
             .wssh-term-bar { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; padding:7px 12px; background:#1e2430; border-bottom:1px solid #2b3240; color:#c8d3e3; font-size:12px; }
             .wssh-term-bar-actions { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
-            .wssh-more-wrap { position:relative; display:inline-block; }
-            .wssh-more-menu { position:absolute; top:100%; right:0; margin-top:4px; min-width:190px; padding:6px; background:#1e2430; border:1px solid #3a4457; border-radius:6px; box-shadow:0 10px 24px rgba(0,0,0,.45); z-index:100002; display:flex; flex-direction:column; gap:4px; }
-            .wssh-more-menu[hidden] { display:none!important; }
-            .wssh-more-menu .btn { width:100%; text-align:left; background:#252d3d; border-color:#3a4457; color:#dce4f0; }
-            .wssh-more-menu .btn:hover { background:#2f3a4f; color:#fff; }
-            .wssh-more-row { display:flex; gap:4px; }
-            .wssh-more-row .btn { text-align:center; }
             .wssh-search-bar { display:flex; flex-wrap:wrap; gap:6px; align-items:center; padding:6px 12px; background:#1a202c; border-bottom:1px solid #2b3240; color:#c8d3e3; font-size:12px; }
             .wssh-search-bar[hidden] { display:none!important; }
             .wssh-search-bar input { background:#151921; color:#dce4f0; border:1px solid #3a4457; border-radius:4px; padding:3px 8px; font-size:12px; width:220px; }
@@ -355,37 +345,15 @@
                                     <span class="wssh-toast" id="wssh-toast" aria-live="polite"></span>
                                 </span>
                                 <div class="wssh-term-bar-actions">
-                                    <select id="wssh-snippet" class="form-control input-sm" style="height:26px;padding:2px 6px;font-size:11px;width:auto;background:#151921;color:#d6e0f0;border-color:#3a4457" title="Send a quick diagnostic command">
-                                        <option value="">Quick commands…</option>
-                                        <optgroup id="wssh-custom-optgroup" label="My custom commands" @if(count($customSnippets) === 0) hidden @endif>
-                                            @foreach($customSnippets as $snip)
-                                                <option value="{{ $snip['command'] }}" data-custom-id="{{ $snip['id'] }}">{{ $snip['label'] }} — {{ $snip['command'] }}</option>
-                                            @endforeach
-                                        </optgroup>
-                                        @if(count($snippets) > 0)
-                                            <optgroup label="Built-in OS commands">
-                                                @foreach($snippets as $snip)
-                                                    <option value="{{ $snip['command'] }}">{{ $snip['label'] }} — {{ $snip['command'] }}</option>
-                                                @endforeach
-                                            </optgroup>
-                                        @endif
-                                    </select>
                                     <button type="button" class="btn btn-default btn-xs" id="wssh-search-toggle" title="Find in terminal (Ctrl+F)"><i class="fa fa-search"></i></button>
+                                    <button type="button" class="btn btn-default btn-xs" id="wssh-copy-toggle" aria-pressed="{{ !empty($userSettings['copy_on_select']) ? 'true' : 'false' }}" title="Automatically copy highlighted terminal text">Copy-on-select: {{ !empty($userSettings['copy_on_select']) ? 'On' : 'Off' }}</button>
+                                    <button type="button" class="btn btn-default btn-xs" id="wssh-paste" title="Paste clipboard into terminal"><i class="fa fa-clipboard"></i> Paste</button>
+                                    <button type="button" class="btn btn-default btn-xs" id="wssh-font-dec" title="Decrease font size">A−</button>
+                                    <button type="button" class="btn btn-default btn-xs" id="wssh-font-inc" title="Increase font size">A+</button>
                                     <button type="button" class="btn btn-default btn-xs" id="wssh-sftp-toggle" hidden title="Browse / transfer files over SFTP"><i class="fa fa-folder-open"></i> Files</button>
-                                    <div class="wssh-more-wrap">
-                                        <button type="button" class="btn btn-default btn-xs" id="wssh-more-toggle" title="More terminal actions (font size, paste, copy-on-select, log, clear, fullscreen)"><i class="fa fa-ellipsis-h"></i></button>
-                                        <div class="wssh-more-menu" id="wssh-more-menu" hidden>
-                                            <div class="wssh-more-row">
-                                                <button type="button" class="btn btn-default btn-xs" id="wssh-font-dec" data-keep-menu-open title="Decrease font size">A−</button>
-                                                <button type="button" class="btn btn-default btn-xs" id="wssh-font-inc" data-keep-menu-open title="Increase font size">A+</button>
-                                            </div>
-                                            <button type="button" class="btn btn-default btn-xs" id="wssh-copy-toggle" data-keep-menu-open aria-pressed="{{ !empty($userSettings['copy_on_select']) ? 'true' : 'false' }}" title="Automatically copy highlighted terminal text">Copy-on-select: {{ !empty($userSettings['copy_on_select']) ? 'On' : 'Off' }}</button>
-                                            <button type="button" class="btn btn-default btn-xs" id="wssh-paste" title="Paste clipboard into terminal"><i class="fa fa-clipboard"></i> Paste</button>
-                                            <button type="button" class="btn btn-default btn-xs" id="wssh-clear" title="Clear screen"><i class="fa fa-eraser"></i> Clear screen</button>
-                                            <button type="button" class="btn btn-default btn-xs" id="wssh-download" title="Download current terminal output"><i class="fa fa-download"></i> Download log</button>
-                                            <button type="button" class="btn btn-default btn-xs" id="wssh-fullscreen" title="Toggle fullscreen"><i class="fa fa-arrows-alt"></i> Fullscreen</button>
-                                        </div>
-                                    </div>
+                                    <button type="button" class="btn btn-default btn-xs" id="wssh-clear" title="Clear screen">Clear</button>
+                                    <button type="button" class="btn btn-default btn-xs" id="wssh-download" title="Download current terminal output"><i class="fa fa-download"></i> Log</button>
+                                    <button type="button" class="btn btn-default btn-xs" id="wssh-fullscreen" title="Toggle fullscreen"><i class="fa fa-arrows-alt"></i></button>
                                     <button type="button" class="btn btn-primary btn-xs" id="wssh-bar-reconnect" hidden title="Reconnect SSH session"><i class="fa fa-refresh"></i> Reconnect</button>
                                     <button type="button" class="btn btn-danger btn-xs" id="wssh-bar-disconnect" hidden title="Disconnect SSH session"><i class="fa fa-power-off"></i> Disconnect</button>
                                 </div>
@@ -494,7 +462,7 @@
                 </div>
                 @endif
 
-                {{-- Per-user settings & custom quick commands pane --}}
+                {{-- Per-user settings pane --}}
                 <div data-wssh-pane="settings" hidden>
                     <div class="wssh-settings-card">
                         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:4px">
@@ -597,65 +565,6 @@
                                         </tr>
                                     @empty
                                         <tr data-osuser-empty><td colspan="3" class="text-muted">No per-OS username rules saved yet.</td></tr>
-                                    @endforelse
-                                </tbody>
-                            </table>
-                        </div>
-                    </div>
-
-                    <div class="wssh-settings-card">
-                        <h4>My custom quick commands</h4>
-                        <p class="text-muted" style="font-size:12px;margin-bottom:10px">Personal commands appear at the top of the <strong>Quick commands…</strong> dropdown for matching device OS types.</p>
-                        <form id="wssh-snippet-form" class="form-inline" style="display:flex;flex-wrap:wrap;gap:8px 10px;align-items:flex-end;margin-bottom:12px">
-                            <div class="form-group">
-                                <label for="wssh-snip-label" style="display:block;font-size:11px">Label</label>
-                                <input id="wssh-snip-label" type="text" class="form-control input-sm" maxlength="64" placeholder="e.g. Check BGP" required style="width:160px">
-                            </div>
-                            <div class="form-group">
-                                <label for="wssh-snip-cmd" style="display:block;font-size:11px">Command (multi-line &amp; <code>@{{var}}</code> supported)</label>
-                                <textarea id="wssh-snip-cmd" class="form-control input-sm" rows="1" maxlength="1024" placeholder="e.g. show interface @{{port}}" required style="width:320px;height:30px;min-height:30px;resize:vertical"></textarea>
-                            </div>
-                            <div class="form-group">
-                                <label for="wssh-snip-os" style="display:block;font-size:11px">Applies to OS</label>
-                                <select id="wssh-snip-os" class="form-control input-sm">
-                                    <option value="all">All devices</option>
-                                    @if(count($registeredOses) > 0)
-                                        <optgroup label="Registered LibreNMS device OSes">
-                                            @foreach($registeredOses as $osSlug => $osLabel)
-                                                <option value="{{ $osSlug }}" @selected($deviceOs !== '' && $deviceOs === $osSlug)>{{ $osLabel }}</option>
-                                            @endforeach
-                                        </optgroup>
-                                    @endif
-                                    <optgroup label="OS families (all variants)">
-                                        @foreach($osGroups as $osKey => $osLabel)
-                                            @if($osKey !== 'all')
-                                                <option value="{{ $osKey }}">{{ $osLabel }}</option>
-                                            @endif
-                                        @endforeach
-                                    </optgroup>
-                                </select>
-                            </div>
-                            <button type="submit" class="btn btn-primary btn-sm"><i class="fa fa-plus"></i> Add command</button>
-                            <span id="wssh-snip-msg" class="text-danger" style="font-size:12px"></span>
-                        </form>
-
-                        <div class="table-responsive">
-                            <table class="wssh-table" id="wssh-custom-snippets-table">
-                                <thead>
-                                    <tr><th>Label</th><th>Command</th><th>OS group</th><th class="text-right">Action</th></tr>
-                                </thead>
-                                <tbody>
-                                    @forelse($allUserSnippets as $snip)
-                                        <tr data-snippet-row="{{ $snip['id'] }}">
-                                            <td>{{ $snip['label'] }}</td>
-                                            <td><code>{{ $snip['command'] }}</code></td>
-                                            <td>{{ $osLabels[$snip['os']] ?? $snip['os'] }}</td>
-                                            <td class="text-right">
-                                                <button type="button" class="btn btn-danger btn-xs" data-wssh-del-snippet="{{ $snip['id'] }}">Delete</button>
-                                            </td>
-                                        </tr>
-                                    @empty
-                                        <tr data-snippet-empty><td colspan="4" class="text-muted">No custom quick commands saved yet.</td></tr>
                                     @endforelse
                                 </tbody>
                             </table>
@@ -794,7 +703,7 @@
 <script src="{{ route('webssh.asset', ['file' => 'xterm-addon-search.min.js']) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'webssh-common.js']) }}?v=0.16.0"></script>
 <script src="{{ route('webssh.asset', ['file' => 'webssh-core.js']) }}?v=0.19.0"></script>
-<script src="{{ route('webssh.asset', ['file' => 'webssh-terminal.js']) }}?v=0.25.0"></script>
+<script src="{{ route('webssh.asset', ['file' => 'webssh-terminal.js']) }}?v=0.27.0"></script>
 <script>
 (function () {
     'use strict';
@@ -806,8 +715,6 @@
     const historyUrl = @json(route('device.webssh.history', ['device' => $device->device_id]));
     const transcriptBaseUrl = @json(url('/plugin/webssh/history'));
     const saveSettingsUrl = @json(route('webssh.settings.save'));
-    const storeSnippetUrl = @json(route('webssh.snippets.store'));
-    const deleteSnippetBaseUrl = @json(url('/plugin/webssh/snippets'));
     const storeKeyUrl = @json(route('webssh.keys.store'));
     const deleteKeyBaseUrl = @json(url('/plugin/webssh/keys'));
     const storeJumpUrl = @json(route('webssh.jumps.store'));
@@ -939,8 +846,6 @@
     const jumpSavedKeyWrap = root.querySelector('[data-wssh-jump-saved-key-wrap]');
     const jumpSavedPassWrap = root.querySelector('[data-wssh-jump-saved-pass-wrap]');
     const jumpSavedKeySelect = document.getElementById('wssh-jump-saved-key');
-    const snippetSelect = document.getElementById('wssh-snippet');
-    const customOptGroup = document.getElementById('wssh-custom-optgroup');
     const shellEl = document.getElementById('wssh-shell');
     const userInput = document.getElementById('wssh-user');
     const toastEl = document.getElementById('wssh-toast');
@@ -1114,69 +1019,6 @@
             });
             if (!resp.ok) return;
             document.querySelector('[data-osuser-row="' + cssEsc(os) + '"]')?.remove();
-        } catch (err) {}
-    });
-
-    // Custom quick commands add/delete.
-    document.getElementById('wssh-snippet-form')?.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const msgEl = document.getElementById('wssh-snip-msg');
-        msgEl.textContent = '';
-        const label = document.getElementById('wssh-snip-label').value.trim();
-        const command = document.getElementById('wssh-snip-cmd').value.trim();
-        const os = document.getElementById('wssh-snip-os').value;
-        try {
-            const resp = await fetch(storeSnippetUrl, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
-                body: JSON.stringify({ label, command, os }),
-            });
-            const data = await resp.json();
-            if (!resp.ok || !data.snippet) throw new Error(data.error || 'Could not save command');
-            const snip = data.snippet;
-            document.getElementById('wssh-snip-label').value = '';
-            document.getElementById('wssh-snip-cmd').value = '';
-
-            const tbody = document.querySelector('#wssh-custom-snippets-table tbody');
-            tbody?.querySelector('[data-snippet-empty]')?.remove();
-            const tr = document.createElement('tr');
-            tr.dataset.snippetRow = snip.id;
-            tr.innerHTML = `<td>${escHtml(snip.label)}</td><td><code>${escHtml(snip.command)}</code></td><td>${escHtml(osGroupLabels[snip.os] || snip.os)}</td><td class="text-right"><button type="button" class="btn btn-danger btn-xs" data-wssh-del-snippet="${escHtml(snip.id)}">Delete</button></td>`;
-            tbody?.appendChild(tr);
-
-            const matchesCurrentOs = snip.os === 'all'
-                || (deviceOs !== '' && snip.os === deviceOs)
-                || (snip.os === 'routeros' && (deviceOs.includes('routeros') || deviceOs.includes('mikrotik')))
-                || (snip.os === 'aos' && (deviceOs.startsWith('aos') || deviceOs.includes('alcatel') || deviceOs.includes('omniswitch')))
-                || (snip.os === 'ios' && (['ios', 'iosxe', 'iosxr', 'nxos', 'cisco'].includes(deviceOs) || deviceOs.startsWith('ios')))
-                || (snip.os === 'junos' && deviceOs.includes('junos'))
-                || (snip.os === 'linux' && ['linux', 'ubuntu', 'debian', 'centos', 'rhel', 'proxmox', 'freebsd'].includes(deviceOs));
-            if (customOptGroup && matchesCurrentOs) {
-                customOptGroup.hidden = false;
-                const opt = document.createElement('option');
-                opt.value = snip.command;
-                opt.dataset.customId = snip.id;
-                opt.textContent = snip.label + ' — ' + snip.command;
-                customOptGroup.appendChild(opt);
-            }
-        } catch (err) {
-            msgEl.textContent = err.message || 'Failed to add command';
-        }
-    });
-
-    document.getElementById('wssh-custom-snippets-table')?.addEventListener('click', async (e) => {
-        const btn = e.target.closest ? e.target.closest('[data-wssh-del-snippet]') : null;
-        if (!btn) return;
-        const id = btn.dataset.wsshDelSnippet;
-        try {
-            const resp = await fetch(deleteSnippetBaseUrl + '/' + encodeURIComponent(id), {
-                method: 'DELETE',
-                headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
-            });
-            if (!resp.ok) return;
-            document.querySelector('[data-snippet-row="' + cssEsc(id) + '"]')?.remove();
-            customOptGroup?.querySelector('[data-custom-id="' + cssEsc(id) + '"]')?.remove();
-            if (customOptGroup && customOptGroup.children.length === 0) customOptGroup.hidden = true;
         } catch (err) {}
     });
 
@@ -1889,29 +1731,6 @@
         URL.revokeObjectURL(a.href);
     });
 
-    // Parameterized & multi-line Quick Commands.
-    snippetSelect?.addEventListener('change', () => {
-        let cmd = snippetSelect.value;
-        snippetSelect.value = '';
-        if (!cmd || !activeSession || !activeSession.ws || activeSession.ws.readyState !== WebSocket.OPEN) return;
-        const vars = Array.from(new Set(Array.from(cmd.matchAll(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g)).map((m) => m[1])));
-        for (const v of vars) {
-            const val = window.prompt('Enter value for ' + v + ':');
-            if (val === null) return;
-            cmd = cmd.replaceAll(new RegExp('\\{\\{\\s*' + v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*\\}\\}', 'g'), val);
-        }
-        const lines = cmd.replace(/\r\n/g, '\n').split('\n').filter((l) => l.length > 0);
-        if (!lines.length) return;
-        const payloadCmd = lines.join('\n');
-        if (dangerGuard && DANGER_CMD_RE.test(payloadCmd)) {
-            if (!window.confirm('SAFETY GUARD: This Quick Command contains a potentially destructive command:\n\n' + payloadCmd + '\n\nSend to ' + activeSession.hostname + '?')) {
-                return;
-            }
-        }
-        activeSession.ws.send(JSON.stringify({ type: 'input', data: payloadCmd + '\n' }));
-        activeSession.term.focus();
-    });
-
     function doDisconnect() {
         if (!activeSession) return;
         if (activeSession.ws) { activeSession.ws.close(); activeSession.ws = null; }
@@ -2336,10 +2155,6 @@
         }
     });
 
-    window.WebSshTerminal.initOverflowMenu(
-        document.getElementById('wssh-more-toggle'),
-        document.getElementById('wssh-more-menu')
-    );
     hkBadge?.addEventListener('click', () => {
         const fp = activeSession && activeSession.hostKeyFp;
         if (fp) copyTextFallback(fp).then((ok) => { if (ok) flashToast('Fingerprint copied'); });

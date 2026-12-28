@@ -36,22 +36,12 @@ final class SettingsTemplates
             ];
         }
 
-        $snipOut = [];
-        foreach ($prefs->getSnippets($user) as $s) {
-            $snipOut[] = [
-                'label' => $s['label'],
-                'command' => $s['command'],
-                'os' => $s['os'],
-            ];
-        }
-
         return [
             'schema' => self::SCHEMA,
             'exported_at' => gmdate('c'),
             'settings' => $prefs->getSettings($user),
             'custom_theme' => $prefs->getCustomTheme($user),
             'os_usernames' => $prefs->getOsUsernames($user),
-            'snippets' => $snipOut,
             'jump_hosts' => $jumpOut,
         ];
     }
@@ -64,7 +54,6 @@ final class SettingsTemplates
      *   settings:array<string, mixed>,
      *   custom_theme:array<string, mixed>|null,
      *   os_usernames:list<array{os:string,mode:string,username:string}>,
-     *   snippets:list<array{id:string,label:string,command:string,os:string}>,
      *   jump_hosts:list<array<string, mixed>>
      * }
      */
@@ -98,21 +87,6 @@ final class SettingsTemplates
         }
         $osUsernames = array_slice($osUsernames, 0, UserPreferences::MAX_OS_USERNAMES);
 
-        $snippets = [];
-        if (is_array($input['snippets'] ?? null)) {
-            foreach ($input['snippets'] as $item) {
-                if (! is_array($item)) {
-                    continue;
-                }
-                try {
-                    $snippets[] = UserPreferences::validateSnippet($item);
-                } catch (InvalidArgumentException) {
-                    continue;
-                }
-            }
-        }
-        $snippets = array_slice($snippets, 0, UserPreferences::MAX_SNIPPETS);
-
         $jumpHosts = [];
         if (is_array($input['jump_hosts'] ?? null)) {
             foreach ($input['jump_hosts'] as $item) {
@@ -133,7 +107,6 @@ final class SettingsTemplates
             'settings' => $settings,
             'custom_theme' => UserPreferences::validateCustomTheme($input['custom_theme'] ?? null),
             'os_usernames' => $osUsernames,
-            'snippets' => $snippets,
             'jump_hosts' => $jumpHosts,
         ];
     }
@@ -141,7 +114,7 @@ final class SettingsTemplates
     /**
      * Apply a validated bundle to a user's LibreNMS preferences ('merge' or 'replace').
      *
-     * @return array{os_usernames:int,snippets:int,jump_hosts:int}
+     * @return array{os_usernames:int,jump_hosts:int}
      */
     public function applyBundle(
         User $user,
@@ -170,34 +143,9 @@ final class SettingsTemplates
             $finalOsCount = count($prefs->getOsUsernames($user));
         }
 
-        // 3. Custom quick commands.
-        if ($replace) {
-            UserPref::setPref($user, UserPreferences::SNIPPETS_KEY, $bundle['snippets']);
-            $finalSnipCount = count($bundle['snippets']);
-        } else {
-            $existing = $prefs->getSnippets($user);
-            $keys = [];
-            foreach ($existing as $s) {
-                $keys[$s['os'].'|'.$s['label'].'|'.$s['command']] = true;
-            }
-            foreach ($bundle['snippets'] as $s) {
-                $k = $s['os'].'|'.$s['label'].'|'.$s['command'];
-                if (! isset($keys[$k]) && count($existing) < UserPreferences::MAX_SNIPPETS) {
-                    $keys[$k] = true;
-                    $existing[] = UserPreferences::validateSnippet([
-                        'label' => $s['label'],
-                        'command' => $s['command'],
-                        'os' => $s['os'],
-                    ]);
-                }
-            }
-            UserPref::setPref($user, UserPreferences::SNIPPETS_KEY, $existing);
-            $finalSnipCount = count($existing);
-        }
-
-        // 4. Personal jump hosts (if enabled).
+        // 3. Personal jump hosts (if enabled).
         $finalJumpCount = 0;
-        if (config('webssh.allow_user_jump_hosts', true)) {
+        if (config('webssh.allow_user_jump_hosts', false)) {
             if ($replace) {
                 $stored = [];
                 foreach ($bundle['jump_hosts'] as $jh) {
@@ -233,7 +181,6 @@ final class SettingsTemplates
 
         return [
             'os_usernames' => $finalOsCount,
-            'snippets' => $finalSnipCount,
             'jump_hosts' => $finalJumpCount,
         ];
     }

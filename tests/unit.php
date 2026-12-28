@@ -7,7 +7,6 @@ require_once __DIR__.'/../src/Services/WebSshPolicy.php';
 require_once __DIR__.'/../src/Services/AdhocPolicyStore.php';
 require_once __DIR__.'/../src/Services/TargetResolver.php';
 require_once __DIR__.'/../src/Services/TicketSigner.php';
-require_once __DIR__.'/../src/Services/CommandSnippets.php';
 require_once __DIR__.'/../src/Services/AuditLogReader.php';
 require_once __DIR__.'/../src/Services/UserPreferences.php';
 require_once __DIR__.'/../src/Services/KeyVault.php';
@@ -20,7 +19,6 @@ require_once __DIR__.'/../src/Services/TroubleshootingPlaybooks.php';
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\AdhocPolicyStore;
 use LibreNMS\Plugins\WebSsh\Services\AuditLogReader;
-use LibreNMS\Plugins\WebSsh\Services\CommandSnippets;
 use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
 use LibreNMS\Plugins\WebSsh\Services\KeyVault;
 use LibreNMS\Plugins\WebSsh\Services\SessionInitProfiles;
@@ -115,12 +113,6 @@ try {
     ok(true, 'expired ticket rejected');
 }
 
-// 4. CommandSnippets.
-$ros = CommandSnippets::forOs('routeros');
-$aos = CommandSnippets::forOs('aos8');
-ok(str_contains($ros[0]['command'], '/system') && str_contains($aos[1]['command'], 'show interfaces status'),
-    'OS-aware command snippets resolve for MikroTik and OmniSwitch');
-
 // 5. AuditLogReader + path traversal guard.
 $tmp = sys_get_temp_dir().'/wssh-test-'.bin2hex(random_bytes(4));
 mkdir($tmp.'/transcripts', 0750, true);
@@ -176,31 +168,15 @@ ok($normSettings['default_username'] === 'opsadmin' && $normSettings['font_size'
     && $normSettings['theme'] === 'solarized-dark' && $normSettings['copy_on_select'] === false,
     'UserPreferences::normalizeSettings clamps font size and validates theme/username');
 
-$sAll = UserPreferences::validateSnippet(['label' => 'Ping', 'command' => 'ping 1.1.1.1', 'os' => 'all']);
-$sRos = UserPreferences::validateSnippet(['label' => 'BGP', 'command' => '/routing bgp session print', 'os' => 'routeros']);
-$sAos = UserPreferences::validateSnippet(['label' => 'LAG', 'command' => 'show linkagg', 'os' => 'aos']);
-$forRos = UserPreferences::snippetsForOs([$sAll, $sRos, $sAos], 'routeros');
-ok(count($forRos) === 2 && $forRos[0]['label'] === 'Ping' && $forRos[1]['label'] === 'BGP',
-    'UserPreferences::snippetsForOs matches All + matching OS group only');
-
-$sMulti = UserPreferences::validateSnippet(['label' => 'Multi', 'command' => "line1\nline2", 'os' => 'all']);
-ok($sMulti['command'] === "line1\nline2", 'multi-line snippet accepted (up to 10 lines)');
-try {
-    UserPreferences::validateSnippet(['label' => 'TooMany', 'command' => implode("\n", range(1, 11)), 'os' => 'all']);
-    ok(false, 'snippet with >10 lines rejected');
-} catch (InvalidArgumentException) {
-    ok(true, 'snippet with >10 lines rejected');
-}
-
 // 8. v0.2.0 / v0.3.0 UI structural checks.
 $blade = (string) file_get_contents(__DIR__.'/../resources/views/device/tabs/webssh.blade.php');
 $modalBlade = (string) file_get_contents(__DIR__.'/../resources/views/partials/transcript-modal.blade.php');
 ok(str_contains($blade, 'wssh-bar-disconnect') && str_contains($blade, 'wssh-search-bar')
     && str_contains($blade, 'wssh-copy-toggle') && str_contains($blade, 'wssh-paste')
     && str_contains($blade, 'beforeunload') && str_contains($blade, 'wssh-prefs-form')
-    && str_contains($blade, 'wssh-snippet-form') && str_contains($blade, 'wssh-timer')
+    && str_contains($blade, 'wssh-timer')
     && str_contains($modalBlade, 'wssh-transcript-modal'),
-    'v0.3.0 UI controls present (My settings, custom quick commands, themes, timer, live history, transcript modal)');
+    'v0.3.0 UI controls present (My settings, themes, timer, live history, transcript modal)');
 
 // 9. v0.4.0: KeyVault AES-256-GCM encryption, AAD binding, and key validation.
 $fakePem = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmU=\n-----END OPENSSH PRIVATE KEY-----";
@@ -252,15 +228,10 @@ ok(($resolvedMapped['jump'] ?? '') === 'global:dc1', 'TargetResolver picks up de
 ok(str_contains($blade, 'wssh-jump') && str_contains($blade, 'wssh-jump-form') && str_contains($blade, 'wssh-jump-same'),
     'v0.5.0 Jump Host selector, credentials panel, and My jump hosts manager present');
 
-// 11. v0.5.1: Arbitrary registered LibreNMS device OS matching in custom quick commands.
-$sForti = UserPreferences::validateSnippet(['label' => 'Forti status', 'command' => 'get system status', 'os' => 'fortigate']);
-ok($sForti['os'] === 'fortigate', 'UserPreferences::validateSnippet accepts arbitrary LibreNMS OS slugs');
-$forForti = UserPreferences::snippetsForOs([$sAll, $sRos, $sForti], 'fortigate');
-ok(count($forForti) === 2 && $forForti[1]['label'] === 'Forti status',
-    'UserPreferences::snippetsForOs matches exact LibreNMS device OS slug');
+// 11. v0.5.1: Registered LibreNMS device OS list includes current device OS.
 $regList = (new UserPreferences())->registeredOsList('fortigate');
 ok(isset($regList['fortigate']), 'UserPreferences::registeredOsList includes current device OS');
-ok(str_contains($blade, 'Registered LibreNMS device OSes'), 'v0.5.1 registered OS optgroup present in quick command form');
+ok(str_contains($blade, 'Registered LibreNMS device OSes'), 'v0.5.1 registered OS optgroup present in OS username form');
 
 // 12. v0.5.2: Per-OS & per-device SSH username resolution rules.
 $rAos = UserPreferences::validateOsUsernameRule(['os' => 'aos', 'mode' => 'librenms']);
@@ -297,12 +268,11 @@ $sampleBundle = [
     'schema' => SettingsTemplates::SCHEMA,
     'settings' => ['theme' => 'solarized-dark', 'font_size' => 14, 'copy_on_select' => true, 'default_username' => ''],
     'os_usernames' => [['os' => 'aos', 'mode' => 'librenms'], ['os' => 'linux', 'mode' => 'custom', 'username' => 'root']],
-    'snippets' => [['label' => 'BGP', 'command' => 'show ip bgp summary', 'os' => 'aos']],
     'jump_hosts' => [['name' => 'DC1', 'host' => '10.0.0.1', 'port' => 22, 'username' => 'netops']],
 ];
 $validatedBundle = SettingsTemplates::validateBundle($sampleBundle);
-ok(count($validatedBundle['os_usernames']) === 2 && count($validatedBundle['snippets']) === 1 && count($validatedBundle['jump_hosts']) === 1,
-    'SettingsTemplates::validateBundle validates settings, OS rules, snippets, and jump hosts');
+ok(count($validatedBundle['os_usernames']) === 2 && count($validatedBundle['jump_hosts']) === 1,
+    'SettingsTemplates::validateBundle validates settings, OS rules, and jump hosts');
 $savedTpl = $tplSvc->saveTemplate('NetOps Standard', 'RADIUS + switch commands', 'admin', $sampleBundle, $tplFile);
 $listedTpls = $tplSvc->listTemplates($tplFile);
 ok(count($listedTpls) === 1 && $listedTpls[0]['name'] === 'NetOps Standard' && $tplSvc->findTemplate($savedTpl['id'], $tplFile) !== null,
@@ -575,9 +545,7 @@ ok($blockedPort, 'v0.15.0 AdhocPolicyStore rejects disallowed TCP ports');
 ok(str_contains($settingsBlade, 'wssh-adhoc-policy-form') && str_contains($wsBlade, 'wssh-ws-adhoc-btn'),
     'v0.15.0 Admin Ad-hoc Policy settings card and Workspace Quick Connect button present');
 
-// 25. v0.15.1: F1/F2 fixes, S1 port allowlist, S2 bulk gate, IPv4-mapped loopback block, R2/R3/R5 hygiene.
-ok(str_contains($wsBlade, "cmd.split('@{{' + v + '}}')") && ! str_contains($wsBlade, "cmd.split('{{' + v + '}}')"),
-    'v0.15.1 F1 workspace quick-command substitution escapes Blade braces');
+// 25. v0.15.1: F2 fixes, S1 port allowlist, S2 bulk gate, IPv4-mapped loopback block, R2/R3/R5 hygiene.
 ok(str_contains($wsBlade, "msg.type === 'sftp_file'") && str_contains($wsBlade, "msg.type === 'sftp_uploaded'")
     && ! str_contains($wsBlade, "msg.type === 'sftp_download'") && ! str_contains($wsBlade, "msg.type === 'sftp_upload_ok'"),
     'v0.15.1 F2 workspace SFTP handlers match proxy message types');
@@ -1074,23 +1042,31 @@ ok(str_contains($bulkCtrlSrc, "WebSshPolicy::allows(\$user, 'bulk')")
     && is_file($repoRoot.'/SECURITY.md'),
     'v0.24.0 policy enforcement, shared Ctrl-C cancel, 80-char snapshot label, LICENSE, and SECURITY.md present');
 
-// 35. v0.25.0 shared terminal module, toolbar overflow menu, compact host-key badge, and integration test harness
+// 35. v0.25.0/v0.26.0 shared terminal module, compact host-key badge, Quick Commands removed, inline toolbar buttons restored
+$bulkBladeSrc = (string) file_get_contents($repoRoot.'/resources/views/bulk/index.blade.php');
 ok(str_contains($assetCtrlSrc, "'webssh-terminal.js'")
     && str_contains($termJsSrc, 'formatHostKeyBadge')
-    && str_contains($termJsSrc, 'initOverflowMenu')
     && str_contains($termJsSrc, 'handleTerminalData')
     && str_contains($tabBladeSrc, 'webssh-terminal.js')
-    && str_contains($tabBladeSrc, 'id="wssh-more-toggle"')
-    && str_contains($tabBladeSrc, 'id="wssh-more-menu"')
     && str_contains($tabBladeSrc, 'WebSshTerminal.handleTerminalData')
     && str_contains($tabBladeSrc, 'WebSshTerminal.formatHostKeyBadge')
     && str_contains($wsBlade, 'webssh-terminal.js')
-    && str_contains($wsBlade, 'id="wssh-ws-more-btn"')
-    && str_contains($wsBlade, 'id="wssh-ws-more-menu"')
     && str_contains($wsBlade, 'WebSshTerminal.handleTerminalData')
     && str_contains($wsBlade, 'WebSshTerminal.formatHostKeyBadge')
-    && is_file($repoRoot.'/tests/integration.php'),
-    'v0.25.0 shared webssh-terminal.js module, overflow menus, compact host-key badge, and tests/integration.php present');
+    && is_file($repoRoot.'/tests/integration.php')
+    && ! is_file($repoRoot.'/src/Services/CommandSnippets.php')
+    && ! str_contains($tabBladeSrc, 'wssh-snippet')
+    && ! str_contains($tabBladeSrc, 'wssh-more-toggle')
+    && ! str_contains($wsBlade, 'wssh-ws-snippets')
+    && ! str_contains($wsBlade, 'wssh-ws-more-btn')
+    && ! str_contains($settingsBlade, 'wssh-snippet-form')
+    && ! str_contains($bulkBladeSrc, 'wssh-bulk-snip')
+    && str_contains($tabBladeSrc, 'id="wssh-font-dec"')
+    && str_contains($tabBladeSrc, 'id="wssh-paste"')
+    && str_contains($tabBladeSrc, 'id="wssh-clear"')
+    && str_contains($tabBladeSrc, 'id="wssh-download"')
+    && str_contains($tabBladeSrc, 'id="wssh-fullscreen"'),
+    'v0.27.0 Quick Commands completely removed, inline terminal toolbar restored, and shared webssh-terminal.js intact');
 
 // 36. v0.26.0: command chaining, fail-closed sensitive lookup, canary auth detection, unified menu/view policies, and Workspace Share modal/ARIA.
 $allowPol26 = ['role' => 'readonly', 'allow' => '^(show|ping)\\b', 'deny' => ''];

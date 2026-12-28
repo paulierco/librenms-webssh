@@ -98,14 +98,6 @@
                         <div style="margin-bottom:10px">
                             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
                                 <label for="wssh-bulk-cmd" style="font-size:11px;margin:0">Command to execute</label>
-                                @if(count($snippets) > 0)
-                                    <select id="wssh-bulk-snip" class="form-control input-sm" style="height:24px;padding:1px 6px;font-size:11px;width:auto">
-                                        <option value="">Insert my quick command…</option>
-                                        @foreach($snippets as $snip)
-                                            <option value="{{ $snip['command'] }}">{{ $snip['label'] }}</option>
-                                        @endforeach
-                                    </select>
-                                @endif
                             </div>
                             <textarea id="wssh-bulk-cmd" class="form-control input-sm" rows="3" maxlength="1024" placeholder="e.g. show version  or  uname -a" required></textarea>
                             <input id="wssh-bulk-reason" type="text" class="form-control input-sm" maxlength="120" placeholder="Reason / Ticket (required for sensitive groups, e.g. CHG-1234)" style="margin-top:6px;max-width:420px">
@@ -268,12 +260,6 @@
                     });
                 } catch {}
             }, 220);
-        }
-    });
-    document.getElementById('wssh-bulk-snip')?.addEventListener('change', (e) => {
-        if (e.target.value) {
-            document.getElementById('wssh-bulk-cmd').value = e.target.value;
-            e.target.value = '';
         }
     });
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.27.0
+
+### UI & Feature Cleanup
+- **Removed Quick Commands completely:** Removed `CommandSnippets`, personal snippet storage/routes (`/plugin/webssh/snippets`), the `Quick commands…` dropdown from the Device SSH tab, Network SSH Workspace, and Bulk Runner, and the **My custom quick commands** section from Settings (while keeping vendor-aware Troubleshooting Playbooks in Workspace intact and safely ignoring legacy `snippets` fields in older settings backup JSONs).
+- **Restored inline terminal toolbar controls:** Removed the `⋯` overflow menu on both the Device SSH tab and Network SSH Workspace so font size (`A−`/`A+`), `Copy-on-select`, `Paste`, `Clear`, `Log`, `Fullscreen` (and Workspace snapshot/diff/history/bookmark/popout controls) are directly accessible inline on the terminal bar again, while keeping the compact `✓ Verified` host-key hover badge and shared `webssh-terminal.js` input/danger-guard module.
+
 ## v0.26.0
 
 ### Security & Stability Hardening

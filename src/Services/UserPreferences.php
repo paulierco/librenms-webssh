@@ -11,20 +11,18 @@ use InvalidArgumentException;
 use Throwable;
 
 /**
- * Per-user WebSSH terminal preferences and custom Quick Commands stored in
- * LibreNMS's existing users_prefs table (zero extra database migrations).
+ * Per-user WebSSH terminal preferences stored in LibreNMS's existing
+ * users_prefs table (zero extra database migrations).
  */
 final class UserPreferences
 {
     public const SETTINGS_KEY = 'webssh.settings';
-    public const SNIPPETS_KEY = 'webssh.snippets';
     public const OS_USERNAMES_KEY = 'webssh.os_usernames';
     public const DEVICE_USERNAMES_KEY = 'webssh.device_usernames';
     public const CUSTOM_THEME_KEY = 'webssh.custom_theme';
     public const FAVORITES_KEY = 'webssh.favorites';
     public const RECENTS_KEY = 'webssh.recents';
     public const WORKSPACES_KEY = 'webssh.workspaces';
-    public const MAX_SNIPPETS = 40;
     public const MAX_OS_USERNAMES = 30;
     public const MAX_DEVICE_USERNAMES = 200;
     public const MAX_FAVORITES = 40;
@@ -231,67 +229,6 @@ final class UserPreferences
         return $clean;
     }
 
-    /**
-     * @return array{id:string,label:string,command:string,os:string}
-     */
-    public static function validateSnippet(array $input): array
-    {
-        $label = trim((string) ($input['label'] ?? ''));
-        $command = str_replace(["\r\n", "\r"], "\n", trim((string) ($input['command'] ?? '')));
-        $os = strtolower(trim((string) ($input['os'] ?? 'all')));
-
-        if ($label === '' || strlen($label) > 64 || preg_match('/[\x00-\x1f\x7f]/', $label)) {
-            throw new InvalidArgumentException('Label must be 1–64 printable characters.');
-        }
-        $lines = explode("\n", $command);
-        if ($command === '' || strlen($command) > 1024 || count($lines) > 10 || preg_match('/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/', $command)) {
-            throw new InvalidArgumentException('Command must be 1–1024 printable characters (max 10 lines).');
-        }
-        if ($os === '' || ! preg_match('/\A[a-z0-9][a-z0-9._-]{0,63}\z/', $os)) {
-            $os = 'all';
-        }
-
-        $id = (string) ($input['id'] ?? '');
-        if (! preg_match('/\A[a-f0-9]{12,24}\z/', $id)) {
-            $id = bin2hex(random_bytes(8));
-        }
-
-        return [
-            'id' => $id,
-            'label' => $label,
-            'command' => $command,
-            'os' => $os,
-        ];
-    }
-
-    /**
-     * Filter a user's custom snippets for a given LibreNMS device OS.
-     *
-     * @param list<array{id:string,label:string,command:string,os:string}> $snippets
-     * @return list<array{id:string,label:string,command:string,os:string}>
-     */
-    public static function snippetsForOs(array $snippets, ?string $deviceOs): array
-    {
-        $os = strtolower(trim((string) $deviceOs));
-        $matched = [];
-        foreach ($snippets as $snip) {
-            $group = strtolower(trim((string) ($snip['os'] ?? 'all')));
-            if ($group === 'all') {
-                $matched[] = $snip;
-                continue;
-            }
-            if ($os !== '' && $group === $os) {
-                $matched[] = $snip;
-                continue;
-            }
-            if (self::osMatchesFamily($group, $os)) {
-                $matched[] = $snip;
-            }
-        }
-
-        return $matched;
-    }
-
     public static function osMatchesFamily(string $group, string $deviceOs): bool
     {
         return match ($group) {
@@ -458,57 +395,6 @@ final class UserPreferences
         UserPref::setPref($user, self::SETTINGS_KEY, $clean);
 
         return $clean;
-    }
-
-    /** @return list<array{id:string,label:string,command:string,os:string}> */
-    public function getSnippets(?User $user): array
-    {
-        if ($user === null || ! class_exists(UserPref::class)) {
-            return [];
-        }
-        $stored = UserPref::getPref($user, self::SNIPPETS_KEY);
-        if (! is_array($stored)) {
-            return [];
-        }
-        $out = [];
-        foreach ($stored as $item) {
-            if (! is_array($item)) {
-                continue;
-            }
-            try {
-                $out[] = self::validateSnippet($item);
-            } catch (InvalidArgumentException) {
-                continue;
-            }
-        }
-
-        return array_slice($out, 0, self::MAX_SNIPPETS);
-    }
-
-    /** @return array{id:string,label:string,command:string,os:string} */
-    public function addSnippet(User $user, array $input): array
-    {
-        $existing = $this->getSnippets($user);
-        if (count($existing) >= self::MAX_SNIPPETS) {
-            throw new InvalidArgumentException('Maximum of '.self::MAX_SNIPPETS.' custom quick commands reached.');
-        }
-        $snippet = self::validateSnippet($input);
-        $existing[] = $snippet;
-        UserPref::setPref($user, self::SNIPPETS_KEY, $existing);
-
-        return $snippet;
-    }
-
-    public function deleteSnippet(User $user, string $id): bool
-    {
-        $existing = $this->getSnippets($user);
-        $filtered = array_values(array_filter($existing, static fn (array $s): bool => $s['id'] !== $id));
-        if (count($filtered) === count($existing)) {
-            return false;
-        }
-        UserPref::setPref($user, self::SNIPPETS_KEY, $filtered);
-
-        return true;
     }
 
     /** @return list<array{os:string,mode:string,username:string}> */

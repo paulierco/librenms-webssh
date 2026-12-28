@@ -11,7 +11,6 @@ use LibreNMS\Interfaces\UI\DeviceTab;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\AuditLogReader;
 use LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore;
-use LibreNMS\Plugins\WebSsh\Services\CommandSnippets;
 use LibreNMS\Plugins\WebSsh\Services\DeviceContext;
 use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
 use LibreNMS\Plugins\WebSsh\Services\KeyVault;
@@ -45,8 +44,6 @@ final class WebSshTab implements DeviceTab
         $prefs = app(UserPreferences::class);
         $userSettings = $prefs->getSettings($user);
         $osUsernames = $prefs->getOsUsernames($user);
-        $allUserSnippets = $prefs->getSnippets($user);
-        $customSnippets = UserPreferences::snippetsForOs($allUserSnippets, $device->os ?? null);
         $history = config('webssh.audit_enabled', true)
             ? app(AuditLogReader::class)->recent((int) $device->device_id, 30, $user)
             : [];
@@ -77,9 +74,6 @@ final class WebSshTab implements DeviceTab
 
         return [
             'target' => $target,
-            'snippets' => CommandSnippets::forOs($device->os ?? null),
-            'customSnippets' => $customSnippets,
-            'allUserSnippets' => $allUserSnippets,
             'savedKeys' => $savedKeys,
             'allowSavedKeys' => $allowSavedKeys,
             'jumpHosts' => $jumpHosts,

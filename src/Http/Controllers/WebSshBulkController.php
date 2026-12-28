@@ -115,7 +115,6 @@ final class WebSshBulkController
             'devices' => $devices,
             'groups' => $groups,
             'defaultUser' => $defaultUser,
-            'snippets' => $prefs->getSnippets($user),
             'allowSavedKeys' => (bool) config('webssh.allow_saved_keys', true),
             'savedKeys' => config('webssh.allow_saved_keys', true) ? $vault->listForUser($user) : [],
             'jumpHosts' => $jumps->allForUser($user),

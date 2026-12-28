@@ -23,10 +23,9 @@ A native LibreNMS device-tab SSH & SFTP terminal plugin (`xterm.js`) paired with
 - **Jump Servers (`ProxyJump`):** 2-hop SSH tunneling (`forwardOut`) using shared admin bastions (`WEBSSH_JUMP_HOSTS`) or editable personal jump hosts under **My settings**, with linked **Default Saved SSH Keys**, **Auto-Jump Subnets (CIDR)** (e.g. `10.50.0.0/16`), reuse-or-separate jump credentials, and a live **`⇄ via <Jump>`** badge in the terminal bar.
 - **Built for Network Gear:** Supports password, keyboard-interactive (RADIUS/TACACS+/PAM), pasted & saved SSH keys, and opt-in legacy SSH algorithms (`diffie-hellman-group14-sha1`, `diffie-hellman-group1-sha1`, `ssh-rsa`, `ssh-dss`, `aes128/192/256-cbc`, `3des-cbc`, `hmac-sha1`, `hmac-md5`) for older switches (MikroTik RouterOS, Alcatel-Lucent OmniSwitch, Cisco IOS/NX-OS, Juniper Junos, HP ProCurve, FortiGate, Linux, etc.), with switch-safe keepalive defaults (no `Keepalive timeout` drops on RouterOS/OmniSwitch).
 
-### Personalization, Quick Commands & Team Templates
+### Personalization & Team Templates
 - **Per-User Settings (`Overview → Plugins → WebSSH — My Settings`):** Terminal color themes (*Tokyo Night*, *iTerm2 Dark*, *Classic Black*, *Solarized Dark*, *Light*), font size, scrollback, copy-on-select, and safety guard stored server-side in LibreNMS `users_prefs`.
 - **Custom iTerm2 Theme Importer:** Upload any exported iTerm2 `.json` profile to import its full 16-color ANSI palette as your custom terminal theme.
-- **OS-Aware & Parameterized Quick Commands:** Built-in read-only OS snippets plus personal multi-line Quick Commands filtered by your registered LibreNMS device OSes, with `{{variable}}` prompt placeholders.
 - **Settings Backup, Import & Shared Team Templates:** Export/import settings as JSON (secrets excluded) and let admins publish one-click **Shared Team Templates** for the whole NOC team.
 
 ### Security, Auditing & Live Monitoring
@@ -51,7 +50,7 @@ Run as the `librenms` user from `/opt/librenms` (`"no-api": true` uses plain git
 
 ```bash
 composer config --global repositories.librenms-webssh '{"type":"vcs","url":"https://github.com/paulierco/librenms-webssh.git","no-api":true}'
-./lnms plugin:add community/librenms-webssh 0.26.0 && php artisan config:clear && php artisan view:clear && php artisan route:clear
+./lnms plugin:add community/librenms-webssh 0.27.0 && php artisan config:clear && php artisan view:clear && php artisan route:clear
 ```
 
 Enable **webssh** in LibreNMS **Plugins → Plugin Admin**.

@@ -1,6 +1,6 @@
 /**
- * Shared terminal input, danger-guard, host-key badge, bell, and toolbar overflow
- * module shared by both the LibreNMS Device SSH tab and Network SSH Workspace (v0.25.0).
+ * Shared terminal input, danger-guard, host-key badge, and bell module shared
+ * by both the LibreNMS Device SSH tab and Network SSH Workspace (v0.25.0+).
  * Loaded locally via webssh.asset route — zero external CDN dependencies.
  */
 (function (root) {
@@ -133,41 +133,10 @@
         };
     }
 
-    /** Wire a compact toolbar overflow dropdown menu with outside-click & Escape closing. */
-    function initOverflowMenu(toggleBtn, menuEl) {
-        if (!toggleBtn || !menuEl) return;
-        const close = () => {
-            menuEl.hidden = true;
-            toggleBtn.setAttribute('aria-expanded', 'false');
-        };
-        toggleBtn.setAttribute('aria-haspopup', 'true');
-        toggleBtn.setAttribute('aria-expanded', 'false');
-        toggleBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            const next = menuEl.hidden;
-            menuEl.hidden = !next;
-            toggleBtn.setAttribute('aria-expanded', next ? 'true' : 'false');
-        });
-        menuEl.addEventListener('click', (e) => {
-            e.stopPropagation();
-            const btn = e.target.closest ? e.target.closest('button') : null;
-            if (btn && !btn.hasAttribute('data-keep-menu-open')) {
-                close();
-            }
-        });
-        document.addEventListener('click', (e) => {
-            if (!menuEl.hidden && !menuEl.contains(e.target) && e.target !== toggleBtn) close();
-        });
-        document.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape' && !menuEl.hidden) close();
-        });
-    }
-
     root.WebSshTerminal = {
         playBellChime: playBellChime,
         confirmSafePaste: confirmSafePaste,
         handleTerminalData: handleTerminalData,
         formatHostKeyBadge: formatHostKeyBadge,
-        initOverflowMenu: initOverflowMenu,
     };
 })(window);

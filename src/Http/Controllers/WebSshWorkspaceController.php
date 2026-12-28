@@ -14,7 +14,6 @@ use InvalidArgumentException;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\AdhocPolicyStore;
 use LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore;
-use LibreNMS\Plugins\WebSsh\Services\CommandSnippets;
 use LibreNMS\Plugins\WebSsh\Services\DeviceContext;
 use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
 use LibreNMS\Plugins\WebSsh\Services\KeyVault;
@@ -129,15 +128,6 @@ final class WebSshWorkspaceController
         $allowSavedKeys = (bool) config('webssh.allow_saved_keys', true);
         $savedKeys = $allowSavedKeys ? $vault->listForUser($user) : [];
 
-        $builtinSnippets = [
-            'routeros' => CommandSnippets::forOs('routeros'),
-            'aos' => CommandSnippets::forOs('aos8'),
-            'ios' => CommandSnippets::forOs('ios'),
-            'junos' => CommandSnippets::forOs('junos'),
-            'linux' => CommandSnippets::forOs('linux'),
-            'generic' => CommandSnippets::forOs(null),
-        ];
-
         $initialDevice = null;
         $initialDeviceId = (int) $request->query('device', '0');
         if ($initialDeviceId > 0) {
@@ -182,8 +172,6 @@ final class WebSshWorkspaceController
             'jumpHosts' => $jumpHosts,
             'userSettings' => $userSettings,
             'customTheme' => $prefs->getCustomTheme($user),
-            'allUserSnippets' => $prefs->getSnippets($user),
-            'builtinSnippets' => $builtinSnippets,
             'allowLegacyCrypto' => (bool) config('webssh.allow_legacy_crypto', false),
             'allowShareRw' => WebSshPolicy::allows($user, 'share.rw'),
             'canBreakGlass' => WebSshPolicy::allows($user, 'break_glass'),

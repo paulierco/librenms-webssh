@@ -153,66 +153,7 @@
                 </div>
             </div>
 
-            {{-- 3. Custom quick commands --}}
-            <div class="wssh-settings-card">
-                <h4>My custom quick commands</h4>
-                <p class="text-muted" style="font-size:12px;margin-bottom:10px">Personal commands appear at the top of the <strong>Quick commands…</strong> dropdown for matching device OS types.</p>
-                <form id="wssh-snippet-form" class="form-inline" style="display:flex;flex-wrap:wrap;gap:8px 10px;align-items:flex-end;margin-bottom:12px">
-                    <div class="form-group">
-                        <label for="wssh-snip-label" style="display:block;font-size:11px">Label</label>
-                        <input id="wssh-snip-label" type="text" class="form-control input-sm" maxlength="64" placeholder="e.g. Check BGP" required style="width:160px">
-                    </div>
-                    <div class="form-group">
-                        <label for="wssh-snip-cmd" style="display:block;font-size:11px">Command (supports multi-line &amp; <code>@{{var}}</code> placeholders)</label>
-                        <textarea id="wssh-snip-cmd" class="form-control input-sm" rows="1" maxlength="1024" placeholder="e.g. show interface @{{port}}" required style="width:320px;height:30px;min-height:30px;resize:vertical"></textarea>
-                    </div>
-                    <div class="form-group">
-                        <label for="wssh-snip-os" style="display:block;font-size:11px">Applies to OS</label>
-                        <select id="wssh-snip-os" class="form-control input-sm">
-                            <option value="all">All devices</option>
-                            @if(count($registeredOses) > 0)
-                                <optgroup label="Registered LibreNMS device OSes">
-                                    @foreach($registeredOses as $osSlug => $osLabel)
-                                        <option value="{{ $osSlug }}">{{ $osLabel }}</option>
-                                    @endforeach
-                                </optgroup>
-                            @endif
-                            <optgroup label="OS families (all variants)">
-                                @foreach($osGroups as $osKey => $osLabel)
-                                    @if($osKey !== 'all')
-                                        <option value="{{ $osKey }}">{{ $osLabel }}</option>
-                                    @endif
-                                @endforeach
-                            </optgroup>
-                        </select>
-                    </div>
-                    <button type="submit" class="btn btn-primary btn-sm"><i class="fa fa-plus"></i> Add command</button>
-                    <span id="wssh-snip-msg" class="text-danger" style="font-size:12px"></span>
-                </form>
-                <div class="table-responsive">
-                    <table class="wssh-table" id="wssh-custom-snippets-table">
-                        <thead>
-                            <tr><th>Label</th><th>Command</th><th>OS</th><th class="text-right">Action</th></tr>
-                        </thead>
-                        <tbody>
-                            @forelse($allUserSnippets as $snip)
-                                <tr data-snippet-row="{{ $snip['id'] }}">
-                                    <td>{{ $snip['label'] }}</td>
-                                    <td><code>{{ $snip['command'] }}</code></td>
-                                    <td>{{ $osLabels[$snip['os']] ?? $snip['os'] }}</td>
-                                    <td class="text-right">
-                                        <button type="button" class="btn btn-danger btn-xs" data-wssh-del-snippet="{{ $snip['id'] }}">Delete</button>
-                                    </td>
-                                </tr>
-                            @empty
-                                <tr data-snippet-empty><td colspan="4" class="text-muted">No custom quick commands saved yet.</td></tr>
-                            @endforelse
-                        </tbody>
-                    </table>
-                </div>
-            </div>
-
-            {{-- 4. Saved SSH keys --}}
+            {{-- 3. Saved SSH keys --}}
             @if(!empty($allowSavedKeys))
             <div class="wssh-settings-card">
                 <h4>My saved SSH keys</h4>
@@ -327,7 +268,7 @@
             {{-- 6. Backup, Import & Shared Team Templates --}}
             <div class="wssh-settings-card">
                 <h4>Backup, import &amp; shared team templates</h4>
-                <p class="text-muted" style="font-size:12px;margin-bottom:10px">Export or import your terminal preferences, per-OS username rules, custom quick commands, and jump host definitions as JSON, or apply a shared team template. <strong>Private SSH keys and passwords are never included.</strong></p>
+                <p class="text-muted" style="font-size:12px;margin-bottom:10px">Export or import your terminal preferences, per-OS username rules, and jump host definitions as JSON, or apply a shared team template. <strong>Private SSH keys and passwords are never included.</strong></p>
 
                 <div style="display:flex;flex-wrap:wrap;gap:10px 14px;align-items:flex-end;margin-bottom:14px">
                     <div>
@@ -358,7 +299,7 @@
                         </div>
                         <div class="form-group">
                             <label for="wssh-tpl-desc" style="display:block;font-size:11px">Description (optional)</label>
-                            <input id="wssh-tpl-desc" type="text" class="form-control input-sm" maxlength="200" placeholder="RADIUS usernames + switch quick commands" style="width:280px">
+                            <input id="wssh-tpl-desc" type="text" class="form-control input-sm" maxlength="200" placeholder="RADIUS usernames + jump host defaults" style="width:280px">
                         </div>
                         <button type="submit" class="btn btn-success btn-sm"><i class="fa fa-share-alt"></i> Save shared template</button>
                         <span id="wssh-tpl-msg" style="font-size:12px"></span>
@@ -375,9 +316,8 @@
                                 @php
                                     $b = $tpl['bundle'] ?? [];
                                     $summary = sprintf(
-                                        '%d OS rules · %d commands · %d jump hosts',
+                                        '%d OS rules · %d jump hosts',
                                         count($b['os_usernames'] ?? []),
-                                        count($b['snippets'] ?? []),
                                         count($b['jump_hosts'] ?? [])
                                     );
                                 @endphp
@@ -497,8 +437,6 @@
     const saveAdhocPolicyUrl = @json(route('webssh.adhoc_policy.save'));
     const storeOsUserUrl = @json(route('webssh.os_usernames.store'));
     const deleteOsUserBaseUrl = @json(url('/plugin/webssh/os-usernames'));
-    const storeSnippetUrl = @json(route('webssh.snippets.store'));
-    const deleteSnippetBaseUrl = @json(url('/plugin/webssh/snippets'));
     const storeKeyUrl = @json(route('webssh.keys.store'));
     const deleteKeyBaseUrl = @json(url('/plugin/webssh/keys'));
     const storeJumpUrl = @json(route('webssh.jumps.store'));
@@ -649,51 +587,6 @@
                 headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
             });
             if (resp.ok) document.querySelector('[data-osuser-row="' + os + '"]')?.remove();
-        } catch (err) {}
-    });
-
-    document.getElementById('wssh-snippet-form')?.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const msgEl = document.getElementById('wssh-snip-msg');
-        msgEl.textContent = '';
-        try {
-            const resp = await fetch(storeSnippetUrl, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
-                body: JSON.stringify({
-                    label: document.getElementById('wssh-snip-label').value.trim(),
-                    command: document.getElementById('wssh-snip-cmd').value.trim(),
-                    os: document.getElementById('wssh-snip-os').value,
-                }),
-            });
-            const data = await resp.json();
-            if (!resp.ok || !data.snippet) throw new Error(data.error || 'Could not save command');
-            const snip = data.snippet;
-            document.getElementById('wssh-snip-label').value = '';
-            document.getElementById('wssh-snip-cmd').value = '';
-            const tbody = document.querySelector('#wssh-custom-snippets-table tbody');
-            tbody?.querySelector('[data-snippet-empty]')?.remove();
-            if (tbody) {
-                const tr = document.createElement('tr');
-                tr.dataset.snippetRow = snip.id;
-                tr.innerHTML = `<td>${escHtml(snip.label)}</td><td><code>${escHtml(snip.command)}</code></td><td>${escHtml(osLabels[snip.os] || snip.os)}</td><td class="text-right"><button type="button" class="btn btn-danger btn-xs" data-wssh-del-snippet="${escHtml(snip.id)}">Delete</button></td>`;
-                tbody.appendChild(tr);
-            }
-        } catch (err) {
-            msgEl.textContent = err.message || 'Failed to add command';
-        }
-    });
-
-    document.getElementById('wssh-custom-snippets-table')?.addEventListener('click', async (e) => {
-        const btn = e.target.closest ? e.target.closest('[data-wssh-del-snippet]') : null;
-        if (!btn) return;
-        const id = btn.dataset.wsshDelSnippet;
-        try {
-            const resp = await fetch(deleteSnippetBaseUrl + '/' + encodeURIComponent(id), {
-                method: 'DELETE',
-                headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
-            });
-            if (resp.ok) document.querySelector('[data-snippet-row="' + id + '"]')?.remove();
         } catch (err) {}
     });
 
@@ -895,7 +788,7 @@
         if (applyBtn) {
             const id = applyBtn.dataset.wsshApplyTpl;
             const mode = applyBtn.dataset.mode || 'merge';
-            if (mode === 'replace' && !window.confirm('Replace all your current WebSSH settings, quick commands, OS username rules, and jump hosts with this template? (Saved SSH keys are not affected.)')) {
+            if (mode === 'replace' && !window.confirm('Replace all your current WebSSH settings, OS username rules, and jump hosts with this template? (Saved SSH keys are not affected.)')) {
                 return;
             }
             applyBtn.disabled = true;

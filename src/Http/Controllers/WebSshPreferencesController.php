@@ -44,7 +44,6 @@ final class WebSshPreferencesController
             'themes' => UserPreferences::THEMES,
             'osGroups' => UserPreferences::OS_GROUPS,
             'registeredOses' => $prefs->registeredOsList(),
-            'allUserSnippets' => $prefs->getSnippets($user),
             'savedKeys' => $allowSavedKeys ? $vault->listForUser($user) : [],
             'allowSavedKeys' => $allowSavedKeys,
             'userJumpHosts' => $allowUserJumps ? $jumps->userHosts($user) : [],
@@ -101,34 +100,6 @@ final class WebSshPreferencesController
         }
 
         return response()->json(['ok' => true, 'policy' => $saved]);
-    }
-
-    public function storeSnippet(Request $request, UserPreferences $prefs): JsonResponse
-    {
-        abort_unless(
-            WebSshServiceProvider::isEnabled() && AccessGuard::canUse($request->user()),
-            403
-        );
-
-        try {
-            $snippet = $prefs->addSnippet($request->user(), $request->only(['label', 'command', 'os']));
-        } catch (InvalidArgumentException $e) {
-            return response()->json(['error' => $e->getMessage()], 422);
-        }
-
-        return response()->json(['ok' => true, 'snippet' => $snippet]);
-    }
-
-    public function destroySnippet(string $id, Request $request, UserPreferences $prefs): JsonResponse
-    {
-        abort_unless(
-            WebSshServiceProvider::isEnabled() && AccessGuard::canUse($request->user()),
-            403
-        );
-
-        $deleted = $prefs->deleteSnippet($request->user(), $id);
-
-        return response()->json(['ok' => $deleted], $deleted ? 200 : 404);
     }
 
     public function storeKey(Request $request, KeyVault $vault): JsonResponse
