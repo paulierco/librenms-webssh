@@ -45,6 +45,7 @@ export function createProxyServer(options = {}) {
   const audit = options.audit ?? new AuditLogger({
     auditDir,
     recordTranscripts: options.recordTranscripts ?? (process.env.WEBSSH_RECORD_TRANSCRIPTS !== 'false'),
+    redactSecrets: options.redactSecrets ?? (process.env.WEBSSH_REDACT_SECRETS !== 'false'),
   });
   const hostKeys = options.hostKeys ?? new HostKeyStore({ auditDir });
   const metrics = options.metrics ?? createMetrics();
@@ -58,7 +59,14 @@ export function createProxyServer(options = {}) {
   const activeSessions = new Map();
 
   const httpServer = http.createServer((req, res) => {
-    const reqUrl = new URL(req.url || '/', 'http://localhost');
+    let reqUrl;
+    try {
+      reqUrl = new URL(req.url || '/', 'http://localhost');
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Bad Request' }));
+      return;
+    }
     if (reqUrl.pathname === '/healthz') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: true, active_sessions: activeSessions.size }));
@@ -315,7 +323,23 @@ export function createProxyServer(options = {}) {
         }
         let entry = null;
         if (reqUrl.pathname.endsWith('/approve')) {
-          entry = hostKeys.approvePending(String(body.key || ''), String(body.approved_by || 'admin'));
+          const expectedFp = String(body.fingerprint || '').trim();
+          if (!expectedFp) {
+            res.writeHead(422, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: 'Expected pending fingerprint is required to approve.' }));
+            return;
+          }
+          const approved = hostKeys.approvePending(String(body.key || ''), String(body.approved_by || 'admin'), expectedFp);
+          if (approved && approved.conflict) {
+            res.writeHead(409, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({
+              error: `Pending host key changed since you loaded the page (expected ${approved.expected}, current ${approved.actual}). Refresh and review again.`,
+              conflict: true,
+              actual_fingerprint: approved.actual,
+            }));
+            return;
+          }
+          entry = approved;
           if (entry) audit.record({ event: 'hostkey_replaced', host: entry.host, port: entry.port, new_fingerprint: entry.fingerprint, user: entry.approved_by, at: new Date().toISOString() });
         } else if (reqUrl.pathname.endsWith('/reject')) {
           entry = hostKeys.rejectPending(String(body.key || ''), String(body.rejected_by || 'admin'));

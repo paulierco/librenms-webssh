@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 require_once __DIR__.'/../src/Services/AccessGuard.php';
+require_once __DIR__.'/../src/Services/WebSshPolicy.php';
 require_once __DIR__.'/../src/Services/AdhocPolicyStore.php';
 require_once __DIR__.'/../src/Services/TargetResolver.php';
 require_once __DIR__.'/../src/Services/TicketSigner.php';
@@ -219,7 +220,10 @@ ok(str_contains($blade, 'wssh-vault-form') && str_contains($blade, 'wssh-saved-k
     'v0.4.0 Saved SSH Key UI and encrypted key manager present');
 
 // 10. v0.5.0: JumpHostStore validation, global jump hosts, ticket jump claim, and TargetResolver default jump.
+$origAp10 = $GLOBALS['wssh_cfg']['webssh.allowed_ports'] ?? '22';
+$GLOBALS['wssh_cfg']['webssh.allowed_ports'] = '22,2222';
 $vJump = JumpHostStore::validate(['name' => 'Core Bastion', 'host' => '10.10.0.1', 'port' => 2222, 'username' => 'netops']);
+$GLOBALS['wssh_cfg']['webssh.allowed_ports'] = $origAp10;
 ok($vJump['name'] === 'Core Bastion' && $vJump['host'] === '10.10.0.1' && $vJump['port'] === 2222 && $vJump['username'] === 'netops',
     'JumpHostStore::validate normalizes valid jump host');
 try {
@@ -962,5 +966,109 @@ ok(str_contains($appBlade, 'window.confirm')
     && str_contains($devBlade, 'WebSshCore.attachWatchStream')
     && str_contains($devBlade, 'WebSshCore.dispatchWsMessage'),
     'v0.23.0 #24 approvals confirm, replay race guard/rAF, url() alerts_url, and webssh-core.js wired');
+
+// 34. v0.24.0: security hardening, governance enforcement, and bug fixes.
+$origPol24 = $GLOBALS['wssh_cfg']['webssh.command_policies'] ?? '';
+$origAllowRoles24 = $GLOBALS['wssh_cfg']['webssh.allowed_roles'] ?? 'admin';
+$GLOBALS['wssh_cfg']['webssh.allowed_roles'] = 'admin,operator';
+$opUser = new class {
+    public int $user_id = 42;
+    public string $username = 'op';
+    public function hasRole(string $r): bool { return $r === 'operator'; }
+};
+// RouterOS slash regex works with ~ delimiter.
+$GLOBALS['wssh_cfg']['webssh.command_policies'] = json_encode(['operator' => ['allow' => '^/(interface|ip) .*print']]);
+$rosPol = \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::commandPolicyFor($opUser);
+ok(is_array($rosPol) && empty($rosPol['invalid'])
+    && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::evaluateCommand('/interface ethernet print', $rosPol)['allowed'] === true
+    && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::evaluateCommand('/system reboot', $rosPol)['allowed'] === false,
+    'v0.24.0 RouterOS slash regex works with ~ delimiter and blocks disallowed bulk/shell commands');
+// PCRE-only (?i) and broken regex must fail CLOSED.
+$GLOBALS['wssh_cfg']['webssh.command_policies'] = json_encode(['operator' => ['allow' => '(?i)^show']]);
+$pcrePol = \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::commandPolicyFor($opUser);
+ok(is_array($pcrePol) && ! empty($pcrePol['invalid'])
+    && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::evaluateCommand('show version', $pcrePol)['allowed'] === false,
+    'v0.24.0 PCRE-only (?i) command policy fails CLOSED');
+$GLOBALS['wssh_cfg']['webssh.command_policies'] = '{not-json';
+$badJsonPol = \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::commandPolicyFor($opUser);
+ok(is_array($badJsonPol) && ! empty($badJsonPol['invalid']),
+    'v0.24.0 malformed WEBSSH_COMMAND_POLICIES JSON fails CLOSED');
+$GLOBALS['wssh_cfg']['webssh.command_policies'] = $origPol24;
+$GLOBALS['wssh_cfg']['webssh.allowed_roles'] = $origAllowRoles24;
+
+// Reason-bound approvals (CHG-1 cannot be reused for CHG-2).
+$appFile24 = sys_get_temp_dir().'/webssh-app24-'.bin2hex(random_bytes(4)).'.json';
+$appStore24 = new \LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore($appFile24);
+$reqA = $appStore24->createRequest(99, 'core-99', 7, 'bob', 'CHG-1');
+$appStore24->decide($reqA['id'], 1, 'admin', true);
+ok($appStore24->isApprovedFor($reqA['id'], 99, 7, 'CHG-2') === false
+    && $appStore24->isApprovedFor($reqA['id'], 99, 7, 'CHG-1') === true
+    && $appStore24->consumeIfApproved($reqA['id'], 99, 7, true, 'CHG-2') === false
+    && $appStore24->consumeIfApproved($reqA['id'], 99, 7, true, 'CHG-1') === true,
+    'v0.24.0 approvals are strictly bound to their approved reason');
+@unlink($appFile24);
+@unlink($appFile24.'.lock');
+
+// Personal jump host SSRF + port + CIDR checks.
+$ssrfBlocked = false;
+try {
+    \LibreNMS\Plugins\WebSsh\Services\JumpHostStore::assertUserJumpTargetSafe('127.0.0.1', 22);
+} catch (InvalidArgumentException) {
+    $ssrfBlocked = true;
+}
+$metaBlocked = false;
+try {
+    \LibreNMS\Plugins\WebSsh\Services\JumpHostStore::assertUserJumpTargetSafe('169.254.169.254', 22);
+} catch (InvalidArgumentException) {
+    $metaBlocked = true;
+}
+$portBlocked = false;
+try {
+    \LibreNMS\Plugins\WebSsh\Services\JumpHostStore::assertUserJumpTargetSafe('10.10.0.5', 8080);
+} catch (InvalidArgumentException) {
+    $portBlocked = true;
+}
+ok($ssrfBlocked && $metaBlocked && $portBlocked,
+    'v0.24.0 user jump hosts block loopback, metadata IPs, and disallowed ports');
+
+// CSV formula injection neutralization.
+require_once $repoRoot.'/src/Http/Controllers/WebSshAuditController.php';
+ok(\LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshAuditController::csvSafe('=CMD|"/C calc"!A0') === '\'=CMD|"/C calc"!A0'
+    && \LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshAuditController::csvSafe('+1+1') === '\'+1+1'
+    && \LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshAuditController::csvSafe('CHG-1234') === 'CHG-1234',
+    'v0.24.0 csvSafe neutralizes spreadsheet formula injection');
+
+// Snapshot secret redaction + private-by-default visibility.
+$redactedSnap = \LibreNMS\Plugins\WebSsh\Services\SnapshotStore::redactSecrets("snmp-server community SuperSecret RO\nenable secret 5 \$1\$hash\nusername netops password 7 012345\n");
+ok(! str_contains($redactedSnap, 'SuperSecret') && ! str_contains($redactedSnap, '$1$hash') && str_contains($redactedSnap, '[REDACTED]'),
+    'v0.24.0 SnapshotStore::redactSecrets scrubs network device secrets');
+
+// OpenSSH encrypted key detection + real public-key blob SHA256 fingerprint.
+$pubBlob = pack('N', 11).'ssh-ed25519'.pack('N', 32).str_repeat('A', 32);
+$packStr = static fn (string $s): string => pack('N', strlen($s)).$s;
+$encBin = "openssh-key-v1\0".$packStr('aes256-ctr').$packStr('bcrypt').$packStr('opts').pack('N', 1).$packStr($pubBlob);
+$encPem = "-----BEGIN OPENSSH PRIVATE KEY-----\n".chunk_split(base64_encode($encBin), 64, "\n")."-----END OPENSSH PRIVATE KEY-----";
+$keyMeta = \LibreNMS\Plugins\WebSsh\Services\KeyVault::inspectKey($encPem);
+$expectedFp = 'SHA256:'.rtrim(base64_encode(hash('sha256', $pubBlob, true)), '=');
+ok($keyMeta['encrypted'] === true && $keyMeta['fingerprint'] === $expectedFp,
+    'v0.24.0 KeyVault::inspectKey detects OpenSSH bcrypt encryption and computes real SHA256 fingerprint');
+
+// Verify WebSshPolicy enforcement wired across controllers, Workspace Ctrl-C cancel, 80-char bulk label, LICENSE & SECURITY.md.
+$bulkCtrlSrc = (string) file_get_contents($repoRoot.'/src/Http/Controllers/WebSshBulkController.php');
+$shareCtrlSrc = (string) file_get_contents($repoRoot.'/src/Http/Controllers/WebSshShareController.php');
+$auditCtrlSrc = (string) file_get_contents($repoRoot.'/src/Http/Controllers/WebSshAuditController.php');
+$prefCtrlSrc = (string) file_get_contents($repoRoot.'/src/Http/Controllers/WebSshPreferencesController.php');
+ok(str_contains($bulkCtrlSrc, "WebSshPolicy::allows(\$user, 'bulk')")
+    && str_contains($bulkCtrlSrc, 'WebSshPolicy::evaluateCommand')
+    && str_contains($bulkCtrlSrc, 'require_second_person')
+    && str_contains($bulkCtrlSrc, "0, 80)")
+    && str_contains($shareCtrlSrc, "WebSshPolicy::allows(\$user, 'share.rw')")
+    && str_contains($auditCtrlSrc, "WebSshPolicy::allows(\$request->user(), 'kill')")
+    && str_contains($auditCtrlSrc, "WebSshPolicy::allows(\$user, 'watch')")
+    && str_contains($prefCtrlSrc, "WebSshPolicy::allows(\$request->user(), 'templates.manage')")
+    && str_contains($wsBlade, "data: '\\x03'")
+    && is_file($repoRoot.'/LICENSE')
+    && is_file($repoRoot.'/SECURITY.md'),
+    'v0.24.0 policy enforcement, Workspace Ctrl-C cancel, 80-char snapshot label, LICENSE, and SECURITY.md present');
 
 echo "All librenms-webssh PHP unit tests passed.\n";

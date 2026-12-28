@@ -64,8 +64,12 @@ final class WebSshHostKeyController
         $user = $request->user();
         abort_unless(WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($user, 'trust_hostkey'), 403);
         $key = trim((string) $request->input('key', ''));
+        $fingerprint = trim((string) $request->input('fingerprint', ''));
         if ($key === '' || strlen($key) > 320) {
             return response()->json(['error' => 'Invalid host key identifier.'], 422);
+        }
+        if ($fingerprint === '' || ! preg_match('/\ASHA256:[A-Za-z0-9+\/=]{32,64}\z/', $fingerprint)) {
+            return response()->json(['error' => 'Expected pending host key fingerprint is required to approve.'], 422);
         }
 
         $proxyUrl = (string) config('webssh.proxy_internal_url', 'http://127.0.0.1:8765');
@@ -74,6 +78,7 @@ final class WebSshHostKeyController
                 ->withHeaders(['X-WebSSH-Internal-Token' => TicketSigner::internalToken()])
                 ->post($proxyUrl.'/internal/hostkeys/approve', [
                     'key' => $key,
+                    'fingerprint' => $fingerprint,
                     'approved_by' => (string) ($user?->username ?? 'admin'),
                 ]);
             if ($resp->ok() && is_array($resp->json('entry'))) {

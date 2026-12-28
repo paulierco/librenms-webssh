@@ -51,7 +51,7 @@ Run as the `librenms` user from `/opt/librenms` (`"no-api": true` uses plain git
 
 ```bash
 composer config --global repositories.librenms-webssh '{"type":"vcs","url":"https://github.com/paulierco/librenms-webssh.git","no-api":true}'
-./lnms plugin:add community/librenms-webssh 0.23.0 && php artisan config:clear && php artisan view:clear && php artisan route:clear
+./lnms plugin:add community/librenms-webssh 0.24.0 && php artisan config:clear && php artisan view:clear && php artisan route:clear
 ```
 
 Enable **webssh** in LibreNMS **Plugins → Plugin Admin**.
@@ -88,11 +88,14 @@ WEBSSH_ALLOWED_ROLES=admin
 # WEBSSH_BREAK_GLASS_NOTIFY_EMAIL=netops-leads@example.com
 # WEBSSH_APPROVAL_SINGLE_USE=true
 # WEBSSH_COMMAND_POLICIES='{"readonly":{"allow":"^(show|display|get|ping|traceroute)\\b"},"operator":{"deny":"\\b(reload|write\\s+erase)\\b"}}'
-# Note: proxy command policies disable SFTP and line-editing/escape keys (arrows, Tab, Ctrl-A/D/K/W)
-# and also apply to RW collaborators; remaining limits are device-side aliases and interactive sub-shells.
-# Authoritative command authorization should always be enforced via device-side TACACS+/RBAC.
+# Note: proxy command policies are an accident-prevention guardrail (NOT a security boundary).
+# They fail closed on invalid regexes, disable SFTP, and block escape/line-editing/`?` keys;
+# always enforce authoritative command authorization via device-side TACACS+/RBAC.
 # WEBSSH_ALLOW_SAVED_KEYS=true
-# WEBSSH_ALLOW_USER_JUMP_HOSTS=true
+# WEBSSH_ALLOW_USER_JUMP_HOSTS=false
+# WEBSSH_JUMP_ALLOWED_CIDRS=10.10.0.0/16
+# WEBSSH_REDACT_SECRETS=true
+# WEBSSH_SHARED_SNAPSHOTS=false
 # WEBSSH_JUMP_HOSTS='{"dc1":{"name":"DC1 Bastion","host":"10.0.0.1","port":22,"username":"netops"}}'
 # WEBSSH_EVENTLOG_ENABLED=true
 # WEBSSH_IDLE_TIMEOUT=3600
@@ -126,7 +129,12 @@ cd /opt/librenms/vendor/community/librenms-webssh/proxy
 npm ci --omit=dev
 ```
 
-Create `/etc/librenms-webssh-proxy.env` (`chmod 600`, owned by `librenms:librenms`):
+Create a dedicated unprivileged proxy user (`librenms-webssh`) so a compromised PHP process cannot read proxy secrets or alter audit logs, then create `/etc/librenms-webssh-proxy.env` (`chmod 600`, owned by `librenms-webssh:librenms-webssh`):
+
+```bash
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin librenms-webssh
+sudo usermod -aG librenms-webssh librenms
+```
 
 ```dotenv
 WEBSSH_SECRET=<same-secret-as-librenms-env>
@@ -136,18 +144,22 @@ WEBSSH_WS_PATH=/plugin/webssh/ws
 WEBSSH_ALLOWED_ORIGIN=https://your-librenms.example.com
 WEBSSH_AUDIT_DIR=/var/log/librenms-webssh
 WEBSSH_RECORD_TRANSCRIPTS=true
+WEBSSH_REDACT_SECRETS=true
 WEBSSH_IDLE_TIMEOUT=3600
 # Optional:
+# WEBSSH_INTERNAL_TOKEN=<same-internal-token-as-librenms-env>
 # WEBSSH_AUDIT_RETENTION_DAYS=90
-# WEBSSH_STRICT_HOSTKEY=false
+# WEBSSH_STRICT_HOSTKEY=true
 # WEBSSH_SSH_KEEPALIVE_MS=0
+# Optional DB audit ingestion (required when using `php artisan migrate --force` for DB-backed history):
+# WEBSSH_LARAVEL_INGEST_URL=http://127.0.0.1/plugin/webssh/internal/audit-ingest
 ```
 
 Create the audit directory and enable the systemd unit:
 
 ```bash
 sudo mkdir -p /var/log/librenms-webssh
-sudo chown librenms:librenms /var/log/librenms-webssh
+sudo chown librenms-webssh:librenms-webssh /var/log/librenms-webssh
 sudo chmod 750 /var/log/librenms-webssh
 
 sudo cp /opt/librenms/vendor/community/librenms-webssh/deploy/logrotate-webssh /etc/logrotate.d/librenms-webssh

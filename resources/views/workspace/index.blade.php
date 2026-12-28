@@ -986,6 +986,11 @@
                         : (session.customLabel || session.device.hostname);
                     if (!window.confirm('SAFETY GUARD: Potentially destructive command detected:\n\n' + typed + '\n\nSend to ' + targetLabel + '?')) {
                         session.cmdBuf = '';
+                        if (broadcastCb.checked) {
+                            connectedBroadcastTargets().forEach(t => t.ws.send(JSON.stringify({ type: 'input', data: '\x03' })));
+                        } else if (session.ws && session.ws.readyState === WebSocket.OPEN) {
+                            session.ws.send(JSON.stringify({ type: 'input', data: '\x03' }));
+                        }
                         return;
                     }
                 }

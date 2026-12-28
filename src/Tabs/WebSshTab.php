@@ -26,7 +26,7 @@ final class WebSshTab implements DeviceTab
     {
         return WebSshServiceProvider::isEnabled()
             && config('webssh.device_tab', true)
-            && AccessGuard::canUse(auth()->user())
+            && WebSshPolicy::allows(auth()->user(), 'connect')
             && Gate::allows('view', $device);
     }
 
@@ -63,7 +63,7 @@ final class WebSshTab implements DeviceTab
 
         $allowSavedKeys = (bool) config('webssh.allow_saved_keys', true);
         $savedKeys = $allowSavedKeys ? app(KeyVault::class)->listForUser($user) : [];
-        $allowUserJumps = (bool) config('webssh.allow_user_jump_hosts', true);
+        $allowUserJumps = (bool) config('webssh.allow_user_jump_hosts', false);
         $jumpStore = app(JumpHostStore::class);
         $jumpHosts = $jumpStore->allForUser($user);
         $userJumpHosts = $jumpStore->userHosts($user);

@@ -11,6 +11,27 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
   /** @type {Map<string, any>} */
   const jobs = new Map();
 
+  // Global semaphore enforcing maxConcurrent across ALL concurrent bulk jobs combined.
+  let globalActive = 0;
+  /** @type {Array<() => void>} */
+  const waitQueue = [];
+  const acquireSlot = () => new Promise((resolve) => {
+    if (globalActive < maxConcurrent) {
+      globalActive += 1;
+      resolve();
+    } else {
+      waitQueue.push(() => {
+        globalActive += 1;
+        resolve();
+      });
+    }
+  });
+  const releaseSlot = () => {
+    globalActive = Math.max(0, globalActive - 1);
+    const next = waitQueue.shift();
+    if (next) next();
+  };
+
   function prune() {
     const cutoff = Date.now() - retentionMs;
     for (const [id, job] of jobs.entries()) {
@@ -53,6 +74,11 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
       const worker = async () => {
         while (nextIdx < targets.length && !job.cancelled) {
           const t = targets[nextIdx++];
+          await acquireSlot();
+          if (job.cancelled) {
+            releaseSlot();
+            break;
+          }
           metrics?.incBulk();
           let row;
           try {
@@ -76,6 +102,7 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
               host: `${t.host}:${Number(t.port || 22)}`,
               os: String(t.os || ''),
               ok: Boolean(res.ok),
+              status: res.status || (res.ok ? 'ok' : 'error'),
               exit_code: res.exit_code ?? null,
               stdout: String(res.stdout || ''),
               stderr: String(res.stderr || ''),
@@ -90,12 +117,15 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
               host: `${t.host}:${Number(t.port || 22)}`,
               os: String(t.os || ''),
               ok: false,
+              status: 'error',
               exit_code: null,
               stdout: '',
               stderr: err instanceof Error ? err.message : 'Execution error',
               truncated: false,
               duration_ms: 0,
             };
+          } finally {
+            releaseSlot();
           }
           audit?.record({
             event: 'bulk_exec',

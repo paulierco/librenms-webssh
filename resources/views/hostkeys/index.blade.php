@@ -95,8 +95,8 @@
                                 <td class="text-nowrap">{{ isset($row['last_seen']) ? str_replace(['T', 'Z'], [' ', ''], substr((string) $row['last_seen'], 0, 19)) : '—' }}</td>
                                 <td class="text-right text-nowrap">
                                     @if($isPending)
-                                        <button type="button" class="btn btn-success btn-xs" data-hk-action="approve" data-key="{{ $row['key'] }}">Approve</button>
-                                        <button type="button" class="btn btn-danger btn-xs" data-hk-action="reject" data-key="{{ $row['key'] }}">Reject</button>
+                                        <button type="button" class="btn btn-success btn-xs" data-hk-action="approve" data-key="{{ $row['key'] }}" data-fingerprint="{{ $row['pending_fingerprint'] }}">Approve</button>
+                                        <button type="button" class="btn btn-danger btn-xs" data-hk-action="reject" data-key="{{ $row['key'] }}" data-fingerprint="{{ $row['pending_fingerprint'] }}">Reject</button>
                                     @else
                                         <span class="text-muted">—</span>
                                     @endif
@@ -127,13 +127,15 @@
         if (!btn) return;
         const action = btn.dataset.hkAction;
         const key = btn.dataset.key;
-        if (!window.confirm((action === 'approve' ? 'Approve and globally trust' : 'Reject pending change for') + ' ' + key + '?')) return;
+        const fingerprint = btn.dataset.fingerprint || '';
+        const fpHint = fingerprint ? ('\nFingerprint: ' + fingerprint) : '';
+        if (!window.confirm((action === 'approve' ? 'Approve and globally trust' : 'Reject pending change for') + ' ' + key + '?' + fpHint)) return;
         btn.disabled = true;
         try {
             const resp = await fetch(action === 'approve' ? approveUrl : rejectUrl, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
-                body: JSON.stringify({ key }),
+                body: JSON.stringify(action === 'approve' ? { key, fingerprint } : { key }),
             });
             if (resp.ok) window.location.reload();
             else {

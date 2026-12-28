@@ -36,6 +36,9 @@ final class JumpHostStore
         if ($port < 1 || $port > 65535) {
             throw new InvalidArgumentException('Jump host port must be between 1 and 65535.');
         }
+        if ($scope === 'user') {
+            self::assertUserJumpTargetSafe($host, $port);
+        }
         if (strlen($username) > 128 || preg_match('/[\x00-\x1f\x7f]/', $username)) {
             throw new InvalidArgumentException('Invalid default jump username.');
         }
@@ -73,6 +76,75 @@ final class JumpHostStore
             'auto_subnets' => $autoSubnets,
             'scope' => $scope,
         ];
+    }
+
+    /**
+     * Guard user-defined jump hosts against SSRF (loopback/link-local/cloud metadata),
+     * unauthorized ports, and optional WEBSSH_JUMP_ALLOWED_CIDRS allowlist.
+     *
+     * @param callable(string):list<string>|null $dnsResolver Optional resolver override for unit tests.
+     */
+    public static function assertUserJumpTargetSafe(string $host, int $port, ?callable $dnsResolver = null): void
+    {
+        // Enforce WEBSSH_ALLOWED_PORTS for user-defined jump hosts.
+        $allowedPortsRaw = function_exists('config') ? (string) config('webssh.allowed_ports', '22') : '22';
+        $allowedPorts = array_values(array_filter(array_map('intval', preg_split('/[\s,;]+/', trim($allowedPortsRaw)) ?: [])));
+        if ($allowedPorts !== [] && ! in_array($port, $allowedPorts, true)) {
+            throw new InvalidArgumentException("Jump host TCP port {$port} is not permitted by WEBSSH_ALLOWED_PORTS.");
+        }
+
+        $ips = [];
+        if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
+            $ips = [$host];
+        } elseif ($dnsResolver !== null) {
+            $ips = array_values(array_filter((array) $dnsResolver($host), static fn ($ip): bool => is_string($ip) && filter_var($ip, FILTER_VALIDATE_IP) !== false));
+        } else {
+            if (strtolower($host) === 'localhost' || str_ends_with(strtolower($host), '.localhost')) {
+                throw new InvalidArgumentException('Loopback jump host addresses are blocked.');
+            }
+            if (function_exists('dns_get_record')) {
+                $recs = @dns_get_record($host, DNS_A | DNS_AAAA);
+                if (is_array($recs)) {
+                    foreach ($recs as $rec) {
+                        if (! empty($rec['ip']) && is_string($rec['ip'])) {
+                            $ips[] = $rec['ip'];
+                        } elseif (! empty($rec['ipv6']) && is_string($rec['ipv6'])) {
+                            $ips[] = $rec['ipv6'];
+                        }
+                    }
+                }
+            }
+            if ($ips === []) {
+                $resolved = @gethostbynamel($host);
+                if (is_array($resolved)) {
+                    $ips = $resolved;
+                }
+            }
+        }
+
+        $cidrsRaw = function_exists('config') ? trim((string) config('webssh.jump_allowed_cidrs', '')) : '';
+        $cidrs = $cidrsRaw !== '' ? array_values(array_filter(preg_split('/[\s,;]+/', $cidrsRaw) ?: [])) : [];
+        if ($cidrs !== [] && $ips === []) {
+            throw new InvalidArgumentException("Jump host '{$host}' could not be resolved against WEBSSH_JUMP_ALLOWED_CIDRS.");
+        }
+
+        foreach ($ips as $ip) {
+            if (AdhocPolicyStore::isHardBlockedIp($ip)) {
+                throw new InvalidArgumentException("Jump host IP {$ip} is blocked (loopback / link-local / metadata range).");
+            }
+            if ($cidrs !== []) {
+                $ok = false;
+                foreach ($cidrs as $cidr) {
+                    if (AdhocPolicyStore::ipMatchesCidr($ip, $cidr)) {
+                        $ok = true;
+                        break;
+                    }
+                }
+                if (! $ok) {
+                    throw new InvalidArgumentException("Jump host IP {$ip} is outside WEBSSH_JUMP_ALLOWED_CIDRS.");
+                }
+            }
+        }
     }
 
     public static function validCidr(string $cidr): bool
@@ -195,7 +267,7 @@ final class JumpHostStore
      */
     public function userHosts(?User $user): array
     {
-        if ($user === null || ! config('webssh.allow_user_jump_hosts', true) || ! class_exists(UserPref::class)) {
+        if ($user === null || ! config('webssh.allow_user_jump_hosts', false) || ! class_exists(UserPref::class)) {
             return [];
         }
         $stored = UserPref::getPref($user, self::PREF_KEY);
@@ -238,7 +310,7 @@ final class JumpHostStore
     /** @return array{id:string,name:string,host:string,port:int,username:string,saved_key_id:string,auto_subnets:string,scope:string} */
     public function store(User $user, array $input): array
     {
-        if (! config('webssh.allow_user_jump_hosts', true)) {
+        if (! config('webssh.allow_user_jump_hosts', false)) {
             throw new InvalidArgumentException('User-saved jump hosts are disabled by the administrator.');
         }
         $existing = $this->userHosts($user);

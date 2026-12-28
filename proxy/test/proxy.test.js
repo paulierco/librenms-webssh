@@ -6,7 +6,8 @@ import path from 'node:path';
 import test from 'node:test';
 import ssh2 from 'ssh2';
 import WebSocket from 'ws';
-import { AuditLogger, stripAnsi } from '../src/audit.js';
+import { AuditLogger, redactSecrets, stripAnsi } from '../src/audit.js';
+import { createBulkJobManager } from '../src/bulk-jobs.js';
 import { HostKeyStore } from '../src/hostkeys.js';
 import { createProxyServer } from '../src/server.js';
 import { classifySshError, compileCommandPolicy, evaluateCommandPolicy, filterPolicyInput, isReadOnlyCommand, isSimplePasswordPrompt, scanHostKeys } from '../src/ssh-bridge.js';
@@ -103,7 +104,7 @@ test('end-to-end WebSocket-to-SSH session, origin check, and audit/transcript lo
   const proxyPort = httpServer.address().port;
 
   t.after(() => {
-    httpServer.close();
+    httpServer.closeAllConnections?.(); httpServer.close();
     sshServer.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
@@ -254,7 +255,7 @@ test('2-hop ProxyJump SSH tunnel forwards through jump server to target switch',
   const proxyPort = httpServer.address().port;
 
   t.after(() => {
-    httpServer.close();
+    httpServer.closeAllConnections?.(); httpServer.close();
     jumpSsh.close();
     targetSsh.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -340,7 +341,7 @@ test('internal active sessions API enforces secret and lists/kills live sessions
   await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
   const proxyPort = httpServer.address().port;
   t.after(() => {
-    httpServer.close();
+    httpServer.closeAllConnections?.(); httpServer.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
@@ -444,7 +445,7 @@ test('/internal/exec runs non-interactive SSH command and returns stdout', async
   await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
   const proxyPort = httpServer.address().port;
   t.after(() => {
-    httpServer.close();
+    httpServer.closeAllConnections?.(); httpServer.close();
     sshServer.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
@@ -473,7 +474,7 @@ test('watch ticket verifies cleanly and attaches read-only watcher to live sessi
   await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
   const proxyPort = httpServer.address().port;
   t.after(() => {
-    httpServer.close();
+    httpServer.closeAllConnections?.(); httpServer.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
@@ -556,7 +557,7 @@ test('corrupted known_hosts.json surfaces an actionable host-key error over WebS
   await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
   const proxyPort = httpServer.address().port;
   t.after(() => {
-    httpServer.close();
+    httpServer.closeAllConnections?.(); httpServer.close();
     sshServer.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
@@ -615,7 +616,7 @@ test('/internal/exec reports ok=false when remote command exits non-zero', async
   await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
   const proxyPort = httpServer.address().port;
   t.after(() => {
-    httpServer.close();
+    httpServer.closeAllConnections?.(); httpServer.close();
     sshServer.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
@@ -677,7 +678,7 @@ test('classifySshError produces actionable hints and /internal/exec shell mode a
   await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
   const proxyPort = httpServer.address().port;
   t.after(() => {
-    httpServer.close();
+    httpServer.closeAllConnections?.(); httpServer.close();
     sshServer.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
@@ -732,7 +733,7 @@ test('collaborative session sharing requires explicit owner approval and support
   await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
   const proxyPort = httpServer.address().port;
   t.after(() => {
-    httpServer.close();
+    httpServer.closeAllConnections?.(); httpServer.close();
     sshServer.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
@@ -922,7 +923,7 @@ test('S3: non-admin cannot overwrite a changed pinned host key even in non-stric
   await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
   const proxyPort = httpServer.address().port;
   t.after(() => {
-    httpServer.close();
+    httpServer.closeAllConnections?.(); httpServer.close();
     sshServer.close();
     sshServer2.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -1027,7 +1028,7 @@ test('v0.16.0 S4/S5: ticket typ enforcement, session_start/session_end audit rec
   await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
   const proxyPort = httpServer.address().port;
   t.after(() => {
-    httpServer.close();
+    httpServer.closeAllConnections?.(); httpServer.close();
     sshServer.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
@@ -1113,7 +1114,7 @@ test('v0.17.0 #2/#4/#14/#16: internal token, secret rotation, mandatory typ, min
   await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
   const proxyPort = httpServer.address().port;
   t.after(() => {
-    httpServer.close();
+    httpServer.closeAllConnections?.(); httpServer.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
@@ -1148,7 +1149,7 @@ test('v0.18.0 #7/#12/#13: command policy, SFTP ability enforcement, and asciicas
   assert.equal(evaluateCommandPolicy('show version', pol).allowed, true);
   assert.equal(evaluateCommandPolicy('conf t', pol).allowed, false);
   assert.equal(evaluateCommandPolicy('reload', pol).allowed, false);
-  assert.equal(compileCommandPolicy({ allow: '[invalid' }), null);
+  assert.equal(compileCommandPolicy({ allow: '[invalid' }).invalid, true);
 
   // #13: asciicast v2 recording created alongside .log and pruned by retentionDays
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-cast-'));
@@ -1210,7 +1211,7 @@ test('v0.18.0 #7/#12/#13: command policy, SFTP ability enforcement, and asciicas
   const { httpServer, metrics } = createProxyServer({ secret: SECRET, auditDir: tmpDir, recordTranscripts: true });
   await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
   const proxyPort = httpServer.address().port;
-  t.after(() => { httpServer.close(); sshServer.close(); });
+  t.after(() => { httpServer.closeAllConnections?.(); httpServer.close(); sshServer.close(); });
 
   const liveTok = signTicket({
     typ: 'ssh', jti: 'jti-live-pol-1', uid: 2, user: 'ro-user', device_id: 1, hostname: 'sw1', host: '127.0.0.1', port: sshPort,
@@ -1285,7 +1286,7 @@ test('v0.19.0 #3/#5: proxy async bulk jobs (start/poll/cancel) and webssh-core.j
   const { httpServer } = createProxyServer({ secret: SECRET, auditDir: tmpDir, recordTranscripts: false, bulkJobs: mgr });
   await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
   const port = httpServer.address().port;
-  t.after(() => { httpServer.close(); fs.rmSync(tmpDir, { recursive: true, force: true }); });
+  t.after(() => { httpServer.closeAllConnections?.(); httpServer.close(); fs.rmSync(tmpDir, { recursive: true, force: true }); });
   assert.equal((await fetch(`http://127.0.0.1:${port}/internal/bulk/jobs/${started.job_id}`)).status, 403);
   const okResp = await fetch(`http://127.0.0.1:${port}/internal/bulk/jobs/${started.job_id}`, { headers: { 'X-WebSSH-Internal-Token': SECRET } });
   assert.equal(okResp.status, 200);
@@ -1323,7 +1324,7 @@ test('v0.20.0 #9: HostKeyStore pending change tracking, approve, reject, seed, a
   const { httpServer } = createProxyServer({ secret: SECRET, auditDir: tmpDir, recordTranscripts: false, hostKeys: hk });
   await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
   const port = httpServer.address().port;
-  t.after(() => { httpServer.close(); fs.rmSync(tmpDir, { recursive: true, force: true }); });
+  t.after(() => { httpServer.closeAllConnections?.(); httpServer.close(); fs.rmSync(tmpDir, { recursive: true, force: true }); });
 
   assert.equal((await fetch(`http://127.0.0.1:${port}/internal/hostkeys`)).status, 403);
   const listResp = await fetch(`http://127.0.0.1:${port}/internal/hostkeys`, { headers: { 'X-WebSSH-Internal-Token': SECRET } });
@@ -1333,7 +1334,7 @@ test('v0.20.0 #9: HostKeyStore pending change tracking, approve, reject, seed, a
   const appResp = await fetch(`http://127.0.0.1:${port}/internal/hostkeys/approve`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-WebSSH-Internal-Token': SECRET },
-    body: JSON.stringify({ key: '10.0.0.9:22', approved_by: 'paul' }),
+    body: JSON.stringify({ key: '10.0.0.9:22', fingerprint: HostKeyStore.fingerprint(Buffer.from('key-v2')), approved_by: 'paul' }),
   });
   assert.equal(appResp.status, 200);
   const approved = (await appResp.json()).entry;
@@ -1388,7 +1389,7 @@ test('v0.21.0 #10/#11: ticket cred_ref/break_glass claims and sealedPassword aut
   const { httpServer } = createProxyServer({ secret: SECRET, auditDir: tmpDir, recordTranscripts: false });
   await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
   const proxyPort = httpServer.address().port;
-  t.after(() => { httpServer.close(); sshServer.close(); fs.rmSync(tmpDir, { recursive: true, force: true }); });
+  t.after(() => { httpServer.closeAllConnections?.(); httpServer.close(); sshServer.close(); fs.rmSync(tmpDir, { recursive: true, force: true }); });
 
   const liveTok = signTicket({
     typ: 'ssh', jti, uid: 2, user: 'alice', device_id: 9, hostname: 'core01', host: '127.0.0.1', port: sshPort,
@@ -1435,7 +1436,7 @@ test('v0.22.0 #17: brokered credentials never leak to jump hosts and forbid user
   const { httpServer } = createProxyServer({ secret: SECRET, auditDir: tmpDir, recordTranscripts: false });
   await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
   const proxyPort = httpServer.address().port;
-  t.after(() => { httpServer.close(); jumpServer.close(); fs.rmSync(tmpDir, { recursive: true, force: true }); });
+  t.after(() => { httpServer.closeAllConnections?.(); httpServer.close(); jumpServer.close(); fs.rmSync(tmpDir, { recursive: true, force: true }); });
 
   const seal = (pw, jti) => {
     const derived = crypto.createHmac('sha256', SECRET).update('webssh-sealed-key-v1').digest();
@@ -1533,7 +1534,7 @@ test('v0.22.0 #21: HostKeyStore supports multiple pinned keys and /internal/host
   const { httpServer } = createProxyServer({ secret: SECRET, auditDir: tmpDir, recordTranscripts: false });
   await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
   const proxyPort = httpServer.address().port;
-  t.after(() => { httpServer.close(); sshServer.close(); fs.rmSync(tmpDir, { recursive: true, force: true }); });
+  t.after(() => { httpServer.closeAllConnections?.(); httpServer.close(); sshServer.close(); fs.rmSync(tmpDir, { recursive: true, force: true }); });
 
   const scanned = await scanHostKeys({ host: '127.0.0.1', port: sshPort, timeoutMs: 3000 }, {});
   assert.ok(scanned.length >= 1 && scanned[0].startsWith('SHA256:'));
@@ -1546,4 +1547,156 @@ test('v0.22.0 #21: HostKeyStore supports multiple pinned keys and /internal/host
   const body = await resp.json();
   assert.equal(body.ok, true);
   assert.ok(Array.isArray(body.fingerprints) && body.fingerprints.length >= 1);
+});
+
+test('v0.24.0: strictHostKey rejects unknown keys, TOCTOU approve 409, GET // 400, policy fail-closed & ?, global bulk cap, secret redaction', async (t) => {
+  const { privateKey: rsaKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  let passwordSeenOnStrict = false;
+  const sshServer = new SshServer({ hostKeys: [rsaKey] }, (client) => {
+    client.on('error', () => {});
+    client.on('authentication', (ctx) => {
+      if (ctx.method === 'password') passwordSeenOnStrict = true;
+      ctx.accept();
+    });
+    client.on('ready', () => {
+      client.on('session', (accept) => {
+        const s = accept();
+        s.on('pty', (ok) => ok());
+        s.on('shell', (acceptShell) => {
+          const sh = acceptShell();
+          sh.write('Router# ');
+          sh.on('data', (d) => {
+            const cmd = d.toString('utf8');
+            if (cmd.includes('badcmd')) {
+              sh.write('% Invalid input detected at ^ marker.\r\nRouter# ');
+            } else if (cmd.includes('dropme')) {
+              sh.write('partial');
+              sh.end();
+              client.end();
+            }
+          });
+        });
+      });
+    });
+  });
+  await new Promise((r) => sshServer.listen(0, '127.0.0.1', r));
+  const sshPort = sshServer.address().port;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-v24-'));
+  const hk = new HostKeyStore({ auditDir: tmpDir });
+  const { httpServer } = createProxyServer({ secret: SECRET, auditDir: tmpDir, recordTranscripts: false, hostKeys: hk, strictHostKey: true });
+  await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
+  const proxyPort = httpServer.address().port;
+  t.after(() => {
+    httpServer.closeAllConnections?.();
+    httpServer.closeAllConnections?.(); httpServer.close();
+    sshServer.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  // 1. WEBSSH_STRICT_HOSTKEY=true rejects unknown host key BEFORE sending password.
+  const tokStrict = signTicket({
+    typ: 'ssh', jti: 'jti-strict-00001', uid: 1, user: 'admin', host: '127.0.0.1', port: sshPort,
+    iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 30,
+  }, SECRET);
+  const strictEvents = await new Promise((resolve) => {
+    const evs = [];
+    const ws = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(tokStrict)}`);
+    ws.on('message', (raw) => {
+      const m = JSON.parse(raw.toString('utf8'));
+      evs.push(m);
+      if (m.type === 'ready') ws.send(JSON.stringify({ type: 'auth', username: 'admin', password: 'never-sent-pw' }));
+      if (m.type === 'error') { ws.close(); resolve(evs); }
+    });
+  });
+  assert.equal(passwordSeenOnStrict, false, 'strictHostKey must abort before sending password');
+  assert.ok(strictEvents.some((e) => e.type === 'hostkey' && e.status === 'unknown'));
+
+  // 2. Host-key approval TOCTOU race returns 409 on mismatched fingerprint, 200 on exact match.
+  const listRes = await (await fetch(`http://127.0.0.1:${proxyPort}/internal/hostkeys`, { headers: { 'X-WebSSH-Internal-Token': SECRET } })).json();
+  const pendingEntry = listRes.keys.find((k) => k.key === `127.0.0.1:${sshPort}`);
+  assert.ok(pendingEntry && pendingEntry.pending_fingerprint);
+  const conflictRes = await fetch(`http://127.0.0.1:${proxyPort}/internal/hostkeys/approve`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-WebSSH-Internal-Token': SECRET },
+    body: JSON.stringify({ key: pendingEntry.key, fingerprint: 'SHA256:WrongFingerprint00000000000000000000000000', approved_by: 'admin' }),
+  });
+  assert.equal(conflictRes.status, 409);
+  const okApprove = await fetch(`http://127.0.0.1:${proxyPort}/internal/hostkeys/approve`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-WebSSH-Internal-Token': SECRET },
+    body: JSON.stringify({ key: pendingEntry.key, fingerprint: pendingEntry.pending_fingerprint, approved_by: 'admin' }),
+  });
+  assert.equal(okApprove.status, 200);
+
+  // 3. Malformed HTTP request (GET //) returns 400 and does NOT crash proxy.
+  const raw400 = await new Promise((resolve) => {
+    const netMod = import('node:net');
+    netMod.then(({ default: net }) => {
+      const sock = net.connect(proxyPort, '127.0.0.1', () => {
+        sock.write('GET // HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n');
+      });
+      let out = '';
+      sock.on('data', (c) => { out += c.toString('utf8'); });
+      sock.on('end', () => resolve(out));
+    });
+  });
+  assert.match(raw400, /^HTTP\/1\.1 400 /);
+  assert.equal((await fetch(`http://127.0.0.1:${proxyPort}/healthz`)).status, 200);
+
+  // 4. Command guardrail fails CLOSED on invalid regex, drops ?, and blocks >1024-char lines.
+  const badPol = compileCommandPolicy({ role: 'ro', allow: '(?i)^show' });
+  assert.equal(badPol.invalid, true);
+  assert.equal(evaluateCommandPolicy('show version', badPol).allowed, false);
+  const goodPol = compileCommandPolicy({ role: 'ro', allow: '^show\\b' });
+  const st = { buf: '', inEsc: false, escKind: '', prevCr: false, overflow: false, warnedLineEdit: false };
+  const qBypass = filterPolicyInput('relo?ad\r', st, goodPol);
+  assert.equal(qBypass.droppedControl, true);
+  assert.equal(qBypass.actions.some((a) => a.type === 'blocked' && a.command === 'reload'), true);
+  const longLine = filterPolicyInput('show ' + 'a'.repeat(1100) + '\r', st, goodPol);
+  assert.equal(longLine.actions.some((a) => a.type === 'blocked' && /1024/.test(a.reason)), true);
+
+  // 5. Global bulk concurrency semaphore caps parallel execs across multiple concurrent jobs.
+  let activeExecs = 0;
+  let peakExecs = 0;
+  const mgr = createBulkJobManager({
+    maxConcurrent: 3,
+    execFn: async () => {
+      activeExecs += 1;
+      peakExecs = Math.max(peakExecs, activeExecs);
+      await new Promise((r) => setTimeout(r, 25));
+      activeExecs -= 1;
+      return { ok: true, exit_code: 0, stdout: 'ok', stderr: '', duration_ms: 25 };
+    },
+  });
+  const targets5 = Array.from({ length: 5 }, (_, i) => ({ device_id: i + 1, hostname: `sw${i}`, host: '10.0.0.1', port: 22 }));
+  const jobs = [1, 2, 3, 4].map(() => mgr.start({ targets: targets5, command: 'show ver', concurrency: 3 }));
+  await new Promise((resolve) => {
+    const iv = setInterval(() => {
+      if (jobs.every((j) => mgr.get(j.job_id).status === 'done')) { clearInterval(iv); resolve(); }
+    }, 20);
+  });
+  assert.ok(peakExecs <= 3, `expected peak global bulk concurrency <= 3, got ${peakExecs}`);
+
+  // 6. Bulk shell mode reports CLI errors (% Invalid input) as ok=false and mid-command disconnect as ok=false.
+  const badShellRes = await (await fetch(`http://127.0.0.1:${proxyPort}/internal/exec`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-WebSSH-Internal-Token': SECRET },
+    body: JSON.stringify({ host: '127.0.0.1', port: sshPort, username: 'admin', password: 'ok', command: 'badcmd', mode: 'shell', timeoutMs: 5000 }),
+  })).json();
+  assert.equal(badShellRes.ok, false);
+  assert.equal(badShellRes.status, 'error');
+
+  const dropRes = await (await fetch(`http://127.0.0.1:${proxyPort}/internal/exec`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-WebSSH-Internal-Token': SECRET },
+    body: JSON.stringify({ host: '127.0.0.1', port: sshPort, username: 'admin', password: 'ok', command: 'dropme', mode: 'shell', timeoutMs: 5000 }),
+  })).json();
+  assert.equal(dropRes.ok, false);
+  assert.equal(dropRes.status, 'disconnected');
+
+  // 7. Secret redaction scrubs SNMP communities & secrets in transcripts.
+  const red = redactSecrets('snmp-server community MyPrivComm RW\nenable secret 5 $1$xyz\nAuthorization: Bearer tok12345');
+  assert.ok(!red.includes('MyPrivComm') && !red.includes('$1$xyz') && !red.includes('tok12345') && red.includes('[REDACTED]'));
 });

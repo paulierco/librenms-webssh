@@ -39,7 +39,7 @@ final class WebSshBulkController
     ): mixed {
         $user = $request->user();
         abort_unless(
-            WebSshServiceProvider::isEnabled() && AccessGuard::canBulk($user),
+            WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($user, 'bulk'),
             403
         );
 
@@ -132,7 +132,7 @@ final class WebSshBulkController
     ): JsonResponse {
         $user = $request->user();
         abort_unless(
-            WebSshServiceProvider::isEnabled() && AccessGuard::canBulk($user),
+            WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($user, 'bulk'),
             403
         );
 
@@ -145,6 +145,12 @@ final class WebSshBulkController
         $command = trim((string) $request->input('command', ''));
         if ($command === '' || strlen($command) > 1024) {
             return response()->json(['error' => 'Enter a command to execute (1–1024 characters).'], 422);
+        }
+        // Enforce role command policy guardrail in Bulk Runner too (fail-closed on invalid policy).
+        $cmdPolicy = WebSshPolicy::commandPolicyFor($user);
+        $cmdVerdict = WebSshPolicy::evaluateCommand($command, $cmdPolicy);
+        if (! $cmdVerdict['allowed']) {
+            return response()->json(['error' => 'Command blocked by role policy: '.($cmdVerdict['reason'] ?? 'not permitted')], 403);
         }
 
         $username = trim((string) $request->input('username', ''));
@@ -194,7 +200,15 @@ final class WebSshBulkController
             if ($jh === null) {
                 return response()->json(['error' => 'Selected jump host not found.'], 404);
             }
-            $jumpClaim = ['host' => $jh['host'], 'port' => $jh['port']];
+            $jScope = ($jh['scope'] ?? 'user') === 'global' ? 'global' : 'user';
+            if ($jScope === 'user') {
+                try {
+                    JumpHostStore::assertUserJumpTargetSafe($jh['host'], (int) $jh['port']);
+                } catch (\InvalidArgumentException $e) {
+                    return response()->json(['error' => $e->getMessage()], 422);
+                }
+            }
+            $jumpClaim = ['host' => $jh['host'], 'port' => $jh['port'], 'scope' => $jScope];
         }
 
         $proxyUrl = (string) config('webssh.proxy_internal_url', 'http://127.0.0.1:8765');
@@ -239,12 +253,26 @@ final class WebSshBulkController
             ], 403);
         }
         if ($sensitiveDevs !== []) {
-            $reason = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', (string) $request->input('reason', '')));
-            if (! ChangeApprovalStore::reasonMatchesPattern($reason)) {
-                return response()->json([
-                    'error' => 'Sensitive-group device(s) selected. Provide a reason matching '.config('webssh.sensitive_reason_pattern', '^CHG-\d+').'.',
-                    'sensitive_device' => true,
-                ], 422);
+            if (config('webssh.require_second_person', false)) {
+                $wantBg = filter_var($request->input('break_glass', false), FILTER_VALIDATE_BOOLEAN);
+                $bgReason = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', (string) $request->input('break_glass_reason', '')));
+                if (! $wantBg || ! WebSshPolicy::allows($user, 'break_glass') || $bgReason === '') {
+                    return response()->json([
+                        'error' => 'Second-person approval (WEBSSH_REQUIRE_SECOND_PERSON) is active: sensitive-group devices cannot be targeted in Bulk Runner without an individual interactive approval.',
+                        'sensitive_device' => true,
+                    ], 422);
+                }
+                foreach ($sensitiveDevs as $sDev) {
+                    ChangeApprovalStore::notifyBreakGlass($sDev, $user, '[BULK BREAK-GLASS] '.$bgReason);
+                }
+            } else {
+                $reason = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', (string) $request->input('reason', '')));
+                if (! ChangeApprovalStore::reasonMatchesPattern($reason)) {
+                    return response()->json([
+                        'error' => 'Sensitive-group device(s) selected. Provide a reason matching '.config('webssh.sensitive_reason_pattern', '^CHG-\d+').'.',
+                        'sensitive_device' => true,
+                    ], 422);
+                }
             }
         }
 
@@ -380,7 +408,7 @@ final class WebSshBulkController
         JumpHostStore $jumps
     ): JsonResponse {
         $user = $request->user();
-        abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::canBulk($user), 403);
+        abort_unless(WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($user, 'bulk'), 403);
 
         $rawIds = $request->input('device_ids', []);
         if (! is_array($rawIds) || count($rawIds) === 0) {
@@ -390,6 +418,12 @@ final class WebSshBulkController
         $command = trim((string) $request->input('command', ''));
         if ($command === '' || strlen($command) > 1024) {
             return response()->json(['error' => 'Enter a command to execute (1–1024 characters).'], 422);
+        }
+        // Enforce role command policy guardrail in Bulk Runner too (fail-closed on invalid policy).
+        $cmdPolicy = WebSshPolicy::commandPolicyFor($user);
+        $cmdVerdict = WebSshPolicy::evaluateCommand($command, $cmdPolicy);
+        if (! $cmdVerdict['allowed']) {
+            return response()->json(['error' => 'Command blocked by role policy: '.($cmdVerdict['reason'] ?? 'not permitted')], 403);
         }
         $username = trim((string) $request->input('username', ''));
         $password = (string) $request->input('password', '');
@@ -436,7 +470,15 @@ final class WebSshBulkController
             if ($jh === null) {
                 return response()->json(['error' => 'Selected jump host not found.'], 404);
             }
-            $jumpClaim = ['host' => $jh['host'], 'port' => $jh['port']];
+            $jScope = ($jh['scope'] ?? 'user') === 'global' ? 'global' : 'user';
+            if ($jScope === 'user') {
+                try {
+                    JumpHostStore::assertUserJumpTargetSafe($jh['host'], (int) $jh['port']);
+                } catch (\InvalidArgumentException $e) {
+                    return response()->json(['error' => $e->getMessage()], 422);
+                }
+            }
+            $jumpClaim = ['host' => $jh['host'], 'port' => $jh['port'], 'scope' => $jScope];
         }
 
         $targets = [];
@@ -474,12 +516,23 @@ final class WebSshBulkController
             ], 403);
         }
         if ($hasSensitive) {
-            $reason = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', (string) $request->input('reason', '')));
-            if (! ChangeApprovalStore::reasonMatchesPattern($reason)) {
-                return response()->json([
-                    'error' => 'Sensitive-group device(s) selected. Provide a reason matching '.config('webssh.sensitive_reason_pattern', '^CHG-\d+').'.',
-                    'sensitive_device' => true,
-                ], 422);
+            if (config('webssh.require_second_person', false)) {
+                $wantBg = filter_var($request->input('break_glass', false), FILTER_VALIDATE_BOOLEAN);
+                $bgReason = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', (string) $request->input('break_glass_reason', '')));
+                if (! $wantBg || ! WebSshPolicy::allows($user, 'break_glass') || $bgReason === '') {
+                    return response()->json([
+                        'error' => 'Second-person approval (WEBSSH_REQUIRE_SECOND_PERSON) is active: sensitive-group devices cannot be targeted in Bulk Runner without an individual interactive approval.',
+                        'sensitive_device' => true,
+                    ], 422);
+                }
+            } else {
+                $reason = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', (string) $request->input('reason', '')));
+                if (! ChangeApprovalStore::reasonMatchesPattern($reason)) {
+                    return response()->json([
+                        'error' => 'Sensitive-group device(s) selected. Provide a reason matching '.config('webssh.sensitive_reason_pattern', '^CHG-\d+').'.',
+                        'sensitive_device' => true,
+                    ], 422);
+                }
             }
         }
         if ($targets === []) {
@@ -525,7 +578,7 @@ final class WebSshBulkController
     public function jobStatus(string $jobId, Request $request): JsonResponse
     {
         $user = $request->user();
-        abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::canBulk($user), 403);
+        abort_unless(WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($user, 'bulk'), 403);
         $proxyUrl = (string) config('webssh.proxy_internal_url', 'http://127.0.0.1:8765');
         try {
             $resp = Http::timeout(4)
@@ -550,7 +603,7 @@ final class WebSshBulkController
     public function cancelJob(string $jobId, Request $request): JsonResponse
     {
         $user = $request->user();
-        abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::canBulk($user), 403);
+        abort_unless(WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($user, 'bulk'), 403);
         $proxyUrl = (string) config('webssh.proxy_internal_url', 'http://127.0.0.1:8765');
         $tok = TicketSigner::internalToken();
         try {
@@ -574,7 +627,7 @@ final class WebSshBulkController
     public function saveSnapshot(string $jobId, Request $request, SnapshotStore $store): JsonResponse
     {
         $user = $request->user();
-        abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::canBulk($user) && $user !== null, 403);
+        abort_unless(WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($user, 'bulk') && $user !== null, 403);
         $deviceId = (int) $request->input('device_id', 0);
         $dev = Device::query()->find($deviceId);
         abort_unless($dev !== null && Gate::allows('view', $dev), 403);
@@ -606,7 +659,7 @@ final class WebSshBulkController
                 'device_id' => $deviceId,
                 'hostname' => (string) $dev->hostname,
                 'os' => (string) ($dev->os ?? ''),
-                'label' => substr('Bulk: '.((string) ($job['command'] ?? 'command')), 0, 120),
+                'label' => substr('Bulk: '.((string) ($job['command'] ?? 'command')), 0, 80),
                 'tag' => (string) $request->input('tag', 'baseline'),
                 'uid' => $uid,
                 'user' => (string) ($user->username ?? 'user'),

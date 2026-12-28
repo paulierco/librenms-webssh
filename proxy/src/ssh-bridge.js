@@ -105,30 +105,45 @@ function clampDim(val, fallback, min, max) {
 }
 
 /**
- * Compile and evaluate optional per-role proxy-side command policy (Issue #12).
- * Note: interactive line buffering cannot fully stop tab-completion, history edits, or multi-line pastes;
- * authoritative command authorization remains device-side TACACS+/RBAC.
+ * Compile and evaluate optional per-role proxy-side command guardrail (accident prevention;
+ * authoritative command authorization remains device-side TACACS+/RBAC).
+ * Fails CLOSED (`{ invalid: true, error }`) if a policy pattern is invalid in JS RegExp.
  */
 export function compileCommandPolicy(policy) {
   if (!policy || typeof policy !== 'object') return null;
+  if (policy.invalid) {
+    return { role: String(policy.role || ''), invalid: true, error: String(policy.error || 'Invalid command policy') };
+  }
   let allowRe = null;
   let denyRe = null;
+  let sawAny = false;
   try {
-    if (typeof policy.allow === 'string' && policy.allow && policy.allow.length <= 256) {
+    if (typeof policy.allow === 'string' && policy.allow.trim()) {
+      sawAny = true;
+      if (policy.allow.length > 256) throw new Error('allow pattern exceeds 256 characters');
       allowRe = new RegExp(policy.allow, 'i');
     }
-    if (typeof policy.deny === 'string' && policy.deny && policy.deny.length <= 256) {
+    if (typeof policy.deny === 'string' && policy.deny.trim()) {
+      sawAny = true;
+      if (policy.deny.length > 256) throw new Error('deny pattern exceeds 256 characters');
       denyRe = new RegExp(policy.deny, 'i');
     }
-  } catch {
-    return null;
+  } catch (err) {
+    return {
+      role: String(policy.role || ''),
+      invalid: true,
+      error: `Invalid command policy regex: ${err instanceof Error ? err.message : String(err)}`,
+    };
   }
-  if (!allowRe && !denyRe) return null;
-  return { role: String(policy.role || ''), allowRe, denyRe };
+  if (!sawAny) return null;
+  return { role: String(policy.role || ''), allowRe, denyRe, invalid: false };
 }
 
 export function evaluateCommandPolicy(line, compiled) {
   if (!compiled) return { allowed: true };
+  if (compiled.invalid) {
+    return { allowed: false, reason: compiled.error || 'invalid command policy (fail-closed)' };
+  }
   const cmd = String(line || '').trim();
   if (!cmd) return { allowed: true };
   if (compiled.denyRe && compiled.denyRe.test(cmd)) {
@@ -140,11 +155,13 @@ export function evaluateCommandPolicy(line, compiled) {
   return { allowed: true };
 }
 
+const MAX_POLICY_LINE_LEN = 1024;
+
 /**
- * Filter terminal input under an active command policy (Issue #20).
- * Drops escape sequences (arrows, Home/End, Delete, F-keys) and editing control
- * chars (Tab, Ctrl-A/D/K/W, etc.) so the proxy shadow buffer cannot diverge
- * from the remote device line buffer.
+ * Filter terminal input under an active command guardrail.
+ * Drops escape sequences, editing control chars, and `?` (Cisco inline help),
+ * and blocks commands exceeding 1024 chars so the proxy shadow buffer cannot
+ * diverge from the remote line buffer.
  */
 export function filterPolicyInput(data, state, compiled) {
   const actions = [];
@@ -177,6 +194,7 @@ export function filterPolicyInput(data, state, compiled) {
     }
     if (ch === '\x03' || ch === '\x15') {
       state.buf = '';
+      state.overflow = false;
       state.prevCr = false;
       actions.push({ type: 'write', data: ch });
       continue;
@@ -194,23 +212,32 @@ export function filterPolicyInput(data, state, compiled) {
       }
       state.prevCr = (ch === '\r');
       const submitted = state.buf;
+      const wasOverflow = Boolean(state.overflow);
       state.buf = '';
-      const verdict = evaluateCommandPolicy(submitted, compiled);
-      if (!verdict.allowed) {
-        actions.push({ type: 'blocked', command: submitted, reason: verdict.reason });
+      state.overflow = false;
+      if (wasOverflow) {
+        actions.push({ type: 'blocked', command: submitted, reason: 'command exceeds 1024-char policy limit' });
       } else {
-        actions.push({ type: 'submit', data: ch, command: submitted });
+        const verdict = evaluateCommandPolicy(submitted, compiled);
+        if (!verdict.allowed) {
+          actions.push({ type: 'blocked', command: submitted, reason: verdict.reason });
+        } else {
+          actions.push({ type: 'submit', data: ch, command: submitted });
+        }
       }
       continue;
     }
-    if (code < 0x20) {
+    if (code < 0x20 || ch === '?') {
       droppedControl = true;
       continue;
     }
     state.prevCr = false;
-    if (state.buf.length < 1024) {
-      state.buf += ch;
+    if (state.buf.length >= MAX_POLICY_LINE_LEN) {
+      state.overflow = true;
+      droppedControl = true;
+      continue;
     }
+    state.buf += ch;
     actions.push({ type: 'write', data: ch });
   }
   return { actions, droppedControl };
@@ -249,7 +276,12 @@ export function attachSshBridge(ws, ticket, options) {
   let kiAutoAnswered = false;
   let transcript = { write() {}, close() {}, recorded: false, hasCast: false };
   const compiledCmdPolicy = compileCommandPolicy(ticket.cmd_policy);
-  const ownerPolicyState = { buf: '', inEsc: false, escKind: '', prevCr: false, warnedLineEdit: false };
+  if (compiledCmdPolicy && compiledCmdPolicy.invalid) {
+    sendJson(ws, { type: 'error', message: `Session refused (fail-closed): ${compiledCmdPolicy.error || 'invalid command policy'}` });
+    try { ws.close(1008, 'invalid_command_policy'); } catch {}
+    return;
+  }
+  const ownerPolicyState = { buf: '', inEsc: false, escKind: '', prevCr: false, overflow: false, warnedLineEdit: false };
   const jumpHostLabel = ticket.jump ? `${ticket.jump.host}:${ticket.jump.port}` : null;
   const reasonLabel = ticket.reason || null;
   const MAX_SFTP_BYTES = 10 * 1024 * 1024;
@@ -647,7 +679,8 @@ export function attachSshBridge(ws, ticket, options) {
         tryKeyboard: !privateKey,
         hostVerifier: (keyMaterial) => {
           if (!options.hostKeys) return true;
-          const res = options.hostKeys.verify(ticket.host, ticket.port, keyMaterial, trustNewHostKey, jumpHostLabel || '');
+          const strict = Boolean(options.strictHostKey);
+          const res = options.hostKeys.verify(ticket.host, ticket.port, keyMaterial, trustNewHostKey, jumpHostLabel || '', strict);
           if (res.replaced) {
             options.metrics?.incHostkeyChanges();
             options.audit?.record({
@@ -674,7 +707,7 @@ export function attachSshBridge(ws, ticket, options) {
             persisted: res.persisted,
             error: res.error || null,
           });
-          if (res.status === 'error') {
+          if (res.status === 'error' || res.status === 'unknown') {
             hostKeyVerificationError = res.error || 'Host key verification failed.';
             return false;
           }
@@ -960,7 +993,8 @@ export function attachSshBridge(ws, ticket, options) {
           tryKeyboard: !jKey,
           hostVerifier: (keyMaterial) => {
             if (!options.hostKeys) return true;
-            const res = options.hostKeys.verify(ticket.jump.host, ticket.jump.port, keyMaterial, trustNewHostKey, 'jump');
+            const strict = Boolean(options.strictHostKey);
+            const res = options.hostKeys.verify(ticket.jump.host, ticket.jump.port, keyMaterial, trustNewHostKey, 'jump', strict);
             if (res.replaced) {
               options.audit?.record({
                 event: 'hostkey_replaced',
@@ -978,7 +1012,7 @@ export function attachSshBridge(ws, ticket, options) {
                 at: new Date().toISOString(),
               });
             }
-            if (res.status === 'error') {
+            if (res.status === 'error' || res.status === 'unknown') {
               sendJson(ws, { type: 'error', message: `Jump host key verification error: ${res.error}` });
               return false;
             }
@@ -1522,9 +1556,8 @@ export function execSshCommand(params, options = {}) {
 
     const makeHostVerifier = (h, p, scope) => (keyMaterial) => {
       if (!options.hostKeys) return true;
-      const res = options.hostKeys.verify(h, p, keyMaterial, false, scope);
-      if (res.status === 'error') return false;
-      if (res.status === 'changed') return false;
+      const res = options.hostKeys.verify(h, p, keyMaterial, false, scope, Boolean(options.strictHostKey));
+      if (res.status === 'error' || res.status === 'unknown' || res.status === 'changed') return false;
       return true;
     };
 
@@ -1622,8 +1655,18 @@ export function execSshCommand(params, options = {}) {
               const cleaned = stdout
                 .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
                 .replace(/\r/g, '')
-                .replace(/--\s*more\s*--|---\(more(?:\s+\d+%)?\)---|->\s*more\s*<-|press any key to continue/gi, '');
-              finish({ ok: true, exit_code: 0, stdout: cleaned.trim(), stderr, exec_mode: 'shell', init_command: bulkInitCmd });
+                .replace(/--\s*more\s*--|---\(more(?:\s+\d+%)?\)---|->\s*more\s*<-|press any key to continue/gi, '')
+                .trim();
+              const cliError = /(?:%\s*(?:Invalid input|Incomplete command|Ambiguous command)|^\s*(?:ERROR:|Syntax error|Unknown command)|command not found|Permission denied)/im.test(cleaned);
+              finish({
+                ok: !cliError,
+                status: cliError ? 'error' : 'unknown',
+                exit_code: null,
+                stdout: cleaned,
+                stderr: cliError ? (stderr || 'Device CLI reported a command error.') : stderr,
+                exec_mode: 'shell',
+                init_command: bulkInitCmd,
+              });
             }, 150);
           }
         };
@@ -1654,8 +1697,30 @@ export function execSshCommand(params, options = {}) {
           const cleaned = stdout
             .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
             .replace(/\r/g, '')
-            .replace(/--\s*more\s*--|---\(more(?:\s+\d+%)?\)---|->\s*more\s*<-|press any key to continue/gi, '');
-          finish({ ok: true, exit_code: 0, stdout: cleaned.trim(), stderr, exec_mode: 'shell', init_command: bulkInitCmd });
+            .replace(/--\s*more\s*--|---\(more(?:\s+\d+%)?\)---|->\s*more\s*<-|press any key to continue/gi, '')
+            .trim();
+          if (phase !== 'done') {
+            finish({
+              ok: false,
+              status: 'disconnected',
+              exit_code: null,
+              stdout: cleaned,
+              stderr: stderr || 'SSH shell closed before command completed.',
+              exec_mode: 'shell',
+              init_command: bulkInitCmd,
+            });
+            return;
+          }
+          const cliError = /(?:%\s*(?:Invalid input|Incomplete command|Ambiguous command)|^\s*(?:ERROR:|Syntax error|Unknown command)|command not found|Permission denied)/im.test(cleaned);
+          finish({
+            ok: !cliError,
+            status: cliError ? 'error' : 'unknown',
+            exit_code: null,
+            stdout: cleaned,
+            stderr: cliError ? (stderr || 'Device CLI reported a command error.') : stderr,
+            exec_mode: 'shell',
+            init_command: bulkInitCmd,
+          });
         });
 
         // Kick off if device emits no banner at all.

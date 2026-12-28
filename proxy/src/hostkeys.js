@@ -81,9 +81,10 @@ export class HostKeyStore {
 
   /**
    * Verify a host key against known_hosts.json.
-   * @returns {{ status: 'tofu' | 'verified' | 'changed' | 'error', fingerprint: string, previousFingerprint: string | null, persisted: boolean, error?: string }}
+   * When strict=true, unknown host keys are rejected and queued as pending instead of auto-trusted (TOFU).
+   * @returns {{ status: 'tofu' | 'verified' | 'changed' | 'unknown' | 'error', fingerprint: string, previousFingerprint: string | null, persisted: boolean, error?: string }}
    */
-  verify(host, port, keyMaterial, trustNew = false, jumpScope = '') {
+  verify(host, port, keyMaterial, trustNew = false, jumpScope = '', strict = false) {
     const fp = HostKeyStore.fingerprint(keyMaterial);
     if (this.corrupted) {
       const permissionError = this.loadErrorCode === 'EACCES' || this.loadErrorCode === 'EPERM';
@@ -104,7 +105,30 @@ export class HostKeyStore {
     const existing = this.entries[key];
 
     if (!existing || !existing.fingerprint) {
-      this.entries[key] = { fingerprint: fp, first_seen: now, last_seen: now };
+      if (strict && !trustNew) {
+        const history = Array.isArray(existing?.history) ? existing.history.slice(-19) : [];
+        if (!history.length || history[history.length - 1].fingerprint !== fp) {
+          history.push({ action: 'pending_unknown', fingerprint: fp, at: now });
+        }
+        this.entries[key] = {
+          fingerprint: '',
+          pending_fingerprint: fp,
+          pending_seen_at: now,
+          first_seen: existing?.first_seen || now,
+          last_seen: now,
+          status: 'pending',
+          history,
+        };
+        const persisted = this.save();
+        return {
+          status: 'unknown',
+          fingerprint: fp,
+          previousFingerprint: null,
+          persisted,
+          error: `Strict host key verification: unknown host key for ${host}:${port} (${fp}). Pre-seed or approve at /plugin/webssh/host-keys.`,
+        };
+      }
+      this.entries[key] = { fingerprint: fp, first_seen: now, last_seen: now, status: 'verified' };
       const persisted = this.save();
       return { status: 'tofu', fingerprint: fp, previousFingerprint: null, persisted };
     }
@@ -176,18 +200,27 @@ export class HostKeyStore {
     });
   }
 
-  /** Approve a pending host key change (global trust rotation). */
-  approvePending(key, approvedBy = 'admin') {
+  /**
+   * Approve a pending host key change (global trust rotation).
+   * When expectedFingerprint is provided, rejects mismatches to prevent TOCTOU approval races.
+   */
+  approvePending(key, approvedBy = 'admin', expectedFingerprint = '') {
     const existing = this.entries[key];
     if (!existing) return null;
     const now = new Date().toISOString();
     const nextFp = existing.pending_fingerprint || existing.fingerprint;
-    const prevFp = existing.fingerprint;
+    if (!nextFp) return null;
+    const expected = String(expectedFingerprint || '').trim();
+    if (expected && expected !== nextFp) {
+      return { conflict: true, expected, actual: nextFp };
+    }
+    const prevFp = existing.fingerprint || null;
     const history = Array.isArray(existing.history) ? existing.history.slice(-19) : [];
     history.push({ action: 'approved', previous: prevFp, fingerprint: nextFp, by: String(approvedBy), at: now });
     this.entries[key] = {
       fingerprint: nextFp,
-      previous_fingerprint: prevFp !== nextFp ? prevFp : (existing.previous_fingerprint || null),
+      fingerprints: [nextFp],
+      previous_fingerprint: prevFp && prevFp !== nextFp ? prevFp : (existing.previous_fingerprint || null),
       first_seen: existing.first_seen || now,
       last_seen: now,
       status: 'verified',

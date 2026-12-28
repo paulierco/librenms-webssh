@@ -5,8 +5,11 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=librenms
-Group=librenms
+# Dedicated unprivileged service account (separate from the `librenms` web app user).
+# Create with: sudo useradd --system --no-create-home --shell /usr/sbin/nologin librenms-webssh
+# Add `librenms` to the `librenms-webssh` group so the web UI can read audit logs read-only.
+User=librenms-webssh
+Group=librenms-webssh
 WorkingDirectory=/opt/librenms/vendor/community/librenms-webssh/proxy
 EnvironmentFile=/etc/librenms-webssh-proxy.env
 ExecStart=/usr/bin/node /opt/librenms/vendor/community/librenms-webssh/proxy/src/server.js

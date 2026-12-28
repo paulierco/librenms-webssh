@@ -142,11 +142,13 @@ final class ChangeApprovalStore
         return $this->withLock(function () use ($deviceId, $hostname, $requesterUid, $requesterUser, $reason): array {
             $now = time();
             $all = $this->prune($this->loadUnsafe());
+            $cleanReason = substr(trim($reason), 0, 120);
             foreach ($all as $existing) {
                 if (
                     ($existing['status'] ?? '') === 'pending'
                     && (int) ($existing['device_id'] ?? 0) === $deviceId
                     && (int) ($existing['requester_uid'] ?? -1) === $requesterUid
+                    && strtolower(trim((string) ($existing['reason'] ?? ''))) === strtolower($cleanReason)
                     && (int) ($existing['expires_at'] ?? 0) >= $now
                 ) {
                     $existing['reused'] = true;
@@ -220,14 +222,17 @@ final class ChangeApprovalStore
         });
     }
 
-    /** Verify an approved ID belongs to this user/device and hasn't expired. */
-    public function isApprovedFor(?string $approvalId, int $deviceId, int $requesterUid): bool
+    /** Verify an approved ID belongs to this user, device, and (when provided) exact reason, and hasn't expired. */
+    public function isApprovedFor(?string $approvalId, int $deviceId, int $requesterUid, ?string $reason = null): bool
     {
         if ($approvalId === null || $approvalId === '') {
             return false;
         }
         $req = $this->find($approvalId);
         if ($req === null) {
+            return false;
+        }
+        if ($reason !== null && strtolower(trim((string) ($req['reason'] ?? ''))) !== strtolower(trim($reason))) {
             return false;
         }
 
@@ -237,15 +242,15 @@ final class ChangeApprovalStore
             && (int) ($req['expires_at'] ?? 0) >= time();
     }
 
-    /** Atomically validate and consume an approved request once (when single-use is enabled). */
-    public function consumeIfApproved(?string $approvalId, int $deviceId, int $requesterUid, ?bool $singleUse = null): bool
+    /** Atomically validate (including reason binding) and consume an approved request once (when single-use is enabled). */
+    public function consumeIfApproved(?string $approvalId, int $deviceId, int $requesterUid, ?bool $singleUse = null, ?string $reason = null): bool
     {
         if ($approvalId === null || $approvalId === '' || ! preg_match('/\A[a-f0-9]{16}\z/', $approvalId)) {
             return false;
         }
         $oneShot = $singleUse ?? (bool) config('webssh.approval_single_use', true);
 
-        return $this->withLock(function () use ($approvalId, $deviceId, $requesterUid, $oneShot): bool {
+        return $this->withLock(function () use ($approvalId, $deviceId, $requesterUid, $oneShot, $reason): bool {
             $all = $this->loadUnsafe();
             $now = time();
             foreach ($all as &$item) {
@@ -257,6 +262,7 @@ final class ChangeApprovalStore
                     || (int) ($item['device_id'] ?? 0) !== $deviceId
                     || (int) ($item['requester_uid'] ?? -1) !== $requesterUid
                     || (int) ($item['expires_at'] ?? 0) < $now
+                    || ($reason !== null && strtolower(trim((string) ($item['reason'] ?? ''))) !== strtolower(trim($reason)))
                 ) {
                     return false;
                 }

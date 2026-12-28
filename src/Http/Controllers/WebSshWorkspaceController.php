@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\Gate;
 use InvalidArgumentException;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\AdhocPolicyStore;
+use LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore;
 use LibreNMS\Plugins\WebSsh\Services\CommandSnippets;
 use LibreNMS\Plugins\WebSsh\Services\DeviceContext;
 use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
@@ -37,7 +38,7 @@ final class WebSshWorkspaceController
         TargetResolver $resolver
     ): mixed {
         $user = $request->user();
-        abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::canUse($user), 403);
+        abort_unless(WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($user, 'connect'), 403);
 
         $favoriteIds = $prefs->getFavorites($user);
         $recentIds = $prefs->getRecents($user);
@@ -171,8 +172,8 @@ final class WebSshWorkspaceController
             'initialPort' => $initialPort,
             'playbooks' => TroubleshootingPlaybooks::catalog(),
             'osRegistry' => TroubleshootingPlaybooks::OS_REGISTRY,
-            'canBroadcast' => AccessGuard::canBroadcast($user),
-            'canAdhoc' => $adhocStore->canUser($user, $adhocPolicy),
+            'canBroadcast' => WebSshPolicy::allows($user, 'broadcast'),
+            'canAdhoc' => WebSshPolicy::allows($user, 'adhoc'),
             'adhocPolicy' => $adhocPolicy,
             'savedKeys' => $savedKeys,
             'allowSavedKeys' => $allowSavedKeys,
@@ -202,7 +203,7 @@ final class WebSshWorkspaceController
         TargetResolver $resolver
     ): JsonResponse {
         $user = $request->user();
-        abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::canUse($user), 403);
+        abort_unless(WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($user, 'connect'), 403);
 
         if (! class_exists(DeviceGroup::class)) {
             return response()->json(['devices' => []]);
@@ -261,7 +262,7 @@ final class WebSshWorkspaceController
     ): JsonResponse {
         Gate::authorize('view', $device);
         $user = $request->user();
-        abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::canUse($user) && $user !== null, 403);
+        abort_unless(WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($user, 'connect') && $user !== null, 403);
 
         $res = $prefs->toggleFavorite($user, (int) $device->device_id);
         $formatted = null;
@@ -290,7 +291,7 @@ final class WebSshWorkspaceController
     public function saveLayout(Request $request, UserPreferences $prefs): JsonResponse
     {
         $user = $request->user();
-        abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::canUse($user) && $user !== null, 403);
+        abort_unless(WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($user, 'connect') && $user !== null, 403);
 
         try {
             $ws = $prefs->saveWorkspace($user, [
@@ -310,7 +311,7 @@ final class WebSshWorkspaceController
     public function destroyLayout(string $id, Request $request, UserPreferences $prefs): JsonResponse
     {
         $user = $request->user();
-        abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::canUse($user) && $user !== null, 403);
+        abort_unless(WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($user, 'connect') && $user !== null, 403);
 
         $deleted = $prefs->deleteWorkspace($user, $id);
 
@@ -329,7 +330,7 @@ final class WebSshWorkspaceController
     ): JsonResponse {
         Gate::authorize('view', $device);
         $user = $request->user();
-        abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::canUse($user), 403);
+        abort_unless(WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($user, 'connect'), 403);
 
         if (! class_exists(Link::class)) {
             return response()->json(['neighbors' => []]);
@@ -390,9 +391,9 @@ final class WebSshWorkspaceController
     {
         Gate::authorize('view', $device);
         $user = $request->user();
-        abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::canUse($user), 403);
+        abort_unless(WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($user, 'connect'), 403);
 
-        return response()->json(['snapshots' => $store->listForDevice((int) $device->device_id)]);
+        return response()->json(['snapshots' => $store->listForDevice((int) $device->device_id, $user)]);
     }
 
     /** Save a persistent diagnostic snapshot for historical Before/After comparison. */
@@ -400,7 +401,7 @@ final class WebSshWorkspaceController
     {
         Gate::authorize('view', $device);
         $user = $request->user();
-        abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::canUse($user) && $user !== null, 403);
+        abort_unless(WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($user, 'connect') && $user !== null, 403);
 
         try {
             $saved = $store->save([
@@ -424,7 +425,7 @@ final class WebSshWorkspaceController
     public function destroySnapshot(string $id, Request $request, SnapshotStore $store): JsonResponse
     {
         $user = $request->user();
-        abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::canUse($user) && $user !== null, 403);
+        abort_unless(WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($user, 'connect') && $user !== null, 403);
 
         $snap = $store->find($id);
         if ($snap === null) {
@@ -452,8 +453,13 @@ final class WebSshWorkspaceController
         abort_unless(WebSshServiceProvider::isEnabled() && $user !== null, 403);
 
         $policy = $adhocStore->get();
-        if (! $adhocStore->canUser($user, $policy)) {
+        if (! WebSshPolicy::allows($user, 'adhoc')) {
             return response()->json(['error' => 'Ad-hoc Quick Connect is disabled or not permitted for your role.'], 403);
+        }
+
+        $cmdPolicy = WebSshPolicy::commandPolicyFor($user);
+        if (is_array($cmdPolicy) && ! empty($cmdPolicy['invalid'])) {
+            return response()->json(['error' => 'Invalid WEBSSH_COMMAND_POLICIES configuration for your role; connection refused (fail-closed).'], 422);
         }
 
         $rawHost = trim((string) $request->input('host', ''));
@@ -462,6 +468,24 @@ final class WebSshWorkspaceController
             $validated = $adhocStore->validateTarget($rawHost, $port, $policy);
         } catch (InvalidArgumentException $e) {
             return response()->json(['error' => $e->getMessage()], 422);
+        }
+
+        // Block bypassing sensitive-device change approvals via Ad-hoc Quick Connect.
+        try {
+            $binIp = @inet_pton($validated['ip']);
+            $q = Device::query()->where('hostname', $validated['host'])->orWhere('hostname', $validated['ip']);
+            if ($binIp !== false) {
+                $q->orWhere('ip', $binIp);
+            }
+            foreach ($q->limit(5)->get() as $matchedDev) {
+                if (ChangeApprovalStore::isSensitiveDevice($matchedDev)) {
+                    return response()->json([
+                        'error' => 'Target matches sensitive LibreNMS device "'.((string) $matchedDev->hostname).'". Connect via its device page so sensitive-group approval controls apply.',
+                        'sensitive_device' => true,
+                    ], 403);
+                }
+            }
+        } catch (Throwable) {
         }
 
         $reason = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', (string) $request->input('reason', '')));
@@ -481,7 +505,15 @@ final class WebSshWorkspaceController
             if ($resolvedJump === null) {
                 return response()->json(['error' => 'Selected jump host not found.'], 404);
             }
-            $jumpClaim = ['host' => $resolvedJump['host'], 'port' => $resolvedJump['port']];
+            $jScope = ($resolvedJump['scope'] ?? 'user') === 'global' ? 'global' : 'user';
+            if ($jScope === 'user') {
+                try {
+                    JumpHostStore::assertUserJumpTargetSafe($resolvedJump['host'], (int) $resolvedJump['port']);
+                } catch (InvalidArgumentException $e) {
+                    return response()->json(['error' => $e->getMessage()], 422);
+                }
+            }
+            $jumpClaim = ['host' => $resolvedJump['host'], 'port' => $resolvedJump['port'], 'scope' => $jScope];
         }
 
         $plainKey = null;
@@ -530,7 +562,7 @@ final class WebSshWorkspaceController
                 'ad_hoc' => true,
                 'allow_trust_new_hostkey' => WebSshPolicy::allows($user, 'trust_hostkey'),
                 'abilities' => WebSshPolicy::ticketAbilities($user),
-                'cmd_policy' => WebSshPolicy::commandPolicyFor($user),
+                'cmd_policy' => $cmdPolicy,
             ],
             $secret,
             (int) config('webssh.ticket_ttl_seconds', 30)

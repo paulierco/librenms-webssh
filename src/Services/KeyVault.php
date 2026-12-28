@@ -38,13 +38,73 @@ final class KeyVault
             throw new InvalidArgumentException('Key must be a valid PEM or OpenSSH private key.');
         }
 
-        $encrypted = str_contains($cleanKey, 'ENCRYPTED')
-            || str_contains($cleanKey, 'Proc-Type: 4,ENCRYPTED');
-        $fingerprint = 'sha256:'.substr(hash('sha256', $cleanKey), 0, 16);
+        $meta = self::inspectKey($cleanKey);
 
         return [
             'name' => $cleanName,
             'key' => $cleanKey,
+            'encrypted' => $meta['encrypted'],
+            'fingerprint' => $meta['fingerprint'],
+        ];
+    }
+
+    /**
+     * Parse OpenSSH (openssh-key-v1) or PEM private key to accurately detect passphrase
+     * encryption and compute the real SHA256 public-key fingerprint (matching ssh-keygen -lf).
+     *
+     * @return array{encrypted:bool,fingerprint:string}
+     */
+    public static function inspectKey(string $cleanKey): array
+    {
+        $encrypted = str_contains($cleanKey, 'BEGIN ENCRYPTED PRIVATE KEY')
+            || str_contains($cleanKey, 'Proc-Type: 4,ENCRYPTED');
+        $fingerprint = 'sha256:'.substr(hash('sha256', $cleanKey), 0, 16);
+
+        // OpenSSH new-format private key ("-----BEGIN OPENSSH PRIVATE KEY-----").
+        if (str_contains($cleanKey, 'BEGIN OPENSSH PRIVATE KEY')) {
+            $lines = array_filter(
+                explode("\n", $cleanKey),
+                static fn (string $l): bool => trim($l) !== '' && ! str_starts_with(trim($l), '-----')
+            );
+            $raw = base64_decode(implode('', $lines), true);
+            $magic = "openssh-key-v1\0";
+            if ($raw !== false && str_starts_with($raw, $magic)) {
+                $off = strlen($magic);
+                $readStr = static function (string $buf, int &$pos): ?string {
+                    if ($pos + 4 > strlen($buf)) {
+                        return null;
+                    }
+                    $u = unpack('Nlen', substr($buf, $pos, 4));
+                    $len = is_array($u) ? (int) $u['len'] : -1;
+                    $pos += 4;
+                    if ($len < 0 || $pos + $len > strlen($buf)) {
+                        return null;
+                    }
+                    $out = substr($buf, $pos, $len);
+                    $pos += $len;
+
+                    return $out;
+                };
+                $cipherName = $readStr($raw, $off);
+                $kdfName = $readStr($raw, $off);
+                $readStr($raw, $off); // kdfoptions
+                if ($cipherName !== null) {
+                    $encrypted = $cipherName !== 'none' || ($kdfName !== null && $kdfName !== 'none');
+                }
+                if ($off + 4 <= strlen($raw)) {
+                    $cnt = unpack('Nnum', substr($raw, $off, 4));
+                    $off += 4;
+                    if (is_array($cnt) && (int) $cnt['num'] >= 1) {
+                        $pubBlob = $readStr($raw, $off);
+                        if ($pubBlob !== null && $pubBlob !== '') {
+                            $fingerprint = 'SHA256:'.rtrim(base64_encode(hash('sha256', $pubBlob, true)), '=');
+                        }
+                    }
+                }
+            }
+        }
+
+        return [
             'encrypted' => $encrypted,
             'fingerprint' => $fingerprint,
         ];
@@ -199,23 +259,23 @@ final class KeyVault
             return null;
         }
         $uid = (string) ($user->user_id ?? $user->id ?? 0);
-        $primarySecret = self::vaultSecret();
-        $fallbackSecret = (string) config('webssh.secret', '');
+        $candidates = array_values(array_unique(array_filter([
+            self::vaultSecret(),
+            (string) config('webssh.secret', ''),
+            (string) config('webssh.secret_previous', ''),
+        ], static fn (string $s): bool => strlen($s) >= 32)));
         $aad = 'uid:'.$uid.':key:'.$id;
         foreach ($stored as $item) {
             if (is_array($item) && ($item['id'] ?? '') === $id && is_string($item['blob'] ?? null)) {
-                try {
-                    return self::decryptBlob($item['blob'], $primarySecret, 'webssh-key-vault-v1', $aad);
-                } catch (RuntimeException $e) {
-                    if ($fallbackSecret !== $primarySecret && strlen($fallbackSecret) >= 32) {
-                        try {
-                            return self::decryptBlob($item['blob'], $fallbackSecret, 'webssh-key-vault-v1', $aad);
-                        } catch (RuntimeException) {
-                            // Fall through to unified message below.
-                        }
+                $lastErr = null;
+                foreach ($candidates as $secret) {
+                    try {
+                        return self::decryptBlob($item['blob'], $secret, 'webssh-key-vault-v1', $aad);
+                    } catch (RuntimeException $e) {
+                        $lastErr = $e;
                     }
-                    throw new RuntimeException('Saved SSH key could not be decrypted (WEBSSH_VAULT_KEY or WEBSSH_SECRET may have changed). Re-save the key in My Settings.', 0, $e);
                 }
+                throw new RuntimeException('Saved SSH key could not be decrypted (WEBSSH_VAULT_KEY or WEBSSH_SECRET may have changed). Re-save the key in My Settings.', 0, $lastErr);
             }
         }
 

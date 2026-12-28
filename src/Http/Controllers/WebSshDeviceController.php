@@ -47,7 +47,7 @@ final class WebSshDeviceController
     {
         Gate::authorize('view', $device);
         abort_unless(
-            WebSshServiceProvider::isEnabled() && AccessGuard::canUse($request->user()),
+            WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($request->user(), 'connect'),
             403
         );
 
@@ -80,6 +80,13 @@ final class WebSshDeviceController
             $legacy = $legacyPermitted && filter_var($request->input('legacy'), FILTER_VALIDATE_BOOLEAN);
         }
 
+        $cmdPolicy = WebSshPolicy::commandPolicyFor($user);
+        if (is_array($cmdPolicy) && ! empty($cmdPolicy['invalid'])) {
+            return response()->json([
+                'error' => 'Invalid WEBSSH_COMMAND_POLICIES configuration for your role; connection refused (fail-closed).',
+            ], 422);
+        }
+
         $secret = (string) config('webssh.secret', '');
         $jumpClaim = null;
         $jumpId = trim((string) $request->input('jump_id', ''));
@@ -88,10 +95,18 @@ final class WebSshDeviceController
             if ($resolvedJump === null) {
                 return response()->json(['error' => 'Selected jump host not found.'], 404);
             }
+            $jScope = ($resolvedJump['scope'] ?? 'user') === 'global' ? 'global' : 'user';
+            if ($jScope === 'user') {
+                try {
+                    JumpHostStore::assertUserJumpTargetSafe($resolvedJump['host'], (int) $resolvedJump['port']);
+                } catch (\InvalidArgumentException $e) {
+                    return response()->json(['error' => $e->getMessage()], 422);
+                }
+            }
             $jumpClaim = [
                 'host' => $resolvedJump['host'],
                 'port' => $resolvedJump['port'],
-                'scope' => ($resolvedJump['scope'] ?? 'user') === 'global' ? 'global' : 'user',
+                'scope' => $jScope,
             ];
         }
 
@@ -142,7 +157,7 @@ final class WebSshDeviceController
                 if (config('webssh.require_second_person', false)) {
                     $approvalStore = app(ChangeApprovalStore::class);
                     $approvalId = trim((string) $request->input('approval_id', ''));
-                    if (! $approvalStore->isApprovedFor($approvalId, (int) $device->device_id, $approvalUid)) {
+                    if (! $approvalStore->isApprovedFor($approvalId, (int) $device->device_id, $approvalUid, $reason)) {
                         $pending = $approvalStore->createRequest(
                             (int) $device->device_id,
                             (string) ($device->hostname ?? $target['host']),
@@ -247,9 +262,9 @@ final class WebSshDeviceController
         }
 
         // Consume single-use approval right before minting the ticket (after key/broker checks pass).
-        if ($approvalToConsume !== null && ! app(ChangeApprovalStore::class)->consumeIfApproved($approvalToConsume, (int) $device->device_id, $approvalUid)) {
+        if ($approvalToConsume !== null && ! app(ChangeApprovalStore::class)->consumeIfApproved($approvalToConsume, (int) $device->device_id, $approvalUid, null, $reason)) {
             return response()->json([
-                'error' => 'Approval request was already used or has expired. Request a new approval.',
+                'error' => 'Approval request was already used, expired, or does not match this reason. Request a new approval.',
                 'sensitive_device' => true,
             ], 422);
         }
@@ -272,7 +287,7 @@ final class WebSshDeviceController
                 'init_command' => $initCommand,
                 'allow_trust_new_hostkey' => WebSshPolicy::allows($user, 'trust_hostkey'),
                 'abilities' => WebSshPolicy::ticketAbilities($user),
-                'cmd_policy' => WebSshPolicy::commandPolicyFor($user),
+                'cmd_policy' => $cmdPolicy,
                 'cred_ref' => $credRef,
                 'brokered' => $brokered,
                 'broker_username' => $brokerUser ?? '',
@@ -323,7 +338,7 @@ final class WebSshDeviceController
         abort_unless(
             WebSshServiceProvider::isEnabled()
             && config('webssh.audit_enabled', true)
-            && AccessGuard::canUse($request->user()),
+            && WebSshPolicy::allows($request->user(), 'connect'),
             403
         );
 
@@ -338,7 +353,7 @@ final class WebSshDeviceController
     public function searchDevices(Request $request, TargetResolver $resolver): JsonResponse
     {
         abort_unless(
-            WebSshServiceProvider::isEnabled() && AccessGuard::canUse($request->user()),
+            WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($request->user(), 'connect'),
             403
         );
 

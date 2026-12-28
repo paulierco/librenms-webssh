@@ -26,7 +26,11 @@ final class AuditLogReader
         $limit = max(1, min(500, $limit));
         $mode = $eventFilter !== null && in_array($eventFilter, self::EVENT_FILTERS, true) ? $eventFilter : 'sessions';
         if ($this->auditDir === null && AuditDbStore::isAvailable()) {
-            return AuditDbStore::recent($deviceId, $limit, $viewer, $mode);
+            $dbRows = AuditDbStore::recent($deviceId, $limit, $viewer, $mode);
+            if ($dbRows !== []) {
+                return $dbRows;
+            }
+            // Fall back to audit.jsonl when the DB table is migrated but not yet populated (e.g. WEBSSH_LARAVEL_INGEST_URL unset).
         }
         $rows = [];
         foreach ($this->loadAll() as $entry) {

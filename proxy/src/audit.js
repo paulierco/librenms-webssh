@@ -7,13 +7,34 @@ export function stripAnsi(text) {
   return String(text).replace(ANSI_RE, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
 }
 
+const SECRET_PATTERNS = [
+  [/(\bsnmp-server\s+community\s+)(\S+)/gi, '$1[REDACTED]'],
+  [/(\b(?:enable|line|tacacs-server|radius-server|ntp|crypto\s+isakmp|aaa)\b[^\n]*?\b(?:secret|password|key|pre-shared-key|shared-secret)\s+(?:\d+\s+)?)(\S+)/gi, '$1[REDACTED]'],
+  [/(\busername\s+\S+[^\n]*?\b(?:secret|password)\s+(?:\d+\s+)?)(\S+)/gi, '$1[REDACTED]'],
+  [/(\bset\s+(?:password|psksecret|secret)\s+(?:ENC\s+)?)(\S+)/gi, '$1[REDACTED]'],
+  [/(\b(?:pre-shared-key|shared-secret|wpa-psk|passphrase)\s*[:= ]\s*(?:0|7|ascii|hex)?\s*)(\S+)/gi, '$1[REDACTED]'],
+  [/(Authorization:\s*Bearer\s+)(\S+)/gi, '$1[REDACTED]'],
+];
+
+/** Scrub common network device secrets before writing transcripts/recordings to disk. */
+export function redactSecrets(text) {
+  let out = String(text || '');
+  for (const [re, rep] of SECRET_PATTERNS) {
+    out = out.replace(re, rep);
+  }
+  return out;
+}
+
 export class AuditLogger {
   /**
-   * @param {{ auditDir?: string, recordTranscripts?: boolean, maxTranscriptBytes?: number }} options
+   * @param {{ auditDir?: string, recordTranscripts?: boolean, maxTranscriptBytes?: number, redactSecrets?: boolean }} options
    */
   constructor(options = {}) {
     this.auditDir = options.auditDir ? path.resolve(options.auditDir) : '';
     this.recordTranscripts = Boolean(options.recordTranscripts);
+    this.redactSecrets = options.redactSecrets !== undefined
+      ? Boolean(options.redactSecrets)
+      : (process.env.WEBSSH_REDACT_SECRETS !== 'false');
     this.maxTranscriptBytes = Number(options.maxTranscriptBytes || 5 * 1024 * 1024);
     this.retentionDays = Math.max(0, Number(options.retentionDays ?? process.env.WEBSSH_AUDIT_RETENTION_DAYS ?? 0));
     this.enabled = this.auditDir !== '';
@@ -118,12 +139,14 @@ export class AuditLogger {
     }
 
     const maxBytes = this.maxTranscriptBytes;
+    const doRedact = this.redactSecrets;
     return {
       recorded: true,
       hasCast: Boolean(castStream),
       write(chunk) {
         if (stream && !truncated) {
-          const clean = stripAnsi(chunk);
+          const stripped = stripAnsi(chunk);
+          const clean = doRedact ? redactSecrets(stripped) : stripped;
           const bytes = Buffer.byteLength(clean);
           if (written + bytes > maxBytes) {
             stream.write('\n[transcript truncated at size limit]\n');
@@ -135,7 +158,8 @@ export class AuditLogger {
         }
         if (castStream && !castTruncated) {
           const elapsed = Math.max(0, (Date.now() - startedMs) / 1000);
-          const line = JSON.stringify([Number(elapsed.toFixed(4)), 'o', String(chunk)]) + '\n';
+          const payload = doRedact ? redactSecrets(String(chunk)) : String(chunk);
+          const line = JSON.stringify([Number(elapsed.toFixed(4)), 'o', payload]) + '\n';
           const bytes = Buffer.byteLength(line);
           if (castWritten + bytes > maxBytes) {
             castTruncated = true;

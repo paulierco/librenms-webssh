@@ -142,7 +142,7 @@ final class TargetResolver
         if ($port < 1 || $port > 65535) {
             return false;
         }
-        if ($port === $targetPort || AccessGuard::isAdmin($user)) {
+        if ($port === $targetPort || WebSshPolicy::allows($user, 'connect.port_override')) {
             return true;
         }
         $raw = (string) config('webssh.allowed_ports', '22');

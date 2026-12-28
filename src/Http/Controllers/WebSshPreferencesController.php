@@ -34,7 +34,7 @@ final class WebSshPreferencesController
 
         $user = $request->user();
         $allowSavedKeys = (bool) config('webssh.allow_saved_keys', true);
-        $allowUserJumps = (bool) config('webssh.allow_user_jump_hosts', true);
+        $allowUserJumps = (bool) config('webssh.allow_user_jump_hosts', false);
 
         return view('webssh::settings.index', [
             'userSettings' => $prefs->getSettings($user),
@@ -277,7 +277,7 @@ final class WebSshPreferencesController
         SettingsTemplates $templates
     ): JsonResponse {
         abort_unless(
-            WebSshServiceProvider::isEnabled() && AccessGuard::isAdmin($request->user()),
+            WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($request->user(), 'templates.manage'),
             403
         );
 
@@ -328,7 +328,7 @@ final class WebSshPreferencesController
     public function destroyTemplate(string $id, Request $request, SettingsTemplates $templates): JsonResponse
     {
         abort_unless(
-            WebSshServiceProvider::isEnabled() && AccessGuard::isAdmin($request->user()),
+            WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($request->user(), 'templates.manage'),
             403
         );
 

@@ -13,6 +13,7 @@ use InvalidArgumentException;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\AdhocPolicyStore;
 use LibreNMS\Plugins\WebSsh\Services\TicketSigner;
+use LibreNMS\Plugins\WebSsh\Services\WebSshPolicy;
 use LibreNMS\Plugins\WebSsh\WebSshServiceProvider;
 use Throwable;
 
@@ -24,7 +25,7 @@ final class WebSshShareController
     public function createInvite(string $session, Request $request): JsonResponse
     {
         $user = $request->user();
-        abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::canUse($user) && $user !== null, 403);
+        abort_unless(WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($user, 'connect') && $user !== null, 403);
 
         $secret = (string) config('webssh.secret', '');
         $internalToken = TicketSigner::internalToken();
@@ -57,9 +58,14 @@ final class WebSshShareController
         }
 
         $access = strtolower(trim((string) $request->input('access', 'ro'))) === 'rw' ? 'rw' : 'ro';
-        if ($access === 'rw' && ! config('webssh.allow_share_rw', false)) {
+        if ($access === 'rw' && ! WebSshPolicy::allows($user, 'share.rw')) {
             return response()->json([
-                'error' => 'Read-write session sharing is disabled (WEBSSH_ALLOW_SHARE_RW=false). Create a Read-Only share link instead.',
+                'error' => 'Read-write session sharing is disabled or not permitted for your role (WebSshPolicy: share.rw).',
+            ], 403);
+        }
+        if ($access === 'ro' && ! WebSshPolicy::allows($user, 'share.ro')) {
+            return response()->json([
+                'error' => 'Session sharing is not permitted for your role (WebSshPolicy: share.ro).',
             ], 403);
         }
         $ttlMin = max(5, min(60, (int) $request->input('ttl_minutes', 30)));
@@ -89,7 +95,7 @@ final class WebSshShareController
     public function joinPage(string $token, Request $request): mixed
     {
         $user = $request->user();
-        abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::canUse($user) && $user !== null, 403);
+        abort_unless(WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($user, 'connect') && $user !== null, 403);
 
         $invite = $this->verifyInvite($token);
         if ($invite === null) {
@@ -98,7 +104,7 @@ final class WebSshShareController
 
         $deviceId = (int) ($invite['device_id'] ?? 0);
         if ($deviceId <= 0) {
-            abort_unless(app(AdhocPolicyStore::class)->canUser($user), 403, 'You do not have permission to join ad-hoc sessions.');
+            abort_unless(WebSshPolicy::allows($user, 'adhoc'), 403, 'You do not have permission to join ad-hoc sessions.');
         } else {
             $device = Device::query()->find($deviceId);
             if ($device === null || ! Gate::allows('view', $device)) {
@@ -124,7 +130,7 @@ final class WebSshShareController
     public function joinTicket(string $token, Request $request): JsonResponse
     {
         $user = $request->user();
-        abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::canUse($user) && $user !== null, 403);
+        abort_unless(WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($user, 'connect') && $user !== null, 403);
 
         $invite = $this->verifyInvite($token);
         if ($invite === null) {
@@ -133,7 +139,7 @@ final class WebSshShareController
 
         $deviceId = (int) ($invite['device_id'] ?? 0);
         if ($deviceId <= 0) {
-            if (! app(AdhocPolicyStore::class)->canUser($user)) {
+            if (! WebSshPolicy::allows($user, 'adhoc')) {
                 return response()->json(['error' => 'You do not have permission to join ad-hoc sessions.'], 403);
             }
         } else {

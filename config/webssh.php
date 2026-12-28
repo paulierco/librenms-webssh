@@ -99,8 +99,15 @@ return [
     // Admin-defined jump servers (ProxyJump / bastion hosts) JSON map:
     // '{"dc1":{"name":"DC1 Bastion","host":"10.10.0.5","port":22}}'
     'jump_hosts' => (string) env('WEBSSH_JUMP_HOSTS', '{}'),
-    // Allow users to save their own jump hosts in LibreNMS users_prefs.
-    'allow_user_jump_hosts' => (bool) env('WEBSSH_ALLOW_USER_JUMP_HOSTS', true),
+    // Allow users to save their own jump hosts in LibreNMS users_prefs (false by default since v0.24.0).
+    'allow_user_jump_hosts' => (bool) env('WEBSSH_ALLOW_USER_JUMP_HOSTS', false),
+    // Optional comma-separated CIDR allowlist for user-defined jump hosts (loopback/link-local/metadata are always blocked).
+    'jump_allowed_cidrs' => (string) env('WEBSSH_JUMP_ALLOWED_CIDRS', ''),
+
+    // Redact common network device secrets (SNMP communities, enable secrets, PSKs, etc.) in transcripts & snapshots.
+    'redact_secrets' => (bool) env('WEBSSH_REDACT_SECRETS', true),
+    // Share diagnostic snapshots across all device viewers (false = private to author + admins by default).
+    'shared_snapshots' => (bool) env('WEBSSH_SHARED_SNAPSHOTS', false),
 
     // Default idle disconnect timeout shown in the UI (enforced by proxy).
     'idle_timeout_seconds' => (int) env('WEBSSH_IDLE_TIMEOUT', 3600),

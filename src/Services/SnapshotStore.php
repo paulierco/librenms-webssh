@@ -61,6 +61,9 @@ final class SnapshotStore
         // Strip ANSI escape codes and normalize line endings.
         $clean = (string) preg_replace('/\x1b\[[0-9;?]*[ -\/]*[@-~]/', '', $rawText);
         $clean = str_replace("\r", '', $clean);
+        if (! function_exists('config') || (bool) config('webssh.redact_secrets', true)) {
+            $clean = self::redactSecrets($clean);
+        }
         if (strlen($clean) > self::MAX_TEXT_BYTES) {
             $clean = substr($clean, -self::MAX_TEXT_BYTES);
         }
@@ -98,16 +101,38 @@ final class SnapshotStore
         return $record;
     }
 
+    /** Redact common network device secret patterns before saving snapshots. */
+    public static function redactSecrets(string $text): string
+    {
+        $patterns = [
+            '/(\bsnmp-server\s+community\s+)(\S+)/i' => '$1[REDACTED]',
+            '/(\b(?:enable|line|tacacs-server|radius-server|ntp|crypto\s+isakmp|aaa)\b[^\n]*?\b(?:secret|password|key|pre-shared-key|shared-secret)\s+(?:\d+\s+)?)(\S+)/i' => '$1[REDACTED]',
+            '/(\busername\s+\S+[^\n]*?\b(?:secret|password)\s+(?:\d+\s+)?)(\S+)/i' => '$1[REDACTED]',
+            '/(\bset\s+(?:password|psksecret|secret)\s+(?:ENC\s+)?)(\S+)/i' => '$1[REDACTED]',
+            '/(\b(?:pre-shared-key|shared-secret|wpa-psk|passphrase)\s*[:= ]\s*(?:0|7|ascii|hex)?\s*)(\S+)/i' => '$1[REDACTED]',
+            '/(Authorization:\s*Bearer\s+)(\S+)/i' => '$1[REDACTED]',
+        ];
+        foreach ($patterns as $re => $rep) {
+            $text = (string) preg_replace($re, $rep, $text);
+        }
+
+        return $text;
+    }
+
     /**
      * List snapshots for a device (newest first).
+     * Private to author + admins unless WEBSSH_SHARED_SNAPSHOTS=true.
      *
      * @return list<array<string, mixed>>
      */
-    public function listForDevice(int $deviceId): array
+    public function listForDevice(int $deviceId, ?object $viewer = null): array
     {
         if ($deviceId <= 0 || ! is_dir($this->dir)) {
             return [];
         }
+        $shared = function_exists('config') ? (bool) config('webssh.shared_snapshots', false) : false;
+        $viewerIsAdmin = $viewer !== null && AccessGuard::isAdmin($viewer);
+        $viewerUid = $viewer !== null ? (int) ($viewer->user_id ?? $viewer->id ?? -1) : -1;
         $rows = [];
         foreach (glob($this->dir.'/*.json') ?: [] as $file) {
             $raw = @file_get_contents($file);
@@ -116,6 +141,9 @@ final class SnapshotStore
             }
             $data = json_decode($raw, true);
             if (! is_array($data) || (int) ($data['device_id'] ?? 0) !== $deviceId) {
+                continue;
+            }
+            if ($viewer !== null && ! $shared && ! $viewerIsAdmin && (int) ($data['uid'] ?? -2) !== $viewerUid) {
                 continue;
             }
             $rows[] = $data;

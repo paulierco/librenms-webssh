@@ -1,5 +1,31 @@
 # Changelog
 
+## v0.24.0
+
+> **Safer defaults & deployment notes:**
+> - `WEBSSH_ALLOW_USER_JUMP_HOSTS` now defaults to **`false`** (prefer admin-defined `WEBSSH_JUMP_HOSTS`; when enabled, personal jump hosts hard-block loopback/link-local/metadata IPs, enforce `WEBSSH_ALLOWED_PORTS`, and respect `WEBSSH_JUMP_ALLOWED_CIDRS`).
+> - `WEBSSH_REDACT_SECRETS` defaults to **`true`** (scrubs SNMP communities, enable secrets, PSKs, and Bearer tokens from transcripts, `.cast` recordings, and snapshots).
+> - `WEBSSH_SHARED_SNAPSHOTS` defaults to **`false`** (diagnostic snapshots are private to their author and admins unless explicitly shared).
+> - `deploy/librenms-webssh-proxy.service` now specifies a dedicated unprivileged user (`librenms-webssh`) separate from `librenms`.
+
+### Security & Governance Fixes
+- **Bulk Runner Command Guardrails:** `WebSshBulkController::run()` and `startJob()` now enforce `WebSshPolicy::commandPolicyFor()` / `evaluateCommand()` (failing closed on invalid policies).
+- **Fail-Closed & Cross-Engine Command Guardrails:** `WebSshPolicy::commandPolicyFor()` uses a `~` delimiter (fixing RouterOS `^/(interface|ip)` rules), rejects PCRE-only inline modifiers like `(?i)`, and fails closed (`invalid: true`) on both Laravel and proxy sides. `filterPolicyInput()` now drops `?` (preventing Cisco inline-help buffer desync) and blocks lines over 1,024 chars instead of forwarding unbuffered characters. Guardrails are explicitly documented as **accident prevention** (use device-side TACACS+/RBAC for authoritative enforcement).
+- **Unified `WebSshPolicy::allows()` Enforcement:** Wired `WebSshPolicy::allows()` across `WebSshTab`, `WebSshDeviceController`, `WebSshBulkController`, `WebSshWorkspaceController`, `WebSshShareController`, `WebSshAuditController`, `WebSshPreferencesController`, and `TargetResolver::isPortAllowed()` so every ability override in `WEBSSH_ABILITY_ROLES` is enforced server-side.
+- **Working `WEBSSH_STRICT_HOSTKEY=true`:** `HostKeyStore::verify()` and `proxy/src/ssh-bridge.js` now honor `strictHostKey` across target, jump, and bulk connections — unknown host keys are rejected before sending credentials and queued as `pending` for admin approval.
+- **Sensitive-Device Approval Hardening:** Bound `ChangeApprovalStore` approvals to the exact `reason` string (preventing reuse across change tickets), enforced `WEBSSH_REQUIRE_SECOND_PERSON` in Bulk Runner, and blocked Ad-hoc Quick Connect targets that match a sensitive LibreNMS device.
+- **Host-Key Approval TOCTOU Protection:** `/internal/hostkeys/approve`, `WebSshHostKeyController::approve()`, and the Host Keys UI now require and verify the exact pending `fingerprint` (returning HTTP `409 Conflict` if it changed since page load).
+- **SSRF, Crash, CSV Injection, Privilege Separation & Secret Redaction:** Hard-blocked loopback/link-local/metadata IPs and arbitrary ports on personal jump hosts (including ticket-time DNS rebinding checks); wrapped `new URL()` in `proxy/src/server.js` HTTP handler so malformed URLs like `GET //` return `400` instead of crashing; added CSV formula-injection neutralization (`WebSshAuditController::csvSafe()`); separated systemd proxy service user (`librenms-webssh`); added default secret redaction (`redactSecrets()`) and private-by-default diagnostic snapshots.
+
+### Bug Fixes & Repository Basics
+- **Bulk Shell-Mode Accuracy:** `runViaShell()` now detects mid-command disconnects (`ok: false, status: 'disconnected'`), common CLI errors (`% Invalid input`, `Syntax error`, etc. → `ok: false, status: 'error'`), and reports `exit_code: null, status: 'unknown'` (with an `OK (shell)` badge) instead of fake `exit_code: 0`.
+- **Workspace Danger-Guard Cancel:** Cancelling a dangerous command prompt in Workspace now sends `\x03` (Ctrl-C) to clear the remote line (matching the Device tab).
+- **DB Audit Fallback:** `AuditLogReader::recent()` falls back to `audit.jsonl` when the migrated `webssh_audit_events` table is empty (and `README.md` now documents `WEBSSH_LARAVEL_INGEST_URL`).
+- **KeyVault Rotation & OpenSSH Parsing:** `KeyVault::retrievePlaintext()` falls back to `WEBSSH_SECRET_PREVIOUS` during secret rotation; `KeyVault::inspectKey()` parses OpenSSH `openssh-key-v1` binary headers to accurately detect passphrase encryption and compute the true `SHA256:` public-key fingerprint.
+- **Global Bulk Concurrency Cap:** `createBulkJobManager()` enforces a shared global semaphore across all concurrent bulk jobs.
+- **Bulk Snapshot Label Limit:** Truncated bulk snapshot labels to 80 chars matching `SnapshotStore::save()`.
+- **Clean Proxy Test Teardown & Repo Files:** Added `LICENSE` (MIT) and `SECURITY.md`, and ensured proxy test servers close idle keep-alive sockets immediately.
+
 ## v0.23.0
 
 - **Approval & Break-Glass Frontend Flows (Closes #18):**

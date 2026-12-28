@@ -139,42 +139,117 @@ final class WebSshPolicy
     }
 
     /**
-     * Resolve optional proxy-enforced allow/deny regex policy for the user's role (Issue #12).
-     * Admins are exempt unless an explicit "admin" key exists in WEBSSH_COMMAND_POLICIES.
+     * Resolve optional accident-prevention command allow/deny regex guardrail for the user's role.
+     * Note: proxy-side command filtering is an accident-prevention guardrail, NOT a security
+     * boundary — enforce authoritative command authorization via device-side TACACS+/RBAC.
      *
-     * @return null|array{role:string,allow?:string,deny?:string}
+     * Fails CLOSED (`['role' => ..., 'invalid' => true, 'error' => ...]`) if a configured
+     * policy pattern is invalid or uses PCRE-only syntax unsupported by JavaScript RegExp.
+     *
+     * @return null|array{role:string,allow?:string,deny?:string,invalid?:bool,error?:string}
      */
     public static function commandPolicyFor(?object $user): ?array
     {
         if ($user === null) {
             return null;
         }
-        $policies = self::parseJsonMap((string) config('webssh.command_policies', ''));
-        if ($policies === []) {
+        $raw = trim((string) config('webssh.command_policies', ''));
+        if ($raw === '') {
             return null;
         }
+        $decoded = json_decode($raw, true);
+        if (! is_array($decoded)) {
+            return ['role' => 'config', 'invalid' => true, 'error' => 'WEBSSH_COMMAND_POLICIES is not valid JSON.'];
+        }
 
-        foreach ($policies as $role => $rule) {
-            if (! is_array($rule)) {
-                continue;
-            }
+        foreach ($decoded as $role => $rule) {
             $roleName = strtolower(trim((string) $role));
             if ($roleName === '' || ! self::userMatchesRole($user, $roleName)) {
                 continue;
             }
-            $out = ['role' => $roleName];
-            foreach (['allow', 'deny'] as $kind) {
-                $pat = isset($rule[$kind]) && is_string($rule[$kind]) ? trim($rule[$kind]) : '';
-                if ($pat !== '' && strlen($pat) <= 256 && @preg_match('/'.$pat.'/i', '') !== false) {
-                    $out[$kind] = $pat;
-                }
+            if (! is_array($rule)) {
+                return ['role' => $roleName, 'invalid' => true, 'error' => 'Invalid command policy definition for role '.$roleName.'.'];
             }
-            if (isset($out['allow']) || isset($out['deny'])) {
+            $out = ['role' => $roleName];
+            $sawPattern = false;
+            foreach (['allow', 'deny'] as $kind) {
+                if (! array_key_exists($kind, $rule)) {
+                    continue;
+                }
+                if (! is_string($rule[$kind])) {
+                    return ['role' => $roleName, 'invalid' => true, 'error' => "Command policy '{$kind}' for role {$roleName} must be a string."];
+                }
+                $pat = trim($rule[$kind]);
+                if ($pat === '') {
+                    continue;
+                }
+                $sawPattern = true;
+                if (strlen($pat) > 256 || ! self::isValidCrossEngineRegex($pat)) {
+                    return ['role' => $roleName, 'invalid' => true, 'error' => "Invalid or non-JS-compatible command policy regex '{$kind}' for role {$roleName}."];
+                }
+                $out[$kind] = $pat;
+            }
+            if ($sawPattern) {
                 return $out;
             }
         }
 
         return null;
+    }
+
+    /** Validate a regex using a ~ delimiter and reject PCRE-only inline flags like (?i) that fail in JS RegExp. */
+    public static function isValidCrossEngineRegex(string $pattern): bool
+    {
+        if ($pattern === '' || strlen($pattern) > 256) {
+            return false;
+        }
+        // Reject PCRE-only inline modifiers (?i), (?m), (?s), (?x), (?U), possessive quantifiers, and lookbehind quirks unsupported in JS.
+        if (preg_match('/\(\?[imsxUuJ-]+[:)]/', $pattern) === 1) {
+            return false;
+        }
+        $safe = str_replace('~', '\~', $pattern);
+
+        return @preg_match('~'.$safe.'~i', '') !== false;
+    }
+
+    /**
+     * Evaluate a single command line (or multi-line block) against a resolved policy (used by Bulk Runner).
+     * Fails closed whenever the policy is flagged invalid.
+     *
+     * @param null|array{role:string,allow?:string,deny?:string,invalid?:bool,error?:string} $policy
+     * @return array{allowed:bool,reason?:string}
+     */
+    public static function evaluateCommand(string $command, ?array $policy): array
+    {
+        if ($policy === null) {
+            return ['allowed' => true];
+        }
+        if (! empty($policy['invalid'])) {
+            return ['allowed' => false, 'reason' => (string) ($policy['error'] ?? 'Invalid command policy (fail-closed).')];
+        }
+        $lines = preg_split('/\r?\n/', $command) ?: [];
+        foreach ($lines as $rawLine) {
+            $line = trim($rawLine);
+            if ($line === '') {
+                continue;
+            }
+            if (isset($policy['deny']) && $policy['deny'] !== '') {
+                $safeDeny = str_replace('~', '\~', $policy['deny']);
+                $m = @preg_match('~'.$safeDeny.'~i', $line);
+                if ($m === false || $m === 1) {
+                    return ['allowed' => false, 'reason' => 'matches deny rule for role "'.$policy['role'].'"'];
+                }
+            }
+            if (isset($policy['allow']) && $policy['allow'] !== '') {
+                $safeAllow = str_replace('~', '\~', $policy['allow']);
+                $m = @preg_match('~'.$safeAllow.'~i', $line);
+                if ($m !== 1) {
+                    return ['allowed' => false, 'reason' => 'not permitted by allow rule for role "'.$policy['role'].'"'];
+                }
+            }
+        }
+
+        return ['allowed' => true];
     }
 
     /** @param list<mixed> $roles */

@@ -14,6 +14,7 @@ use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\AuditDbStore;
 use LibreNMS\Plugins\WebSsh\Services\AuditLogReader;
 use LibreNMS\Plugins\WebSsh\Services\TicketSigner;
+use LibreNMS\Plugins\WebSsh\Services\WebSshPolicy;
 use LibreNMS\Plugins\WebSsh\WebSshServiceProvider;
 use Throwable;
 
@@ -24,7 +25,7 @@ final class WebSshAuditController
         abort_unless(
             WebSshServiceProvider::isEnabled()
             && config('webssh.audit_enabled', true)
-            && AccessGuard::canUse($request->user()),
+            && WebSshPolicy::allows($request->user(), 'connect'),
             403
         );
 
@@ -62,7 +63,7 @@ final class WebSshAuditController
         abort_unless(
             WebSshServiceProvider::isEnabled()
             && config('webssh.audit_enabled', true)
-            && AccessGuard::canUse($user),
+            && WebSshPolicy::allows($user, 'connect'),
             403
         );
 
@@ -88,7 +89,7 @@ final class WebSshAuditController
         abort_unless(
             WebSshServiceProvider::isEnabled()
             && config('webssh.audit_enabled', true)
-            && AccessGuard::canUse($user),
+            && WebSshPolicy::allows($user, 'connect'),
             403
         );
 
@@ -112,7 +113,7 @@ final class WebSshAuditController
     {
         $user = $request->user();
         abort_unless(
-            WebSshServiceProvider::isEnabled() && AccessGuard::canUse($user),
+            WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($user, 'connect'),
             403
         );
 
@@ -135,8 +136,9 @@ final class WebSshAuditController
                     $sessions,
                     static fn (array $s): bool => (int) ($s['device_id'] ?? 0) === $targetDevId
                 ));
-                if (! AccessGuard::isAdmin($user)) {
-                    // Non-admins can see who is connected to avoid conflicting edits, without exposing other users' watch/kill IDs.
+                $canWatch = WebSshPolicy::allows($user, 'watch');
+                if (! $canWatch) {
+                    // Non-watchers can see who is connected to avoid conflicting edits, without exposing other users' watch/kill IDs.
                     $sessions = array_map(static function (array $s) use ($user): array {
                         if (! AccessGuard::canViewSession($user, $s)) {
                             $s['can_watch'] = false;
@@ -157,7 +159,7 @@ final class WebSshAuditController
 
                 return response()->json(['sessions' => $sessions]);
             }
-            if (! AccessGuard::isAdmin($user)) {
+            if (! WebSshPolicy::allows($user, 'watch') && ! WebSshPolicy::allows($user, 'kill')) {
                 $sessions = array_values(array_filter(
                     $sessions,
                     static fn (array $s): bool => AccessGuard::canViewSession($user, $s)
@@ -173,7 +175,7 @@ final class WebSshAuditController
     public function killSession(string $session, Request $request): JsonResponse
     {
         abort_unless(
-            WebSshServiceProvider::isEnabled() && AccessGuard::isAdmin($request->user()),
+            WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($request->user(), 'kill'),
             403
         );
 
@@ -194,7 +196,7 @@ final class WebSshAuditController
     {
         $user = $request->user();
         abort_unless(
-            WebSshServiceProvider::isEnabled() && AccessGuard::isAdmin($user),
+            WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($user, 'watch'),
             403
         );
 
@@ -218,7 +220,7 @@ final class WebSshAuditController
         abort_unless(
             WebSshServiceProvider::isEnabled()
             && config('webssh.audit_enabled', true)
-            && AccessGuard::canUse($request->user()),
+            && WebSshPolicy::allows($request->user(), 'connect'),
             403
         );
 
@@ -248,7 +250,7 @@ final class WebSshAuditController
             $evt = (string) ($r['event'] ?? 'session_end');
             $detail = (string) ($r['reason'] ?? $r['command'] ?? $r['path'] ?? '');
             $statusVal = isset($r['status']) ? (string) $r['status'] : (isset($r['ok']) ? ($r['ok'] ? 'ok' : 'failed') : '');
-            fputcsv($fh, [
+            fputcsv($fh, array_map([self::class, 'csvSafe'], [
                 $evt,
                 (string) ($r['started_at'] ?? $r['at'] ?? ''),
                 (string) ($r['ended_at'] ?? ''),
@@ -262,7 +264,7 @@ final class WebSshAuditController
                 (string) ($r['duration_s'] ?? 0),
                 $statusVal,
                 (string) ($r['session_id'] ?? ''),
-            ]);
+            ]));
         }
         rewind($fh);
         $csv = (string) stream_get_contents($fh);
@@ -272,6 +274,16 @@ final class WebSshAuditController
             'Content-Type' => 'text/csv; charset=utf-8',
             'Content-Disposition' => 'attachment; filename="librenms-webssh-audit-'.gmdate('Y-m-d').'.csv"',
         ]);
+    }
+
+    /** Neutralize spreadsheet formula injection (CSV injection) on untrusted audit fields. */
+    public static function csvSafe(string $val): string
+    {
+        if ($val !== '' && preg_match('/\A[\s\x00-\x1f]*[=+\-@]|[\t\r]/', $val) === 1) {
+            return "'".$val;
+        }
+
+        return $val;
     }
 
     /** Authenticated internal endpoint for proxy audit ingestion into webssh_audit_events (Issue #8). */

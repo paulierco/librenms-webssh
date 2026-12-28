@@ -450,9 +450,13 @@
                 <p class="text-muted" style="font-size:12px;margin-bottom:10px">
                     Resolved server-side from <code>WebSshPolicy</code> (configure overrides with <code>WEBSSH_ABILITY_ROLES</code> and per-role command rules with <code>WEBSSH_COMMAND_POLICIES</code>).
                     @if(!empty($commandPolicy))
-                        <br><strong>Active command policy (role: <code>{{ $commandPolicy['role'] }}</code>):</strong>
-                        @if(!empty($commandPolicy['allow'])) allow <code>{{ $commandPolicy['allow'] }}</code>@endif
-                        @if(!empty($commandPolicy['deny'])) deny <code>{{ $commandPolicy['deny'] }}</code>@endif
+                        @if(!empty($commandPolicy['invalid']))
+                            <br><span class="text-danger"><strong>Command guardrail misconfigured (fail-closed):</strong> {{ $commandPolicy['error'] ?? 'Invalid WEBSSH_COMMAND_POLICIES regex' }}</span>
+                        @else
+                            <br><strong>Active command guardrail (role: <code>{{ $commandPolicy['role'] }}</code> — accident prevention only; use device TACACS+/RBAC for authoritative control):</strong>
+                            @if(!empty($commandPolicy['allow'])) allow <code>{{ $commandPolicy['allow'] }}</code>@endif
+                            @if(!empty($commandPolicy['deny'])) deny <code>{{ $commandPolicy['deny'] }}</code>@endif
+                        @endif
                     @endif
                 </p>
                 <div class="table-responsive">
