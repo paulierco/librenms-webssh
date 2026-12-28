@@ -100,14 +100,18 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
           jumpAuth: payload.jumpAuth || { sameAsTarget: true },
           timeoutMs: payload.timeoutMs || 15000,
         });
+        const authState = res.auth_state === 'ok' || res.auth_state === 'failed' || res.auth_state === 'not_attempted'
+          ? res.auth_state
+          : (res.auth_failed ? 'failed' : (res.authenticated ? 'ok' : 'not_attempted'));
         row = {
           device_id: Number(t.device_id || 0),
           hostname: String(t.hostname || t.host || ''),
           host: `${t.host}:${Number(t.port || 22)}`,
           os: String(t.os || ''),
           ok: Boolean(res.ok),
-          authenticated: Boolean(res.authenticated),
-          auth_failed: Boolean(res.auth_failed),
+          authenticated: Boolean(res.authenticated || authState === 'ok'),
+          auth_failed: Boolean(res.auth_failed || authState === 'failed'),
+          auth_state: authState,
           status: res.status || (res.ok ? 'ok' : 'error'),
           exit_code: res.exit_code ?? null,
           stdout: String(res.stdout || ''),
@@ -125,6 +129,7 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
           ok: false,
           authenticated: false,
           auth_failed: false,
+          auth_state: 'not_attempted',
           status: 'error',
           exit_code: null,
           stdout: '',
@@ -177,7 +182,7 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
               job.finishedMs = Date.now();
               return;
             }
-            if (canary.auth_failed) {
+            if (canary.auth_state === 'failed' || canary.auth_failed) {
               const remainingCount = targets.length - nextIdx;
               const abortMsg = `Aborted remaining ${remainingCount} device(s) after authentication failure on canary device ${canary.hostname} (TACACS+/RADIUS lockout protection).`;
               job.aborted_reason = abortMsg;
@@ -191,6 +196,7 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
                   ok: false,
                   authenticated: false,
                   auth_failed: false,
+                  auth_state: 'not_attempted',
                   status: 'aborted',
                   exit_code: null,
                   stdout: '',
@@ -207,7 +213,7 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
               job.finishedMs = Date.now();
               return;
             }
-            if (canary.authenticated || canary.ok) {
+            if (canary.auth_state === 'ok' || canary.authenticated || canary.ok) {
               authenticatedOnce = true;
             }
           }

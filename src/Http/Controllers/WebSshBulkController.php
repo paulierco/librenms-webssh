@@ -7,8 +7,6 @@ namespace LibreNMS\Plugins\WebSsh\Http\Controllers;
 use App\Models\Device;
 use App\Models\DeviceGroup;
 use App\Models\Eventlog;
-use Illuminate\Http\Client\Pool;
-use Illuminate\Http\Client\Response as HttpClientResponse;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
@@ -125,8 +123,8 @@ final class WebSshBulkController
     }
 
     /**
-     * Shared validation and preparation for both synchronous run() and async startJob()
-     * so permission, policy, jump-host, sensitive-device, and break-glass logic never diverge.
+     * Validate and prepare bulk execution request parameters, permissions, command policy,
+     * jump-host pinning, sensitive-device checks, and break-glass notifications.
      *
      * @return array<string, mixed>|JsonResponse
      */
@@ -134,8 +132,7 @@ final class WebSshBulkController
         Request $request,
         TargetResolver $resolver,
         KeyVault $vault,
-        JumpHostStore $jumps,
-        bool $requireResolvableTarget
+        JumpHostStore $jumps
     ): array|JsonResponse {
         $user = $request->user();
         abort_unless(
@@ -219,8 +216,6 @@ final class WebSshBulkController
             }
         }
 
-        $unresolvableResults = [];
-        $jobs = [];
         $targets = [];
         $targetDevices = [];
         $sensitiveBlocked = [];
@@ -239,20 +234,8 @@ final class WebSshBulkController
             }
             $target = $resolver->resolve($dev);
             if ($target === null) {
-                $unresolvableResults[] = [
-                    'device_id' => (int) $dev->device_id,
-                    'hostname' => (string) $dev->hostname,
-                    'host' => '',
-                    'ok' => false,
-                    'exit_code' => null,
-                    'stdout' => '',
-                    'stderr' => 'No resolvable IP/hostname.',
-                    'truncated' => false,
-                    'duration_ms' => 0,
-                ];
                 continue;
             }
-            $jobs[] = ['device' => $dev, 'target' => $target];
             $targetDevices[] = $dev;
             $targets[] = [
                 'device_id' => (int) $dev->device_id,
@@ -302,7 +285,7 @@ final class WebSshBulkController
             }
         }
 
-        if ($requireResolvableTarget && $targets === []) {
+        if ($targets === []) {
             return response()->json(['error' => 'No accessible resolvable devices selected.'], 422);
         }
 
@@ -323,270 +306,14 @@ final class WebSshBulkController
             'sealedKey' => $sealedKey,
             'batchJti' => $batchJti,
             'passphrase' => $passphrase,
-            'legacy' => $legacy,
             'jumpClaim' => $jumpClaim,
             'execMode' => $execMode,
-            'autoDisablePaging' => $autoDisablePaging,
             'allowTofu' => $allowTofu,
             'reason' => $reason,
             'breakGlass' => $breakGlass,
-            'jobs' => $jobs,
             'targets' => $targets,
             'targetDevices' => $targetDevices,
-            'unresolvableResults' => $unresolvableResults,
         ];
-    }
-
-    public function run(
-        Request $request,
-        TargetResolver $resolver,
-        KeyVault $vault,
-        JumpHostStore $jumps
-    ): JsonResponse {
-        $prep = $this->prepareBulkExecution($request, $resolver, $vault, $jumps, false);
-        if ($prep instanceof JsonResponse) {
-            return $prep;
-        }
-
-        $user = $prep['user'];
-        $command = $prep['command'];
-        $cmdPolicy = $prep['cmdPolicy'];
-        $username = $prep['username'];
-        $password = $prep['password'];
-        $privateKey = $prep['privateKey'];
-        $sealedKey = $prep['sealedKey'];
-        $batchJti = $prep['batchJti'];
-        $passphrase = $prep['passphrase'];
-        $legacy = $prep['legacy'];
-        $jumpClaim = $prep['jumpClaim'];
-        $execMode = $prep['execMode'];
-        $autoDisablePaging = $prep['autoDisablePaging'];
-        $allowTofu = $prep['allowTofu'];
-        $reason = $prep['reason'];
-        $breakGlass = $prep['breakGlass'];
-        $jobs = $prep['jobs'];
-        $results = $prep['unresolvableResults'];
-
-        $proxyUrl = (string) config('webssh.proxy_internal_url', 'http://127.0.0.1:8765');
-        $internalToken = TicketSigner::internalToken();
-
-        // Test devices sequentially one at a time until one successfully authenticates before running
-        // the rest in parallel, aborting on the first explicit auth failure (TACACS+/RADIUS lockout protection).
-        $concurrency = max(1, min(20, (int) config('webssh.bulk_concurrency', 10)));
-        $bulkTimeout = max(5, min(30, (int) config('webssh.bulk_timeout_seconds', 15)));
-        $proxyTimeoutMs = max(3000, ($bulkTimeout - 2) * 1000);
-        $cmdSummary = substr(str_replace("\n", '; ', $command), 0, 120);
-        $actorName = (string) ($user->username ?? 'user');
-        $actorUid = (int) ($user->user_id ?? $user->id ?? 0);
-        $abortedReason = null;
-
-        $runBatch = static function (array $batch) use (
-            $proxyUrl,
-            $internalToken,
-            $legacy,
-            $username,
-            $password,
-            $privateKey,
-            $sealedKey,
-            $batchJti,
-            $passphrase,
-            $command,
-            $cmdPolicy,
-            $allowTofu,
-            $reason,
-            $breakGlass,
-            $jumpClaim,
-            $execMode,
-            $autoDisablePaging,
-            $actorName,
-            $actorUid,
-            $bulkTimeout,
-            $proxyTimeoutMs,
-            $cmdSummary
-        ): array {
-            $responses = Http::pool(static function (Pool $pool) use (
-                $batch,
-                $proxyUrl,
-                $internalToken,
-                $legacy,
-                $username,
-                $password,
-                $privateKey,
-                $sealedKey,
-                $batchJti,
-                $passphrase,
-                $command,
-                $cmdPolicy,
-                $allowTofu,
-                $reason,
-                $breakGlass,
-                $jumpClaim,
-                $execMode,
-                $autoDisablePaging,
-                $actorName,
-                $actorUid,
-                $bulkTimeout,
-                $proxyTimeoutMs
-            ): array {
-                $reqs = [];
-                foreach ($batch as $idx => $job) {
-                    $t = $job['target'];
-                    $dev = $job['device'];
-                    $initCmd = $autoDisablePaging ? SessionInitProfiles::resolve($dev->os ?? null) : '';
-                    $reqs[] = $pool->as((string) $idx)
-                        ->timeout($bulkTimeout)
-                        ->withHeaders(['X-WebSSH-Secret' => $internalToken])
-                        ->post($proxyUrl.'/internal/exec', [
-                            'host' => $t['host'],
-                            'port' => $t['port'],
-                            'legacy' => $legacy || ! empty($t['legacy']),
-                            'username' => $username,
-                            'password' => $password,
-                            'privateKey' => $privateKey,
-                            'mode' => $execMode,
-                            'initCommand' => $initCmd,
-                            'sealedKey' => $sealedKey,
-                            'jti' => $batchJti,
-                            'passphrase' => $passphrase,
-                            'command' => $command,
-                            'cmd_policy' => $cmdPolicy,
-                            'allowTofu' => $allowTofu,
-                            'reason' => $reason,
-                            'break_glass' => $breakGlass,
-                            'timeoutMs' => $proxyTimeoutMs,
-                            'jump' => $jumpClaim,
-                            'jumpAuth' => ['sameAsTarget' => true],
-                            'actor' => $actorName,
-                            'uid' => $actorUid,
-                            'device_id' => (int) $dev->device_id,
-                            'hostname' => (string) $dev->hostname,
-                        ]);
-                }
-
-                return $reqs;
-            });
-
-            $batchRows = [];
-            foreach ($batch as $idx => $job) {
-                $dev = $job['device'];
-                $target = $job['target'];
-                $resp = $responses[(string) $idx] ?? null;
-
-                if ($resp instanceof HttpClientResponse) {
-                    $json = $resp->json();
-                    $ok = $resp->ok() && (bool) ($json['ok'] ?? false);
-                    $exitCode = $json['exit_code'] ?? null;
-                    $row = [
-                        'device_id' => (int) $dev->device_id,
-                        'hostname' => (string) $dev->hostname,
-                        'host' => $target['host'].':'.$target['port'],
-                        'ok' => $ok,
-                        'authenticated' => $resp->ok() && (bool) ($json['authenticated'] ?? false),
-                        'auth_failed' => $resp->ok() && (bool) ($json['auth_failed'] ?? false),
-                        'status' => (string) ($json['status'] ?? ($ok ? 'ok' : 'error')),
-                        'exit_code' => $exitCode,
-                        'stdout' => (string) ($json['stdout'] ?? ''),
-                        'stderr' => (string) ($json['stderr'] ?? ($resp->ok() ? '' : 'Proxy error HTTP '.$resp->status())),
-                        'truncated' => (bool) ($json['truncated'] ?? false),
-                        'duration_ms' => (int) ($json['duration_ms'] ?? 0),
-                    ];
-                } else {
-                    $errMsg = $resp instanceof Throwable ? $resp->getMessage() : 'Proxy unreachable';
-                    $row = [
-                        'device_id' => (int) $dev->device_id,
-                        'hostname' => (string) $dev->hostname,
-                        'host' => $target['host'].':'.$target['port'],
-                        'ok' => false,
-                        'authenticated' => false,
-                        'auth_failed' => false,
-                        'status' => 'error',
-                        'exit_code' => null,
-                        'stdout' => '',
-                        'stderr' => 'Proxy unreachable: '.$errMsg,
-                        'truncated' => false,
-                        'duration_ms' => 0,
-                    ];
-                }
-
-                $batchRows[] = $row;
-
-                // Log Eventlog AFTER execution with actual outcome + reason.
-                if (config('webssh.eventlog_enabled', true) && class_exists(Eventlog::class)) {
-                    try {
-                        $outcome = $row['ok']
-                            ? 'succeeded'
-                            : ('failed'.($row['exit_code'] !== null ? ' (exit '.$row['exit_code'].')' : ''));
-                        $reasonPart = $reason !== '' ? ' [Reason: '.$reason.']' : '';
-                        Eventlog::log(
-                            'WebSSH bulk command by '.$actorName.' '.$outcome.$reasonPart.': '.$cmdSummary,
-                            $dev,
-                            'webssh'
-                        );
-                    } catch (Throwable) {
-                    }
-                }
-            }
-
-            return $batchRows;
-        };
-
-        $jobCount = count($jobs);
-        $nextIdx = 0;
-        $authenticatedOnce = false;
-
-        // Sequential canary loop until one device authenticates or one fails authentication.
-        while ($nextIdx < $jobCount && ! $authenticatedOnce) {
-            $canaryRows = $runBatch([$jobs[$nextIdx]]);
-            $nextIdx++;
-            foreach ($canaryRows as $row) {
-                $results[] = $row;
-                if (! empty($row['auth_failed'])) {
-                    $remaining = $jobCount - $nextIdx;
-                    $abortedReason = 'Aborted remaining '.$remaining.' device(s) after authentication failure on canary device '.$row['hostname'].' (TACACS+/RADIUS lockout protection).';
-                    for ($i = $nextIdx; $i < $jobCount; $i++) {
-                        $dev = $jobs[$i]['device'];
-                        $target = $jobs[$i]['target'];
-                        $results[] = [
-                            'device_id' => (int) $dev->device_id,
-                            'hostname' => (string) $dev->hostname,
-                            'host' => $target['host'].':'.$target['port'],
-                            'ok' => false,
-                            'authenticated' => false,
-                            'auth_failed' => false,
-                            'status' => 'aborted',
-                            'exit_code' => null,
-                            'stdout' => '',
-                            'stderr' => $abortedReason,
-                            'skipped' => true,
-                            'truncated' => false,
-                            'duration_ms' => 0,
-                        ];
-                    }
-                    $nextIdx = $jobCount;
-                    break;
-                }
-                if (! empty($row['authenticated']) || ! empty($row['ok'])) {
-                    $authenticatedOnce = true;
-                }
-            }
-        }
-
-        // Fan out remaining devices in parallel chunks once credentials are confirmed valid.
-        if ($nextIdx < $jobCount && $abortedReason === null) {
-            foreach (array_chunk(array_slice($jobs, $nextIdx), $concurrency) as $chunk) {
-                foreach ($runBatch($chunk) as $row) {
-                    $results[] = $row;
-                }
-            }
-        }
-
-        return response()->json([
-            'ok' => $abortedReason === null,
-            'aborted_reason' => $abortedReason,
-            'concurrency' => $concurrency,
-            'timeout_seconds' => $bulkTimeout,
-            'results' => $results,
-        ]);
     }
 
     /** Start a background proxy-side Bulk Command job and return job_id immediately (Issue #3). */
@@ -596,7 +323,7 @@ final class WebSshBulkController
         KeyVault $vault,
         JumpHostStore $jumps
     ): JsonResponse {
-        $prep = $this->prepareBulkExecution($request, $resolver, $vault, $jumps, true);
+        $prep = $this->prepareBulkExecution($request, $resolver, $vault, $jumps);
         if ($prep instanceof JsonResponse) {
             return $prep;
         }

@@ -2988,3 +2988,590 @@ test('v0.28.1 Item 10: late WS input after SSH stream close does not re-arm idle
   const afterTimeouts = process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;
   assert.equal(afterTimeouts, beforeTimeouts, `late WS input after cleanup must not leak idleTimer (before=${beforeTimeouts}, after=${afterTimeouts})`);
 });
+
+// ═══════════════════════════════════════════════════════════════════════════
+// v0.29.0 Regression Tests (Items 1, 3, 4, 5, 6, 7, 9, 11)
+// (Items 8 & 10 are covered by v0.28.1 graceful shutdown & scalable sensitive-device tests)
+// ═══════════════════════════════════════════════════════════════════════════
+
+test('v0.29.0 Item 1: RW collaborator enforces BOTH owner and joiner policies and refuses invalid joiner policy', async (t) => {
+  const { privateKey: rsaKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  const receivedByDevice = [];
+  const fakeSsh = new SshServer({ hostKeys: [rsaKey] }, (client) => {
+    client.on('error', () => {});
+    client.on('authentication', (ctx) => ctx.accept());
+    client.on('ready', () => {
+      client.on('session', (accept) => {
+        const s = accept();
+        s.on('pty', (ok) => ok());
+        s.on('shell', (acceptShell) => {
+          const sh = acceptShell();
+          let buf = '';
+          sh.write('SW1# ');
+          sh.on('data', (d) => {
+            for (const ch of d.toString('utf8')) {
+              if (ch === '\x15') { buf = ''; continue; }
+              if (ch === '\r' || ch === '\n') {
+                if (buf.trim()) receivedByDevice.push(buf.trim());
+                buf = '';
+                sh.write('\r\nSW1# ');
+              } else {
+                buf += ch;
+                sh.write(ch);
+              }
+            }
+          });
+        });
+      });
+    });
+  });
+  await new Promise((r) => fakeSsh.listen(0, '127.0.0.1', r));
+  const sshPort = fakeSsh.address().port;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-v29-i1-'));
+  const hk = new HostKeyStore({ auditDir: tmpDir });
+  const { httpServer } = createProxyServer({
+    secret: SECRET, auditDir: tmpDir, recordTranscripts: false, hostKeys: hk, strictHostKey: false, allowShareRw: true,
+  });
+  await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
+  const proxyPort = httpServer.address().port;
+  t.after(() => {
+    httpServer.close();
+    fakeSsh.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const openOwner = async (jti, cmdPolicy = undefined) => {
+    const now = Math.floor(Date.now() / 1000);
+    const tok = signTicket({
+      typ: 'ssh', jti, uid: 1, user: 'owner', device_id: 10, hostname: 'sw1',
+      host: '127.0.0.1', port: sshPort, legacy: false,
+      ...(cmdPolicy ? { cmd_policy: cmdPolicy } : {}),
+      iat: now, exp: now + 30,
+    }, SECRET);
+    const ows = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(tok)}`);
+    const sid = await new Promise((resolve, reject) => {
+      ows.on('error', reject);
+      ows.on('message', (raw) => {
+        const m = JSON.parse(raw.toString('utf8'));
+        if (m.type === 'ready') ows.send(JSON.stringify({ type: 'auth', username: 'admin', password: 'ok', cols: 80, rows: 24 }));
+        if (m.type === 'connected') resolve(m.session_id);
+      });
+    });
+    return { ows, sid };
+  };
+
+  const joinCollab = async (ows, sid, jti, cmdPolicy = undefined) => {
+    const now = Math.floor(Date.now() / 1000);
+    const cTok = signTicket({
+      typ: 'collab', mode: 'collab', jti, uid: 2, user: 'joiner',
+      collab_session_id: sid, access: 'rw', invite_iat: now,
+      ...(cmdPolicy ? { cmd_policy: cmdPolicy } : {}),
+      iat: now, exp: now + 30,
+    }, SECRET);
+    const cws = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(cTok)}`);
+    const msgs = [];
+    const onOwnerReq = (raw) => {
+      const m = JSON.parse(raw.toString('utf8'));
+      if (m.type === 'collab_request') {
+        ows.send(JSON.stringify({ type: 'collab_decision', req_id: m.req_id, approve: true }));
+      }
+    };
+    ows.on('message', onOwnerReq);
+    const joined = await new Promise((resolve) => {
+      cws.on('unexpected-response', (_req, res) => resolve({ ok: false, httpStatus: res.statusCode }));
+      cws.on('error', () => {});
+      cws.on('close', () => resolve({ ok: false, msgs }));
+      cws.on('message', (raw) => {
+        const m = JSON.parse(raw.toString('utf8'));
+        msgs.push(m);
+        if (m.type === 'collab_joined') resolve({ ok: true, msgs });
+        if (m.type === 'error') resolve({ ok: false, error: m.message, msgs });
+      });
+    });
+    ows.off('message', onOwnerReq);
+    return { cws, msgs, joined };
+  };
+
+  // Case A: Restricted joiner + unrestricted owner -> joiner's "reload" MUST be blocked, "show ver" allowed.
+  const sessA = await openOwner('jti-i1-owner-a');
+  const colA = await joinCollab(sessA.ows, sessA.sid, 'jti-i1-join-a', { role: 'readonly', allow: '^show\\b' });
+  assert.equal(colA.joined.ok, true, 'restricted joiner should join unrestricted owner');
+  colA.cws.send(JSON.stringify({ type: 'input', data: 'reload\r' }));
+  colA.cws.send(JSON.stringify({ type: 'input', data: 'show ver\r' }));
+  await new Promise((r) => setTimeout(r, 150));
+  assert.ok(!receivedByDevice.includes('reload'), 'restricted joiner reload must NOT reach device');
+  assert.ok(receivedByDevice.includes('show ver'), 'restricted joiner show ver must reach device');
+  assert.ok(colA.msgs.some((m) => m.type === 'output' && String(m.data).includes('Command blocked')), 'restricted joiner must see block notice');
+
+  // Case B: Invalid joiner policy -> join MUST be refused!
+  const colInvalid = await joinCollab(sessA.ows, sessA.sid, 'jti-i1-join-bad', { role: 'broken', allow: '[unclosed' });
+  assert.equal(colInvalid.joined.ok, false, 'invalid joiner command policy must refuse collab join');
+  colA.cws.close();
+  sessA.ows.close();
+
+  // Case C: Unrestricted joiner + restricted owner -> owner policy blocks joiner's "reload".
+  receivedByDevice.length = 0;
+  const sessC = await openOwner('jti-i1-owner-c', { role: 'owner-ro', allow: '^show\\b' });
+  const colC = await joinCollab(sessC.ows, sessC.sid, 'jti-i1-join-c');
+  assert.equal(colC.joined.ok, true);
+  colC.cws.send(JSON.stringify({ type: 'input', data: 'reload\r' }));
+  colC.cws.send(JSON.stringify({ type: 'input', data: 'show clock\r' }));
+  await new Promise((r) => setTimeout(r, 150));
+  assert.ok(!receivedByDevice.includes('reload'), 'restricted owner must still block unrestricted joiner reload');
+  assert.ok(receivedByDevice.includes('show clock'), 'allowed command must pass');
+  colC.cws.close();
+  sessC.ows.close();
+});
+
+test('v0.29.0 Item 3: evaluateCommandPolicy matches shared command-policy JSON fixture', () => {
+  const fixture = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, '../../tests/fixtures/command-policy.json'), 'utf8'));
+  assert.ok(fixture.length >= 15);
+  for (const tc of fixture) {
+    const compiled = compileCommandPolicy(tc.policy);
+    const res = evaluateCommandPolicy(tc.command, compiled);
+    assert.equal(res.allowed, tc.allowed, `JS command-policy mismatch [${tc.name}]: ${tc.command}`);
+  }
+});
+
+test('v0.29.0 Item 4: passwords/secrets under allow policy pass through without logging/echo (owner, RW collab, Enable secret:, Ctrl-C clear)', async (t) => {
+  const { privateKey: rsaKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  const receivedSecrets = [];
+  const receivedCommands = [];
+  const fakeSsh = new SshServer({ hostKeys: [rsaKey] }, (client) => {
+    client.on('error', () => {});
+    client.on('authentication', (ctx) => ctx.accept());
+    client.on('ready', () => {
+      client.on('session', (accept) => {
+        const s = accept();
+        s.on('pty', (ok) => ok());
+        s.on('shell', (acceptShell) => {
+          const sh = acceptShell();
+          let awaitingPw = false;
+          let buf = '';
+          sh.write('SW1> ');
+          sh.on('data', (d) => {
+            for (const ch of d.toString('utf8')) {
+              if (ch === '\x03') {
+                buf = '';
+                awaitingPw = false;
+                sh.write('^C\r\nSW1> ');
+                continue;
+              }
+              if (ch === '\x15') { buf = ''; continue; }
+              if (ch === '\r' || ch === '\n') {
+                const line = buf;
+                buf = '';
+                if (awaitingPw) {
+                  receivedSecrets.push(line);
+                  awaitingPw = false;
+                  sh.write('\r\nSW1# ');
+                } else {
+                  if (line.trim()) receivedCommands.push(line.trim());
+                  if (line.trim() === 'enable') {
+                    awaitingPw = true;
+                    sh.write('\r\nEnable secret: ');
+                  } else {
+                    sh.write('\r\nSW1# ');
+                  }
+                }
+              } else {
+                buf += ch;
+                if (!awaitingPw) sh.write(ch);
+              }
+            }
+          });
+        });
+      });
+    });
+  });
+  await new Promise((r) => fakeSsh.listen(0, '127.0.0.1', r));
+  const sshPort = fakeSsh.address().port;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-v29-i4-'));
+  const hk = new HostKeyStore({ auditDir: tmpDir });
+  const { httpServer } = createProxyServer({
+    secret: SECRET, auditDir: tmpDir, recordTranscripts: true, hostKeys: hk, strictHostKey: false, allowShareRw: true,
+  });
+  await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
+  const proxyPort = httpServer.address().port;
+  t.after(() => {
+    httpServer.close();
+    fakeSsh.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const now = Math.floor(Date.now() / 1000);
+  const ownerTok = signTicket({
+    typ: 'ssh', jti: 'jti-i4-owner-1', uid: 1, user: 'owner', device_id: 10, hostname: 'sw1',
+    host: '127.0.0.1', port: sshPort, legacy: false,
+    cmd_policy: { role: 'ro', allow: '^(show|enable)\\b' },
+    iat: now, exp: now + 30,
+  }, SECRET);
+  const ows = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(ownerTok)}`);
+  const allWsMessages = [];
+  const sid = await new Promise((resolve, reject) => {
+    ows.on('error', reject);
+    ows.on('message', (raw) => {
+      const text = raw.toString('utf8');
+      allWsMessages.push(text);
+      const m = JSON.parse(text);
+      if (m.type === 'ready') ows.send(JSON.stringify({ type: 'auth', username: 'admin', password: 'ok', cols: 80, rows: 24 }));
+      if (m.type === 'connected') resolve(m.session_id);
+      if (m.type === 'collab_request') ows.send(JSON.stringify({ type: 'collab_decision', req_id: m.req_id, approve: true }));
+    });
+  });
+
+  // Join an RW collaborator too so we test both owner and RW collaborator secret handling.
+  const colTok = signTicket({
+    typ: 'collab', mode: 'collab', jti: 'jti-i4-col-1', uid: 2, user: 'peer',
+    collab_session_id: sid, access: 'rw', invite_iat: now,
+    cmd_policy: { role: 'ro', allow: '^(show|enable)\\b' },
+    iat: now, exp: now + 30,
+  }, SECRET);
+  const cws = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(colTok)}`);
+  await new Promise((resolve) => {
+    cws.on('message', (raw) => {
+      const text = raw.toString('utf8');
+      allWsMessages.push(text);
+      if (JSON.parse(text).type === 'collab_joined') resolve();
+    });
+  });
+
+  // Owner runs enable, sees "Enable secret:", types secret containing special chars -> reaches device, NOT logged/echoed.
+  ows.send(JSON.stringify({ type: 'input', data: 'enable\r' }));
+  await new Promise((r) => setTimeout(r, 120));
+  ows.send(JSON.stringify({ type: 'input', data: 'OwnerEn4ble?Sec;\r' }));
+  await new Promise((r) => setTimeout(r, 120));
+  ows.send(JSON.stringify({ type: 'input', data: 'reload\r' }));
+  await new Promise((r) => setTimeout(r, 120));
+
+  // RW collaborator runs enable, sees "Enable secret:", types secret -> reaches device, NOT logged/echoed.
+  cws.send(JSON.stringify({ type: 'input', data: 'enable\r' }));
+  await new Promise((r) => setTimeout(r, 120));
+  cws.send(JSON.stringify({ type: 'input', data: 'CollabEn4ble!Sec\r' }));
+  await new Promise((r) => setTimeout(r, 120));
+
+  // Ctrl-C at secret prompt clears secret state immediately (even before device output arrives) so reload is blocked.
+  ows.send(JSON.stringify({ type: 'input', data: 'enable\r' }));
+  await new Promise((r) => setTimeout(r, 120));
+  ows.send(JSON.stringify({ type: 'input', data: '\x03reload\r' }));
+  await new Promise((r) => setTimeout(r, 120));
+
+  cws.close();
+  ows.close();
+  await new Promise((r) => setTimeout(r, 120));
+
+  assert.ok(receivedSecrets.includes('OwnerEn4ble?Sec;'), 'owner enable secret must reach device');
+  assert.ok(receivedSecrets.includes('CollabEn4ble!Sec'), 'collab enable secret must reach device');
+  assert.ok(!receivedCommands.includes('reload'), 'reload after Enter or Ctrl-C must still be blocked');
+
+  const auditRaw = fs.existsSync(path.join(tmpDir, 'audit.jsonl')) ? fs.readFileSync(path.join(tmpDir, 'audit.jsonl'), 'utf8') : '';
+  assert.ok(!auditRaw.includes('OwnerEn4ble?Sec;'), 'owner secret must never appear in audit.jsonl');
+  assert.ok(!auditRaw.includes('CollabEn4ble!Sec'), 'collab secret must never appear in audit.jsonl');
+  const joinedWs = allWsMessages.join('\n');
+  assert.ok(!joinedWs.includes('OwnerEn4ble?Sec;'), 'owner secret must never appear in any WebSocket message');
+  assert.ok(!joinedWs.includes('CollabEn4ble!Sec'), 'collab secret must never appear in any WebSocket message');
+});
+
+test('v0.29.0 Item 5: bulk canary sequences until first auth_state=ok, aborts on auth_state=failed, ignores command Permission denied', async (t) => {
+  const { execSshCommand } = await import('../src/ssh-bridge.js');
+  const { privateKey: rsaKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  const fakeSsh = new SshServer({ hostKeys: [rsaKey] }, (client) => {
+    client.on('error', () => {});
+    client.on('authentication', (ctx) => {
+      if (ctx.method === 'password' && ctx.password === 'goodpw') ctx.accept();
+      else ctx.reject(['password']);
+    });
+    client.on('ready', () => {
+      client.on('session', (accept) => {
+        const s = accept();
+        s.on('exec', (acceptExec, _rej, info) => {
+          const ch = acceptExec();
+          if (info.command === 'cat /etc/shadow') {
+            ch.stderr.write('cat: /etc/shadow: Permission denied\n');
+            ch.exit(1);
+            ch.end();
+          } else {
+            ch.write('ok\n');
+            ch.exit(0);
+            ch.end();
+          }
+        });
+      });
+    });
+  });
+  await new Promise((r) => fakeSsh.listen(0, '127.0.0.1', r));
+  const sshPort = fakeSsh.address().port;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-v29-i5-'));
+  const hk = new HostKeyStore({ auditDir: tmpDir });
+  const fps = await scanHostKeys({ host: '127.0.0.1', port: sshPort, timeoutMs: 3000 }, {});
+  t.after(() => {
+    fakeSsh.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  // 1) Unknown host key -> auth_state must be 'not_attempted'.
+  const resUnk = await execSshCommand(
+    { host: '127.0.0.1', port: sshPort, username: 'ops', password: 'wrong', command: 'show ver', mode: 'exec' },
+    { secret: SECRET, hostKeys: hk, strictHostKey: true },
+  );
+  assert.equal(resUnk.auth_state, 'not_attempted');
+
+  // Seed host key for remaining real SSH tests.
+  hk.seedFingerprints('127.0.0.1', sshPort, fps, '', 'admin');
+
+  // 2) Bad password -> auth_state must be 'failed'.
+  const resBadPw = await execSshCommand(
+    { host: '127.0.0.1', port: sshPort, username: 'ops', password: 'wrong', command: 'show ver', mode: 'exec' },
+    { secret: SECRET, hostKeys: hk, strictHostKey: true },
+  );
+  assert.equal(resBadPw.ok, false);
+  assert.equal(resBadPw.auth_state, 'failed');
+
+  // 3) Successful login whose command prints "Permission denied" -> auth_state must be 'ok'!
+  const resPermDeniedCmd = await execSshCommand(
+    { host: '127.0.0.1', port: sshPort, username: 'ops', password: 'goodpw', command: 'cat /etc/shadow', mode: 'exec' },
+    { secret: SECRET, hostKeys: hk, strictHostKey: true },
+  );
+  assert.equal(resPermDeniedCmd.ok, false);
+  assert.equal(resPermDeniedCmd.auth_state, 'ok');
+  assert.match(resPermDeniedCmd.stderr, /Permission denied/);
+
+  // 4) Manager: canary timeout -> unknown host key -> bad password: runs strictly sequentially (maxInFlight===1) and aborts remaining 7 devices!
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const contacted = [];
+  const mgr1 = createBulkJobManager({
+    maxConcurrent: 5,
+    execFn: async (p) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      contacted.push(p.hostname);
+      await new Promise((r) => setTimeout(r, 25));
+      inFlight -= 1;
+      if (p.hostname === 'd0') return { ok: false, status: 'error', auth_state: 'not_attempted', stdout: '', stderr: 'ETIMEDOUT', duration_ms: 25 };
+      if (p.hostname === 'd1') return { ok: false, status: 'error', auth_state: 'not_attempted', stdout: '', stderr: 'Untrusted SSH host key', duration_ms: 25 };
+      if (p.hostname === 'd2') return { ok: false, status: 'error', auth_state: 'failed', stdout: '', stderr: 'All configured authentication methods failed', duration_ms: 25 };
+      return { ok: true, status: 'ok', auth_state: 'ok', stdout: 'ok', stderr: '', duration_ms: 25 };
+    },
+  });
+  const j1 = mgr1.start({
+    uid: 1, actor: 'admin', username: 'ops', command: 'show ver', concurrency: 5,
+    targets: Array.from({ length: 10 }, (_, i) => ({ device_id: i + 1, hostname: `d${i}`, host: `10.0.0.${i + 1}`, port: 22 })),
+  });
+  await new Promise((resolve) => {
+    const iv = setInterval(() => { if (mgr1.get(j1.job_id).status !== 'running') { clearInterval(iv); resolve(); } }, 20);
+  });
+  const j1Done = mgr1.get(j1.job_id);
+  assert.equal(maxInFlight, 1, 'canary must run strictly one at a time until auth_state=ok');
+  assert.deepEqual(contacted, ['d0', 'd1', 'd2'], 'must abort after first real auth failure on d2');
+  assert.equal(j1Done.status, 'aborted');
+  assert.equal(j1Done.results.filter((r) => r.status === 'aborted').length, 7);
+
+  // 5) Manager: d0 authenticates (auth_state='ok') but command outputs "Permission denied" -> must NOT abort and MUST fan out remaining devices!
+  let maxInFlight2 = 0;
+  let inFlight2 = 0;
+  const mgr2 = createBulkJobManager({
+    maxConcurrent: 4,
+    execFn: async (p) => {
+      inFlight2 += 1;
+      maxInFlight2 = Math.max(maxInFlight2, inFlight2);
+      await new Promise((r) => setTimeout(r, 30));
+      inFlight2 -= 1;
+      if (p.hostname === 'd0') {
+        return { ok: false, status: 'error', auth_state: 'ok', exit_code: 1, stdout: '', stderr: 'cat: /etc/shadow: Permission denied', duration_ms: 30 };
+      }
+      return { ok: true, status: 'ok', auth_state: 'ok', exit_code: 0, stdout: 'ok', stderr: '', duration_ms: 30 };
+    },
+  });
+  const j2 = mgr2.start({
+    uid: 1, actor: 'admin', username: 'ops', command: 'cat /etc/shadow', concurrency: 4,
+    targets: Array.from({ length: 5 }, (_, i) => ({ device_id: i + 1, hostname: `d${i}`, host: `10.0.1.${i + 1}`, port: 22 })),
+  });
+  await new Promise((resolve) => {
+    const iv = setInterval(() => { if (mgr2.get(j2.job_id).status !== 'running') { clearInterval(iv); resolve(); } }, 20);
+  });
+  const j2Done = mgr2.get(j2.job_id);
+  assert.equal(j2Done.status, 'done', 'command Permission denied after successful login must NOT abort job');
+  assert.equal(j2Done.results.length, 5);
+  assert.ok(maxInFlight2 >= 2, 'remaining devices should fan out once first device authenticated');
+});
+
+test('v0.29.0 Item 6: bulk shell waits for prompt across long silence and reports ok:false status:incomplete on timeout', async (t) => {
+  const { execSshCommand } = await import('../src/ssh-bridge.js');
+  const { privateKey: rsaKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  const fakeSsh = new SshServer({ hostKeys: [rsaKey] }, (client) => {
+    client.on('error', () => {});
+    client.on('authentication', (ctx) => ctx.accept());
+    client.on('ready', () => {
+      client.on('session', (accept) => {
+        const s = accept();
+        s.on('pty', (ok) => ok());
+        s.on('shell', (acceptShell) => {
+          const sh = acceptShell();
+          let buf = '';
+          sh.write('Router# ');
+          sh.on('data', (d) => {
+            buf += d.toString('utf8');
+            if (!buf.includes('\n')) return;
+            const cmd = buf.trim();
+            buf = '';
+            if (cmd === 'long-pause') {
+              sh.write('part-one\r\n');
+              setTimeout(() => {
+                sh.write('part-two\r\nRouter# ');
+              }, 3600); // > idleNoPromptMs (3200ms at timeoutMs=8000)
+            } else if (cmd === 'never-returns-prompt') {
+              sh.write('partial-chunk-1\r\n');
+            } else if (cmd === 'exit') {
+              sh.end();
+            }
+          });
+        });
+      });
+    });
+  });
+  await new Promise((r) => fakeSsh.listen(0, '127.0.0.1', r));
+  const sshPort = fakeSsh.address().port;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-v29-i6-'));
+  const hk = new HostKeyStore({ auditDir: tmpDir });
+  const fps = await scanHostKeys({ host: '127.0.0.1', port: sshPort, timeoutMs: 3000 }, {});
+  hk.seedFingerprints('127.0.0.1', sshPort, fps, '', 'admin');
+  t.after(() => {
+    fakeSsh.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  // 1) Long silence (3.6s > idle heuristic 3.2s) with known prompt -> waits and captures BOTH parts!
+  const resPause = await execSshCommand(
+    { host: '127.0.0.1', port: sshPort, username: 'ops', password: 'ok', command: 'long-pause', mode: 'shell', timeoutMs: 8000 },
+    { secret: SECRET, hostKeys: hk, strictHostKey: true },
+  );
+  assert.equal(resPause.ok, true);
+  assert.match(resPause.stdout, /part-one/);
+  assert.match(resPause.stdout, /part-two/, 'shell mode must wait for prompt instead of cutting off after silence');
+
+  // 2) Prompt never returns before timeout -> ok:false, status:'incomplete', keeps partial stdout!
+  const resInc = await execSshCommand(
+    { host: '127.0.0.1', port: sshPort, username: 'ops', password: 'ok', command: 'never-returns-prompt', mode: 'shell', timeoutMs: 3200 },
+    { secret: SECRET, hostKeys: hk, strictHostKey: true },
+  );
+  assert.equal(resInc.ok, false);
+  assert.equal(resInc.status, 'incomplete');
+  assert.match(resInc.stdout, /partial-chunk-1/, 'incomplete result must preserve partial output');
+});
+
+test('v0.29.0 Item 7: input, resize, and SFTP messages arriving after cleanup() do not re-arm idleTimer', async (t) => {
+  const { EventEmitter } = await import('node:events');
+  const { attachSshBridge } = await import('../src/ssh-bridge.js');
+  const { privateKey: rsaKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  const fakeSsh = new SshServer({ hostKeys: [rsaKey] }, (client) => {
+    client.on('error', () => {});
+    client.on('authentication', (ctx) => ctx.accept());
+    client.on('ready', () => {
+      client.on('session', (accept) => {
+        const s = accept();
+        s.on('pty', (ok) => ok());
+        s.on('shell', (acceptShell) => {
+          const sh = acceptShell();
+          sh.write('SW1# ');
+          sh.on('data', () => {});
+        });
+      });
+    });
+  });
+  await new Promise((r) => fakeSsh.listen(0, '127.0.0.1', r));
+  const sshPort = fakeSsh.address().port;
+  t.after(() => fakeSsh.close());
+
+  const fakeWs = new EventEmitter();
+  fakeWs.readyState = 1;
+  fakeWs.bufferedAmount = 0;
+  let connectedResolve;
+  const connected = new Promise((r) => { connectedResolve = r; });
+  fakeWs.send = (raw) => {
+    const m = JSON.parse(raw);
+    if (m.type === 'connected') connectedResolve(m.session_id);
+  };
+  fakeWs.close = () => { fakeWs.readyState = 3; };
+
+  const activeSessions = new Map();
+  const ticket = {
+    typ: 'ssh', jti: 'jti-i7-cleanup-1', uid: 1, user: 'admin', device_id: 1,
+    hostname: 'sw1', host: '127.0.0.1', port: sshPort, legacy: false,
+    exp: Math.floor(Date.now() / 1000) + 30,
+  };
+  const origSetTimeout = globalThis.setTimeout;
+  const armedTimers = [];
+  let recordArmed = false;
+  globalThis.setTimeout = (fn, delay, ...args) => {
+    const h = origSetTimeout(fn, delay, ...args);
+    if (recordArmed) armedTimers.push({ delay, h });
+    return h;
+  };
+  try {
+    attachSshBridge(fakeWs, ticket, {
+      secret: SECRET, idleTimeoutSeconds: 3600, activeSessions,
+    });
+    fakeWs.emit('message', JSON.stringify({ type: 'auth', username: 'admin', password: 'ok', cols: 80, rows: 24 }));
+    await connected;
+    fakeWs.emit('close');
+    recordArmed = true;
+    fakeWs.emit('message', JSON.stringify({ type: 'input', data: 'late-key' }));
+    fakeWs.emit('message', JSON.stringify({ type: 'resize', cols: 100, rows: 30 }));
+    fakeWs.emit('message', JSON.stringify({ type: 'sftp_list', path: '.' }));
+    const idleRearmed = armedTimers.filter((x) => x.delay >= 60_000);
+    for (const x of armedTimers) clearTimeout(x.h);
+    assert.equal(idleRearmed.length, 0, 'no idle timer may be re-armed after cleanup()');
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+  }
+});
+
+test('v0.29.0 Item 9: streaming transcript redacts multi-line RouterOS /snmp community and backslash-wrapped password', async (t) => {
+  const redDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-v29-i9-'));
+  t.after(() => fs.rmSync(redDir, { recursive: true, force: true }));
+  const redAudit = new AuditLogger({ auditDir: redDir, recordTranscripts: true, redactSecrets: true });
+  const sid = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff';
+  const tx = redAudit.createTranscript(sid, {
+    user: 'ops', hostname: 'mt1', host: '10.0.0.2', port: 22, started_at: new Date().toISOString(),
+  });
+  tx.write('/snmp community\n');
+  tx.write('set [ find default=yes ] name=STREAM_SECRET\n');
+  tx.write('/interface ethernet\n');
+  tx.write('set [ find default-name=ether1 ] name=uplink01\n');
+  tx.write('add name=bob password=\\\n');
+  tx.write('    "WRAPPED SECRET" service=l2tp\n');
+  await tx.close();
+  await new Promise((r) => setTimeout(r, 60));
+  const log = fs.readFileSync(path.join(redDir, 'transcripts', `${sid}.log`), 'utf8');
+  assert.ok(!log.includes('STREAM_SECRET'), 'multi-line /snmp community secret must be redacted');
+  assert.ok(log.includes('name=[REDACTED]'), 'multi-line /snmp community name must be replaced');
+  assert.ok(log.includes('name=uplink01'), 'name= outside /snmp community must NOT be redacted');
+  assert.ok(!log.includes('WRAPPED SECRET'), 'backslash-wrapped RouterOS password must be redacted');
+  assert.ok(log.includes('password="[REDACTED]"'), 'wrapped quoted password must be replaced');
+});
+
+test('v0.29.0 Item 11: DANGER_RE matches wr er, write er, rel, relo at start of line without matching show reload or release', async () => {
+  const vm = await import('node:vm');
+  const commonSrc = fs.readFileSync(path.resolve(import.meta.dirname, '../../resources/assets/webssh-common.js'), 'utf8');
+  const ctx = { window: {} };
+  vm.runInNewContext(commonSrc, ctx);
+  const re = ctx.window.WebSshCommon.DANGER_RE;
+
+  for (const dangerous of ['wr er', '  wr er', 'write er', 'write erase', 'rel', 'relo', 'reload', 'reload in 5', 'show ver\nrelo', 'show ver\nwr er']) {
+    assert.equal(re.test(dangerous), true, `DANGER_RE should match "${dangerous}"`);
+  }
+  for (const safe of ['show reload', 'show rel', 'release', 'release dhcp', 'show version', 'show release notes']) {
+    assert.equal(re.test(safe), false, `DANGER_RE must NOT match "${safe}"`);
+  }
+});

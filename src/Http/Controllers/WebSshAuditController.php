@@ -166,6 +166,21 @@ final class WebSshAuditController
                     $sessions,
                     static fn (array $s): bool => AccessGuard::canViewSession($user, $s)
                 ));
+            } elseif (! AccessGuard::isAdmin($user)) {
+                $devIds = array_values(array_unique(array_filter(
+                    array_map(static fn (array $s): int => (int) ($s['device_id'] ?? 0), $sessions),
+                    static fn (int $id): bool => $id > 0
+                )));
+                $devicesById = [];
+                if ($devIds !== []) {
+                    foreach (Device::query()->whereIn('device_id', $devIds)->get() as $dev) {
+                        $devicesById[(int) $dev->device_id] = $dev;
+                    }
+                }
+                $sessions = array_values(array_filter(
+                    $sessions,
+                    fn (array $s): bool => $this->canManageLiveSession($user, $s, $devicesById)
+                ));
             }
 
             return response()->json(['sessions' => $sessions]);
@@ -176,10 +191,22 @@ final class WebSshAuditController
 
     public function killSession(string $session, Request $request): JsonResponse
     {
+        $user = $request->user();
         abort_unless(
             WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($request->user(), 'kill'),
             403
         );
+
+        $live = $this->findLiveSession($session);
+        if ($live === false) {
+            return response()->json(['ok' => false, 'error' => 'Proxy unreachable'], 502);
+        }
+        if ($live === null) {
+            return response()->json(['ok' => false, 'error' => 'Active session not found.'], 404);
+        }
+        if (! $this->canManageLiveSession($user, $live)) {
+            return response()->json(['ok' => false, 'error' => 'You do not have permission to manage this session.'], 403);
+        }
 
         $proxyUrl = (string) config('webssh.proxy_internal_url', 'http://127.0.0.1:8765');
         $internalToken = TicketSigner::internalToken();
@@ -202,6 +229,17 @@ final class WebSshAuditController
             403
         );
 
+        $live = $this->findLiveSession($session);
+        if ($live === false) {
+            return response()->json(['error' => 'Unable to reach WebSSH proxy.'], 502);
+        }
+        if ($live === null) {
+            return response()->json(['error' => 'Active session not found.'], 404);
+        }
+        if (! $this->canManageLiveSession($user, $live)) {
+            return response()->json(['error' => 'You do not have permission to watch this session.'], 403);
+        }
+
         $secret = (string) config('webssh.secret', '');
         $issued = TicketSigner::issueWatchTicket(
             (int) ($user->user_id ?? $user->id ?? 0),
@@ -215,6 +253,61 @@ final class WebSshAuditController
             'ticket' => $issued['ticket'],
             'ws_path' => (string) config('webssh.ws_path', '/plugin/webssh/ws'),
         ]);
+    }
+
+    /**
+     * Look up one live session from the proxy.
+     * Returns the session array if found, null if unknown, or false if the proxy lookup fails.
+     *
+     * @return array<string, mixed>|null|false
+     */
+    private function findLiveSession(string $session): array|null|false
+    {
+        $proxyUrl = (string) config('webssh.proxy_internal_url', 'http://127.0.0.1:8765');
+        $internalToken = TicketSigner::internalToken();
+        try {
+            $resp = Http::timeout(3)
+                ->withHeaders(['X-WebSSH-Secret' => $internalToken])
+                ->get($proxyUrl.'/internal/sessions');
+            if (! $resp->ok()) {
+                return false;
+            }
+            $sessions = $resp->json('sessions');
+            if (! is_array($sessions)) {
+                return false;
+            }
+            foreach ($sessions as $row) {
+                if (is_array($row) && ($row['session_id'] ?? '') === $session) {
+                    return $row;
+                }
+            }
+
+            return null;
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
+    /**
+     * Verify device-level LibreNMS view permission (or admin/ownership for ad-hoc sessions).
+     *
+     * @param array<string, mixed> $session
+     * @param array<int, Device>|null $devicesById
+     */
+    private function canManageLiveSession(?object $user, array $session, ?array $devicesById = null): bool
+    {
+        if ($user === null) {
+            return false;
+        }
+        $deviceId = (int) ($session['device_id'] ?? 0);
+        if ($deviceId <= 0) {
+            return AccessGuard::isAdmin($user) || AccessGuard::canViewSession($user, $session);
+        }
+        $device = $devicesById !== null
+            ? ($devicesById[$deviceId] ?? null)
+            : Device::query()->find($deviceId);
+
+        return $device !== null && Gate::allows('view', $device);
     }
 
     public function exportCsv(Request $request, AuditLogReader $reader): Response

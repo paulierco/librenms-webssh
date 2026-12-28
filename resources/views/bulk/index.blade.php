@@ -137,14 +137,13 @@
     </div>
 </div>
 
-<script src="{{ route('webssh.asset', ['file' => 'webssh-common.js']) }}?v=0.16.0"></script>
+<script src="{{ route('webssh.asset', ['file' => 'webssh-common.js']) }}?v=0.29.0"></script>
 <script>
 (function () {
     'use strict';
     const root = document.querySelector('[data-webssh-bulk-page]');
     if (!root) return;
 
-    const runUrl = @json(route('webssh.bulk.run'));
     const jobsStartUrl = @json(route('webssh.bulk.jobs.start'));
     const jobsBaseUrl = @json(url('/plugin/webssh/bulk/jobs'));
     const searchDevicesUrl = @json(route('webssh.devices.search'));
@@ -268,9 +267,16 @@
     let pollTimer = null;
 
     function buildRowHtml(r) {
-        const badge = r.ok
-            ? (r.status === 'unknown' ? '<span class="label label-default" title="Interactive shell mode has no numeric exit code">Completed (unverified)</span>' : '<span class="label label-success">OK</span>')
-            : '<span class="label label-danger">' + (r.status === 'disconnected' ? 'Disconnected' : (r.status === 'signal' ? 'Terminated' : 'Failed')) + '</span>';
+        let badge;
+        if (r.ok) {
+            badge = r.status === 'unknown'
+                ? '<span class="label label-default" title="Interactive shell mode has no numeric exit code">Completed (unverified)</span>'
+                : '<span class="label label-success">OK</span>';
+        } else if (r.status === 'incomplete') {
+            badge = '<span class="label label-warning" title="Command timed out before the device prompt returned; output may be partial">Incomplete</span>';
+        } else {
+            badge = '<span class="label label-danger">' + (r.status === 'disconnected' ? 'Disconnected' : (r.status === 'signal' ? 'Terminated' : 'Failed')) + '</span>';
+        }
         const truncBadge = r.truncated ? ' <span class="label label-warning">Truncated</span>' : '';
         const snapBtn = (activeJobId && r.ok && r.stdout)
             ? `<button type="button" class="btn btn-default btn-xs" data-bulk-snap="${esc(r.device_id)}" style="margin-left:8px"><i class="fa fa-camera"></i> Save snapshot</button>`
@@ -289,7 +295,7 @@
         if (!resultsEl) return;
         for (const r of results) {
             const devKey = String(r.device_id);
-            const sig = JSON.stringify([r.ok, r.exit_code, r.truncated, r.duration_ms, (r.stdout || '').length, (r.stderr || '').length]);
+            const sig = JSON.stringify([r.ok, r.status, r.exit_code, r.truncated, r.duration_ms, (r.stdout || '').length, (r.stderr || '').length]);
             let el = resultsEl.querySelector('details[data-bulk-dev="' + devKey + '"]');
             if (!el) {
                 el = document.createElement('details');
@@ -462,7 +468,7 @@
 
     exportBtn?.addEventListener('click', () => {
         const text = lastResults.map((r) =>
-            '=== ' + r.hostname + ' (' + r.host + ') [' + (r.ok ? 'OK' : 'FAILED') + '] ===\n'
+            '=== ' + r.hostname + ' (' + r.host + ') [' + (r.ok ? 'OK' : (r.status === 'incomplete' ? 'INCOMPLETE' : 'FAILED')) + '] ===\n'
             + (r.stdout || '') + (r.stderr ? '\n[stderr]\n' + r.stderr : '') + '\n'
         ).join('\n');
         const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });

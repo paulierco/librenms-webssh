@@ -8,7 +8,7 @@
 
     function getDangerRe() {
         return (root.WebSshCommon && root.WebSshCommon.DANGER_RE)
-            || /\b(?:reload|reboot|shutdown|poweroff|halt|write\s+erase|erase\s+startup|format\b|delete\s+(?:\/force|flash:|bootflash:)|rm\s+-rf|mkfs\b|dd\s+if=|request\s+system\s+(?:reboot|halt|zeroize)|\/system\s+(?:reboot|shutdown|reset-configuration))\b/i;
+            || /(?:^|[\r\n])\s*(?:rel(?:o(?:ad)?)?|wr(?:i(?:te?)?)?\s+er(?:a(?:se?)?)?)(?=\s|[\r\n]|$)|\b(?:reboot|shutdown|poweroff|halt|erase\s+startup|format\b|delete\s+(?:\/force|flash:|bootflash:)|rm\s+-rf|mkfs\b|dd\s+if=|request\s+system\s+(?:reboot|halt|zeroize)|\/system\s+(?:reboot|shutdown|reset-configuration))\b/i;
     }
 
     function playBellChime() {
@@ -28,7 +28,7 @@
         } catch (_) {}
     }
 
-    const SECRET_PROMPT_RE = /\b(?:password|passcode|passphrase|pin|otp|token|verification\s+code)\b[^\r\n]*:\s*$/i;
+    const SECRET_PROMPT_RE = /\b(?:password|passcode|passphrase|secret|pin|otp|token|verification\s+code)\b[^\r\n]*:\s*$/i;
 
     function stripTerminalEscapes(str) {
         return String(str || '')

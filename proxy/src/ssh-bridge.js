@@ -139,29 +139,52 @@ export function compileCommandPolicy(policy) {
   return { role: String(policy.role || ''), allowRe, denyRe, invalid: false };
 }
 
+const SAFE_ALLOW_PIPE_FILTER_RE = /^(?:include|inc|i|exclude|exc|e|begin|beg|b|section|count|match|except|grep|egrep|head|tail|wc|no-more)(?:\s|$)/i;
+
 export function evaluateCommandPolicy(line, compiled) {
-  if (!compiled) return { allowed: true };
-  if (compiled.invalid) {
-    return { allowed: false, reason: compiled.error || 'invalid command policy (fail-closed)' };
+  const policies = Array.isArray(compiled) ? compiled.filter(Boolean) : (compiled ? [compiled] : []);
+  if (policies.length === 0) return { allowed: true };
+  for (const pol of policies) {
+    if (pol.invalid) {
+      return { allowed: false, reason: pol.error || 'invalid command policy (fail-closed)', role: pol.role || '' };
+    }
   }
   const normalized = String(line || '').replace(/\r\n/g, '\n');
-  if (!normalized.trim()) return { allowed: true };
+  const firstRole = policies[0].role || 'policy';
   if (/[\x00-\x09\x0b-\x1f\x7f]/.test(normalized)) {
-    return { allowed: false, reason: `control characters are not permitted for role "${compiled.role || 'policy'}"` };
+    return { allowed: false, reason: `control characters are not permitted for role "${firstRole}"`, role: firstRole };
   }
   if (normalized.includes('?')) {
-    return { allowed: false, reason: `inline help character "?" is not permitted for role "${compiled.role || 'policy'}"` };
+    return { allowed: false, reason: `inline help character "?" is not permitted for role "${firstRole}"`, role: firstRole };
   }
   if (/[;&`]|\|\||\$\(/.test(normalized)) {
-    return { allowed: false, reason: `command chaining or substitution is not permitted for role "${compiled.role || 'policy'}"` };
+    return { allowed: false, reason: `command chaining or substitution is not permitted for role "${firstRole}"`, role: firstRole };
   }
+  if (!normalized.trim()) return { allowed: true };
   const lines = normalized.split('\n').map((s) => s.trim()).filter(Boolean);
-  for (const seg of lines) {
-    if (compiled.denyRe && compiled.denyRe.test(seg)) {
-      return { allowed: false, reason: `matches deny rule for role "${compiled.role || 'policy'}"` };
-    }
-    if (compiled.allowRe && !compiled.allowRe.test(seg)) {
-      return { allowed: false, reason: `not permitted by allow rule for role "${compiled.role || 'policy'}"` };
+  for (const pol of policies) {
+    const role = pol.role || 'policy';
+    for (const seg of lines) {
+      if (pol.denyRe && pol.denyRe.test(seg)) {
+        return { allowed: false, reason: `matches deny rule for role "${role}"`, role };
+      }
+      if (pol.allowRe) {
+        if (/[>[\]{}]/.test(seg)) {
+          return { allowed: false, reason: `redirection or command substitution characters (>, [, ], {, }) are not permitted under allow rule for role "${role}"`, role };
+        }
+        if (seg.includes('|')) {
+          const pipeSegs = seg.split('|');
+          for (let i = 1; i < pipeSegs.length; i += 1) {
+            const filterPart = pipeSegs[i].trim();
+            if (!filterPart || !SAFE_ALLOW_PIPE_FILTER_RE.test(filterPart)) {
+              return { allowed: false, reason: `pipe segment is not an allowed output filter for role "${role}"`, role };
+            }
+          }
+        }
+        if (!pol.allowRe.test(seg)) {
+          return { allowed: false, reason: `not permitted by allow rule for role "${role}"`, role };
+        }
+      }
     }
   }
   return { allowed: true };
@@ -208,7 +231,7 @@ function extractShellPrompt(text) {
 
 const MAX_POLICY_LINE_LEN = 1024;
 const SECRET_PROMPT_ANSI_RE = /(?:\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bO[A-Za-z]|\x1b[@-Z\\-_])/g;
-const SECRET_PROMPT_RE = /\b(?:password|passcode|passphrase|pin|otp|token|verification\s+code)\b[^\r\n]*:\s*$/i;
+const SECRET_PROMPT_RE = /\b(?:password|passcode|passphrase|secret|pin|otp|token|verification\s+code)\b[^\r\n]*:\s*$/i;
 
 export function updateOutputTail(prevTail, chunk) {
   const clean = String(chunk || '').replace(SECRET_PROMPT_ANSI_RE, '');
@@ -241,7 +264,7 @@ export function filterPolicyInput(data, state, compiled, sessionSecretState = nu
   for (const ch of String(data || '')) {
     if (sessionSecretState && sessionSecretState.atSecretPrompt) {
       actions.push({ type: 'passthrough', data: ch });
-      if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' || ch === '\n' || ch === '\x03') {
         sessionSecretState.atSecretPrompt = false;
         sessionSecretState.lastOutputLine = '';
         state.buf = '';
@@ -305,7 +328,7 @@ export function filterPolicyInput(data, state, compiled, sessionSecretState = nu
       } else {
         const verdict = evaluateCommandPolicy(submitted, compiled);
         if (!verdict.allowed) {
-          actions.push({ type: 'blocked', command: submitted, reason: verdict.reason });
+          actions.push({ type: 'blocked', command: submitted, reason: verdict.reason, role: verdict.role || '' });
         } else {
           actions.push({ type: 'submit', data: ch, command: submitted });
         }
@@ -459,6 +482,10 @@ export function attachSshBridge(ws, ticket, options) {
   };
 
   const handleKeyboardInteractive = (name, instructions, prompts, finish, fallbackPass) => {
+    if (closed) {
+      finish([]);
+      return;
+    }
     if (!Array.isArray(prompts) || prompts.length === 0) {
       finish([]);
       return;
@@ -640,10 +667,16 @@ export function attachSshBridge(ws, ticket, options) {
       watcherWs.on('close', remove);
       watcherWs.on('error', remove);
     },
-    requestCollab: (collabWs, collabUser, access = 'ro', collabUid = 0, inviteIat = 0) => {
+    requestCollab: (collabWs, collabUser, access = 'ro', collabUid = 0, inviteIat = 0, collabCmdPolicy = null) => {
       if (closed || status !== 'connected') {
         sendJson(collabWs, { type: 'error', message: 'Target session is not connected.' });
         try { collabWs.close(); } catch {}
+        return;
+      }
+      const compiledCollabPolicy = compileCommandPolicy(collabCmdPolicy);
+      if (compiledCollabPolicy && compiledCollabPolicy.invalid) {
+        sendJson(collabWs, { type: 'error', message: `Join refused (fail-closed): ${compiledCollabPolicy.error || 'invalid command policy'}` });
+        try { collabWs.close(1008, 'invalid_command_policy'); } catch {}
         return;
       }
       if (shareRevokedBefore > 0 && Number(inviteIat || 0) <= shareRevokedBefore) {
@@ -671,7 +704,14 @@ export function attachSshBridge(ws, ticket, options) {
         sendJson(p.ws, { type: 'error', message: 'Join request timed out waiting for owner approval.' });
         try { p.ws.close(); } catch {}
       }, 60000);
-      pendingCollabs.set(reqId, { ws: collabWs, user: String(collabUser || 'user'), uid: Number(collabUid || 0), access: mode, timer: reqTimer });
+      pendingCollabs.set(reqId, {
+        ws: collabWs,
+        user: String(collabUser || 'user'),
+        uid: Number(collabUid || 0),
+        access: mode,
+        compiledPolicy: compiledCollabPolicy,
+        timer: reqTimer,
+      });
       auditCollab('collab_request', { collab_user: String(collabUser || 'user'), collab_uid: Number(collabUid || 0), access: mode });
       sendJson(collabWs, {
         type: 'collab_waiting',
@@ -699,7 +739,7 @@ export function attachSshBridge(ws, ticket, options) {
   });
 
   function ensureSftp(cb) {
-    if (!ssh || status !== 'connected') {
+    if (closed || !ssh || status !== 'connected') {
       cb(new Error('SSH session is not connected.'));
       return;
     }
@@ -708,6 +748,10 @@ export function attachSshBridge(ws, ticket, options) {
       return;
     }
     ssh.sftp((err, sftp) => {
+      if (closed) {
+        try { sftp?.end(); } catch {}
+        return;
+      }
       if (err) {
         cb(err);
         return;
@@ -854,6 +898,7 @@ export function attachSshBridge(ws, ticket, options) {
       });
 
       ssh.on('ready', () => {
+        if (closed || !ssh) return;
         status = 'connected';
         options.metrics?.incSessions();
         options.metrics?.observeConnectLatency(Date.now() - startedMs);
@@ -901,6 +946,10 @@ export function attachSshBridge(ws, ticket, options) {
         });
 
         ssh.shell({ term: 'xterm-256color', cols, rows }, (err, sh) => {
+          if (closed) {
+            try { sh?.end(); } catch {}
+            return;
+          }
           if (err) {
             status = 'shell_error';
             sendJson(ws, { type: 'error', message: `SSH shell failed: ${err.message}` });
@@ -1173,7 +1222,12 @@ export function attachSshBridge(ws, ticket, options) {
           handleKeyboardInteractive(name, instructions, prompts, finish, jPass);
         });
         jumpSsh.on('ready', () => {
+          if (closed || !jumpSsh) return;
           jumpSsh.forwardOut('127.0.0.1', 0, ticket.host, ticket.port, (err, channel) => {
+            if (closed) {
+              try { channel?.end(); } catch {}
+              return;
+            }
             if (err) {
               status = 'jump_error';
               const hint = classifySshError(err.message);
@@ -1245,6 +1299,7 @@ export function attachSshBridge(ws, ticket, options) {
         user: pending.user,
         uid: pending.uid,
         access: effectiveAccess,
+        compiledPolicy: pending.compiledPolicy || null,
         policyState: { buf: '', overflow: false, inEsc: false, escKind: '', prevCr: false, warnedLineEdit: false },
       };
       collaborators.set(pending.ws, entry);
@@ -1266,13 +1321,14 @@ export function attachSshBridge(ws, ticket, options) {
         sendJson(pending.ws, { type: 'output', data: recentOutput });
       }
       pending.ws.on('message', (cRaw) => {
-        if (!collaborators.has(pending.ws) || entry.access !== 'rw' || !stream || closed) return;
+        if (closed || !collaborators.has(pending.ws) || entry.access !== 'rw' || !stream) return;
         let cMsg;
         try { cMsg = JSON.parse(typeof cRaw === 'string' ? cRaw : cRaw.toString('utf8')); } catch { return; }
         if (cMsg && cMsg.type === 'input' && typeof cMsg.data === 'string') {
-          if (!collaborators.has(pending.ws)) return;
-          if (compiledCmdPolicy) {
-            const res = filterPolicyInput(cMsg.data, entry.policyState, compiledCmdPolicy, sessionSecretState);
+          if (closed || !collaborators.has(pending.ws) || !stream) return;
+          const activePolicies = [compiledCmdPolicy, entry.compiledPolicy].filter(Boolean);
+          if (activePolicies.length > 0) {
+            const res = filterPolicyInput(cMsg.data, entry.policyState, activePolicies, sessionSecretState);
             if (res.droppedControl && !entry.policyState.warnedLineEdit) {
               entry.policyState.warnedLineEdit = true;
               sendJson(pending.ws, { type: 'output', data: '\r\n\x1b[33m[WebSSH Policy] Line editing, Tab completion, and history keys are disabled under the session policy.\x1b[0m\r\n' });
@@ -1292,7 +1348,7 @@ export function attachSshBridge(ws, ticket, options) {
                   host: ticket.host,
                   port: ticket.port,
                   command: act.command.slice(0, 512),
-                  role: compiledCmdPolicy.role,
+                  role: act.role || compiledCmdPolicy?.role || entry.compiledPolicy?.role || '',
                   reason: act.reason,
                   collab: true,
                   at: new Date().toISOString(),
@@ -1384,7 +1440,7 @@ export function attachSshBridge(ws, ticket, options) {
               host: ticket.host,
               port: ticket.port,
               command: act.command.slice(0, 512),
-              role: compiledCmdPolicy.role,
+              role: act.role || compiledCmdPolicy.role,
               reason: act.reason,
               at: new Date().toISOString(),
             });
@@ -1416,13 +1472,16 @@ export function attachSshBridge(ws, ticket, options) {
       resetIdle();
       const reqPath = typeof msg.path === 'string' && msg.path.trim() !== '' ? msg.path.trim() : '.';
       ensureSftp((err, sftp) => {
+        if (closed) return;
         if (err) {
           sendJson(ws, { type: 'sftp_error', message: `SFTP unavailable: ${err.message}` });
           return;
         }
         sftp.realpath(reqPath, (rpErr, absPath) => {
+          if (closed) return;
           const targetPath = rpErr ? reqPath : absPath;
           sftp.readdir(targetPath, (rdErr, list) => {
+            if (closed) return;
             if (rdErr) {
               sendJson(ws, { type: 'sftp_error', message: `Cannot list ${targetPath}: ${rdErr.message}` });
               return;
@@ -1443,11 +1502,13 @@ export function attachSshBridge(ws, ticket, options) {
     } else if (msg.type === 'sftp_download' && typeof msg.path === 'string') {
       const filePath = msg.path.trim();
       ensureSftp((err, sftp) => {
+        if (closed) return;
         if (err) {
           sendJson(ws, { type: 'sftp_error', message: `SFTP unavailable: ${err.message}` });
           return;
         }
         sftp.stat(filePath, (stErr, stats) => {
+          if (closed) return;
           if (stErr) {
             sendJson(ws, { type: 'sftp_error', message: `Cannot stat ${filePath}: ${stErr.message}` });
             return;
@@ -1477,7 +1538,10 @@ export function attachSshBridge(ws, ticket, options) {
           let aborted = false;
           const rs = sftp.createReadStream(filePath);
           rs.on('data', (chunk) => {
-            if (aborted) return;
+            if (aborted || closed) {
+              try { rs.destroy(); } catch {}
+              return;
+            }
             total += chunk.length;
             if (total > MAX_SFTP_BYTES) {
               aborted = true;
@@ -1504,7 +1568,7 @@ export function attachSshBridge(ws, ticket, options) {
             chunks.push(chunk);
           });
           rs.on('error', (rErr) => {
-            if (aborted) return;
+            if (aborted || closed) return;
             aborted = true;
             options.audit?.record({
               event: 'sftp_download',
@@ -1525,7 +1589,7 @@ export function attachSshBridge(ws, ticket, options) {
             sendJson(ws, { type: 'sftp_error', message: `Download failed: ${rErr.message}` });
           });
           rs.on('end', () => {
-            if (aborted) return;
+            if (aborted || closed) return;
             const filename = filePath.split('/').filter(Boolean).pop() || 'download.bin';
             const dataBuf = Buffer.concat(chunks);
             options.audit?.record({
@@ -1583,6 +1647,7 @@ export function attachSshBridge(ws, ticket, options) {
         return;
       }
       ensureSftp((err, sftp) => {
+        if (closed) return;
         if (err) {
           sendJson(ws, { type: 'sftp_error', message: `SFTP unavailable: ${err.message}` });
           return;
@@ -1590,7 +1655,7 @@ export function attachSshBridge(ws, ticket, options) {
         let uploadDone = false;
         const wsStream = sftp.createWriteStream(filePath);
         wsStream.on('error', (wErr) => {
-          if (uploadDone) return;
+          if (uploadDone || closed) return;
           uploadDone = true;
           options.audit?.record({
             event: 'sftp_upload',
@@ -1611,7 +1676,7 @@ export function attachSshBridge(ws, ticket, options) {
           sendJson(ws, { type: 'sftp_error', message: `Upload failed: ${wErr.message}` });
         });
         wsStream.on('close', () => {
-          if (uploadDone) return;
+          if (uploadDone || closed) return;
           uploadDone = true;
           options.audit?.record({
             event: 'sftp_upload',
@@ -1677,9 +1742,11 @@ export function execSshCommand(params, options = {}) {
       if (shellExitTimer) { clearTimeout(shellExitTimer); shellExitTimer = null; }
       try { ssh?.end(); ssh?.destroy?.(); } catch {}
       try { jumpSsh?.end(); jumpSsh?.destroy?.(); } catch {}
+      const authState = authFailed ? 'failed' : (authenticated ? 'ok' : 'not_attempted');
       resolve({
         authenticated,
         auth_failed: authFailed,
+        auth_state: authState,
         ...result,
         truncated,
         duration_ms: Date.now() - started,
@@ -1722,7 +1789,12 @@ export function execSshCommand(params, options = {}) {
       return true;
     };
 
+    let onTimeout = null;
     timer = setTimeout(() => {
+      if (onTimeout) {
+        onTimeout();
+        return;
+      }
       finish({ ok: false, exit_code: null, stdout, stderr: stderr || 'Command timed out.' });
     }, timeoutMs);
 
@@ -1794,12 +1866,40 @@ export function execSshCommand(params, options = {}) {
           }
         };
 
+        const cleanShellOut = () => stdout
+          .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+          .replace(/\r/g, '')
+          .replace(/--\s*more\s*--|---\(more(?:\s+\d+%)?\)---|->\s*more\s*<-|press any key to continue/gi, '')
+          .trim();
+
+        onTimeout = () => {
+          if (phase === 'cmd') {
+            const tail = dec.end();
+            if (tail) appendOut(tail);
+            finish({
+              ok: false,
+              status: 'incomplete',
+              exit_code: null,
+              stdout: cleanShellOut(),
+              stderr: stderr || 'Command timed out before device prompt returned (partial output).',
+              exec_mode: 'shell',
+              init_command: bulkInitCmd,
+            });
+            return;
+          }
+          finish({
+            ok: false,
+            status: 'timeout',
+            exit_code: null,
+            stdout: cleanShellOut(),
+            stderr: stderr || 'Command timed out.',
+            exec_mode: 'shell',
+            init_command: bulkInitCmd,
+          });
+        };
+
         const finishShellResult = () => {
-          const cleaned = stdout
-            .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
-            .replace(/\r/g, '')
-            .replace(/--\s*more\s*--|---\(more(?:\s+\d+%)?\)---|->\s*more\s*<-|press any key to continue/gi, '')
-            .trim();
+          const cleaned = cleanShellOut();
           const cliError = detectShellCliError(cleaned, bulkCmd);
           finish({
             ok: !cliError,
@@ -1824,16 +1924,22 @@ export function execSshCommand(params, options = {}) {
             } else {
               phase = 'cmd';
               stdout = '';
+              buf = '';
               sh.write(`${bulkCmd}\n`);
-              shellSettleTimer = setTimeout(advancePhase, idleNoPromptMs);
+              if (!detectedPrompt) {
+                shellSettleTimer = setTimeout(advancePhase, idleNoPromptMs);
+              }
             }
           } else if (phase === 'init') {
             const p2 = extractShellPrompt(bannerText);
             if (p2) detectedPrompt = p2;
             phase = 'cmd';
             stdout = '';
+            buf = '';
             sh.write(`${bulkCmd}\n`);
-            shellSettleTimer = setTimeout(advancePhase, idleNoPromptMs);
+            if (!detectedPrompt) {
+              shellSettleTimer = setTimeout(advancePhase, idleNoPromptMs);
+            }
           } else if (phase === 'cmd') {
             phase = 'done';
             try { sh.write('exit\n'); } catch {}
@@ -1855,25 +1961,29 @@ export function execSshCommand(params, options = {}) {
               pagerAdvances += 1;
               buf = '';
               sh.write(' ');
-              if (shellSettleTimer) clearTimeout(shellSettleTimer);
-              shellSettleTimer = setTimeout(advancePhase, idleNoPromptMs);
+              if (shellSettleTimer) { clearTimeout(shellSettleTimer); shellSettleTimer = null; }
+              if (!detectedPrompt) {
+                shellSettleTimer = setTimeout(advancePhase, idleNoPromptMs);
+              }
               return;
             }
           }
-          if (shellSettleTimer) clearTimeout(shellSettleTimer);
-          let delay = 450;
+          if (shellSettleTimer) { clearTimeout(shellSettleTimer); shellSettleTimer = null; }
           if (phase === 'cmd') {
             const tailPrompt = extractShellPrompt(buf);
             const hasNewline = stdout.includes('\n');
-            const promptReturned = Boolean(
-              tailPrompt && (
-                (detectedPrompt && tailPrompt === detectedPrompt)
-                || (!detectedPrompt && hasNewline)
-              ),
-            );
-            delay = promptReturned ? idlePromptMs : idleNoPromptMs;
+            if (detectedPrompt) {
+              // When a prompt was detected before the command, wait for it to return until overall timeout.
+              if (tailPrompt === detectedPrompt) {
+                shellSettleTimer = setTimeout(advancePhase, idlePromptMs);
+              }
+            } else {
+              const promptReturned = Boolean(tailPrompt && hasNewline);
+              shellSettleTimer = setTimeout(advancePhase, promptReturned ? idlePromptMs : idleNoPromptMs);
+            }
+          } else {
+            shellSettleTimer = setTimeout(advancePhase, 450);
           }
-          shellSettleTimer = setTimeout(advancePhase, delay);
         });
 
         sh.on('close', () => {

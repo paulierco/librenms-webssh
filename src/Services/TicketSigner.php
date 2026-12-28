@@ -219,6 +219,7 @@ final class TicketSigner
     /**
      * Mint a short-lived single-use collaborative join WebSocket ticket (requires live owner approval).
      *
+     * @param null|array{role?:string,allow?:string,deny?:string,invalid?:bool,error?:string} $cmdPolicy
      * @return array{ticket:string,expires_at:int,jti:string}
      */
     public static function issueCollabTicket(
@@ -229,13 +230,17 @@ final class TicketSigner
         string $secret,
         int $ttlSeconds = 30,
         ?int $now = null,
-        int $inviteIat = 0
+        int $inviteIat = 0,
+        ?array $cmdPolicy = null
     ): array {
         if (strlen($secret) < 32) {
             throw new InvalidArgumentException('WEBSSH_SECRET must be at least 32 characters');
         }
         if (! preg_match('/\A[a-f0-9-]{16,64}\z/i', $sessionId)) {
-            throw new InvalidArgumentException('Invalid session id');
+            throw new InvalidArgumentException('Invalid collab session id');
+        }
+        if (is_array($cmdPolicy) && ! empty($cmdPolicy['invalid'])) {
+            throw new InvalidArgumentException((string) ($cmdPolicy['error'] ?? 'Invalid command policy'));
         }
         $mode = $access === 'rw' ? 'rw' : 'ro';
         $now ??= time();
@@ -252,6 +257,18 @@ final class TicketSigner
             'iat' => $now,
             'exp' => $exp,
         ];
+        if (is_array($cmdPolicy)) {
+            $pol = ['role' => substr(trim((string) ($cmdPolicy['role'] ?? '')), 0, 64)];
+            if (isset($cmdPolicy['allow']) && $cmdPolicy['allow'] !== '') {
+                $pol['allow'] = substr($cmdPolicy['allow'], 0, 256);
+            }
+            if (isset($cmdPolicy['deny']) && $cmdPolicy['deny'] !== '') {
+                $pol['deny'] = substr($cmdPolicy['deny'], 0, 256);
+            }
+            if (isset($pol['allow']) || isset($pol['deny'])) {
+                $payload['cmd_policy'] = $pol;
+            }
+        }
         $encoded = self::base64UrlEncode((string) json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
         $sig = self::base64UrlEncode(hash_hmac('sha256', $encoded, $secret, true));
 

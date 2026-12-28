@@ -458,7 +458,7 @@ export function createProxyServer(options = {}) {
           ws.close();
           return;
         }
-        target.requestCollab(ws, ticket.user, ticket.access, ticket.uid, ticket.invite_iat);
+        target.requestCollab(ws, ticket.user, ticket.access, ticket.uid, ticket.invite_iat, ticket.cmd_policy);
         return;
       }
       if (ticket.mode === 'watch') {

@@ -112,7 +112,7 @@ final class WebSshShareController
             }
         }
 
-        $effectiveAccess = (($invite['access'] ?? 'ro') === 'rw' && config('webssh.allow_share_rw', false)) ? 'rw' : 'ro';
+        $effectiveAccess = (($invite['access'] ?? 'ro') === 'rw' && WebSshPolicy::allows($user, 'share.rw')) ? 'rw' : 'ro';
 
         return view('webssh::share.join', [
             'token' => $token,
@@ -149,7 +149,12 @@ final class WebSshShareController
             }
         }
 
-        $effectiveAccess = (($invite['access'] ?? 'ro') === 'rw' && config('webssh.allow_share_rw', false)) ? 'rw' : 'ro';
+        $cmdPolicy = WebSshPolicy::commandPolicyFor($user);
+        if (is_array($cmdPolicy) && ! empty($cmdPolicy['invalid'])) {
+            return response()->json(['error' => 'Invalid WEBSSH_COMMAND_POLICIES configuration for your role; join refused (fail-closed).'], 422);
+        }
+
+        $effectiveAccess = (($invite['access'] ?? 'ro') === 'rw' && WebSshPolicy::allows($user, 'share.rw')) ? 'rw' : 'ro';
         $secret = (string) config('webssh.secret', '');
         $issued = TicketSigner::issueCollabTicket(
             (int) ($user->user_id ?? $user->id ?? 0),
@@ -159,7 +164,8 @@ final class WebSshShareController
             $secret,
             30,
             null,
-            (int) ($invite['iat'] ?? 0)
+            (int) ($invite['iat'] ?? 0),
+            $cmdPolicy
         );
 
         return response()->json([

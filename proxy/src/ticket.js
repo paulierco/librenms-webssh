@@ -155,6 +155,30 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
     if (replayGuard && !replayGuard.consume(payload.jti, exp, nowSec)) {
       throw new Error('Ticket already used');
     }
+    let collabCmdPolicy = null;
+    if (payload.cmd_policy !== undefined && payload.cmd_policy !== null) {
+      if (typeof payload.cmd_policy !== 'object' || Array.isArray(payload.cmd_policy) || payload.cmd_policy.invalid) {
+        throw new Error('Invalid command policy');
+      }
+      const allow = payload.cmd_policy.allow === undefined ? '' : payload.cmd_policy.allow;
+      const deny = payload.cmd_policy.deny === undefined ? '' : payload.cmd_policy.deny;
+      if (typeof allow !== 'string' || allow.length > 256 || typeof deny !== 'string' || deny.length > 256) {
+        throw new Error('Invalid command policy');
+      }
+      try {
+        if (allow.trim()) new RegExp(allow, 'i');
+        if (deny.trim()) new RegExp(deny, 'i');
+      } catch {
+        throw new Error('Invalid command policy');
+      }
+      if (allow.trim() || deny.trim()) {
+        collabCmdPolicy = {
+          role: String(payload.cmd_policy.role || '').slice(0, 64),
+          allow,
+          deny,
+        };
+      }
+    }
     return {
       typ: 'collab',
       mode: 'collab',
@@ -164,6 +188,7 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
       collab_session_id: collabSessionId,
       access: payload.access === 'rw' ? 'rw' : 'ro',
       invite_iat: Number(payload.invite_iat ?? payload.iat ?? 0),
+      cmd_policy: collabCmdPolicy,
       exp,
     };
   }

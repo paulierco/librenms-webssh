@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.29.0
+
+> **Upgrade notes:**
+> - **Root-owned proxy directory:** `deploy/librenms-webssh-proxy.service` now runs the proxy from `/opt/librenms-webssh-proxy` (owned by `root:root`) instead of `/opt/librenms/vendor` so a compromised web app running as `librenms` cannot overwrite proxy code before the next restart. Follow the **Upgrading** steps in `README.md` to sync `/opt/librenms-webssh-proxy` and update the systemd unit.
+> - **Removed legacy synchronous Bulk endpoint:** Removed the unused `/plugin/webssh/bulk/run` route and `WebSshBulkController::run()`; all bulk runs use `/plugin/webssh/bulk/jobs`.
+
+### P1 Security Fixes
+- **RW Collaborator Command Policy & `share.rw` Enforcement:** `WebSshShareController::joinTicket()` now resolves `WebSshPolicy::commandPolicyFor($user)`, refuses invalid joiner policies with HTTP `422`, downgrades RW join tickets to RO when the joining user lacks the `share.rw` ability, and embeds `cmd_policy` into signed collab tickets via `TicketSigner::issueCollabTicket()`. `proxy/src/ticket.js` validates `cmd_policy` on `collab` tickets, and `proxy/src/ssh-bridge.js` compiles and enforces **both** the session owner's and the joining collaborator's command policies on RW input (refusing invalid joiner policies fail-closed).
+- **Device-Level Authorization for `watch`, `kill`, and Active Sessions:** `WebSshAuditController::activeSessions()`, `killSession()`, and `watchTicket()` now query the live session list from the proxy, load the target device, and require `Gate::allows('view', $device)` (or admin / session ownership for ad-hoc `device_id = 0` sessions), filtering `activeSessions()` for non-admins and returning HTTP `404` for unknown sessions, `403` for forbidden sessions, and `502` fail-closed when the proxy lookup fails.
+- **Hardened `allow` Command Policies Against Escape Vectors:** When an `allow` rule is configured, both `WebSshPolicy::evaluateCommand()` and proxy `evaluateCommandPolicy()` (verified against a shared `tests/fixtures/command-policy.json` fixture) now reject `>`, `[`, `]`, `{`, and `}` (blocking redirection and RouterOS bracketed subcommands—note that RouterOS `>` comparisons are blocked under `allow` policies) and permit pipes `|` only when every subsequent segment starts with a safe read-only filter (`include`, `exclude`, `begin`, `section`, `count`, `match`, `except`, `grep`, `egrep`, `head`, `tail`, `wc`, `no-more`, and abbreviations `i`, `inc`, `e`, `exc`, `b`, `beg`). Deny-only policies keep their previous behavior.
+- **Secret Prompt Passthrough Gaps Closed:** Extended `SECRET_PROMPT_RE` in `proxy/src/ssh-bridge.js` and `resources/assets/webssh-terminal.js` to also match `secret` prompts (e.g. `Enable secret:`), and cleared `sessionSecretState.atSecretPrompt` on `Ctrl-C` (`\x03`) in addition to Enter and new non-password prompts.
+
+### P2 Reliability Fixes
+- **Explicit Bulk `auth_state` Contract:** `execSshCommand()` now returns explicit `auth_state` (`"ok" | "failed" | "not_attempted"`) derived from the `ssh2` `ready` event and `err.level === "client-authentication"`, and `proxy/src/bulk-jobs.js` propagates and consumes `auth_state` alongside `authenticated` / `auth_failed` during sequential canary checks.
+- **Prompt-Aware Bulk Shell Mode Timeout & `Incomplete` Status:** When `runViaShell()` detects a device prompt before sending the command, it now waits until that prompt returns (or until the overall command timeout) rather than cutting output short after a few seconds of silence. If the prompt never returns before timeout, `execSshCommand()` returns `ok: false`, `status: "incomplete"` with the partial output preserved, and the Bulk Runner UI displays an amber `Incomplete` badge.
+- **Post-Cleanup SFTP & Callback Timer Guards:** Added `if (closed) return;` guards across `ensureSftp`, all SFTP list/download/upload callbacks, `handleKeyboardInteractive`, `ssh.on('ready')`, `ssh.shell`, and `jumpSsh` forwarding callbacks in `proxy/src/ssh-bridge.js` so late async callbacks after `cleanup()` can never re-arm `idleTimer` or leak handles.
+- **Additional Secret Redaction Coverage:** Extended `proxy/src/audit.js` (including streaming `createTranscript().write()` continuation buffering), `src/Services/SnapshotStore.php`, and `tests/fixtures/secret-redaction.json` to join RouterOS backslash-wrapped continuation lines (`password=\` across lines), redact full quoted values containing spaces (`passphrase="My Wifi SECRET"`), and redact quoted AOS7/AOS8 `snmp community-map "SECRET"` lines.
+
+### P3 Fixes & Documentation
+- **Expanded `DANGER_RE` Abbreviations:** Added line-start whole-command matches for `wr er`, `write er`, `rel`, and `relo` to `DANGER_RE` in `resources/assets/webssh-common.js` (and fallback in `webssh-terminal.js`) without false positives on `show reload` or `release`.
+- **Single Bulk Execution Path:** Removed the unused `runUrl` constant from `resources/views/bulk/index.blade.php`, removed the synchronous `/plugin/webssh/bulk/run` route and `WebSshBulkController::run()`, and migrated remaining controller test coverage to `startJob()`.
+- **Root-Owned Proxy Deployment & Tamper-Protection Clarification:** Updated `deploy/librenms-webssh-proxy.service`, `README.md`, and `SECURITY.md` to run from a root-owned `/opt/librenms-webssh-proxy` copy instead of `/opt/librenms/vendor` and clarified the exact tamper-protection boundary.
+
+*(Note: Graceful `SIGTERM`/`SIGINT` shutdown and scalable `whereHas('groups', ...)` Quick Connect sensitive-device lookups were already landed in `v0.28.1` and remain covered by their regression tests.)*
+
 ## v0.28.1
 
 > **Security notice:**

@@ -941,28 +941,26 @@ namespace {
     // ── 1. Bulk Runner permission matrix, command policies, sensitive-device & second-person checks ──
     $bulkCtrl = new WebSshBulkController();
 
-    // 1a. {"bulk":"none"} blocks both run() and startJob() with HTTP 403.
+    // 1a. {"bulk":"none"} blocks startJob() with HTTP 403.
     $GLOBALS['wssh_cfg']['webssh.ability_roles'] = '{"bulk":"none"}';
-    $r1 = callCtrl(fn () => $bulkCtrl->run(new Request($operator, ['device_ids' => [10], 'command' => 'show version', 'username' => 'ops', 'password' => 'pw']), $resolver, $vault, $jumps));
     $r2 = callCtrl(fn () => $bulkCtrl->startJob(new Request($operator, ['device_ids' => [10], 'command' => 'show version', 'username' => 'ops', 'password' => 'pw']), $resolver, $vault, $jumps));
-    itOk($r1['status'] === 403 && $r2['status'] === 403, 'Bulk run() and startJob() enforce ability_roles {"bulk":"none"} (403)');
+    itOk($r2['status'] === 403, 'Bulk startJob() enforces ability_roles {"bulk":"none"} (403)');
     $GLOBALS['wssh_cfg']['webssh.ability_roles'] = '';
 
-    // 1b. Command policy allow-list blocks "reload" on both run() and startJob(), while RouterOS /interface print passes.
+    // 1b. Command policy allow-list blocks "reload" on startJob().
     $GLOBALS['wssh_cfg']['webssh.command_policies'] = '{"operator":{"allow":"^(show|/(interface|ip) .*print)\\b"}}';
-    $rReloadRun = callCtrl(fn () => $bulkCtrl->run(new Request($operator, ['device_ids' => [10], 'command' => 'reload', 'username' => 'ops', 'password' => 'pw']), $resolver, $vault, $jumps));
     $rReloadJob = callCtrl(fn () => $bulkCtrl->startJob(new Request($operator, ['device_ids' => [10], 'command' => 'reload', 'username' => 'ops', 'password' => 'pw']), $resolver, $vault, $jumps));
-    itOk($rReloadRun['status'] === 403 && $rReloadJob['status'] === 403, 'Bulk run() and startJob() enforce WEBSSH_COMMAND_POLICIES allow-list (blocks reload with 403)');
+    itOk($rReloadJob['status'] === 403, 'Bulk startJob() enforces WEBSSH_COMMAND_POLICIES allow-list (blocks reload with 403)');
 
     // 1c. Invalid PCRE-only (?i) command policy fails CLOSED in Bulk Runner.
     $GLOBALS['wssh_cfg']['webssh.command_policies'] = '{"operator":{"allow":"(?i)^show"}}';
-    $rBadPolBulk = callCtrl(fn () => $bulkCtrl->run(new Request($operator, ['device_ids' => [10], 'command' => 'show version', 'username' => 'ops', 'password' => 'pw']), $resolver, $vault, $jumps));
-    itOk($rBadPolBulk['status'] === 403, 'Bulk run() fails CLOSED on invalid PCRE-only (?i) policy (403)');
+    $rBadPolBulk = callCtrl(fn () => $bulkCtrl->startJob(new Request($operator, ['device_ids' => [10], 'command' => 'show version', 'username' => 'ops', 'password' => 'pw']), $resolver, $vault, $jumps));
+    itOk($rBadPolBulk['status'] === 403, 'Bulk startJob() fails CLOSED on invalid PCRE-only (?i) policy (403)');
     $GLOBALS['wssh_cfg']['webssh.command_policies'] = '';
 
     // 1d. Bulk targeting sensitive device as operator (lacks bulk.sensitive) -> 403; as admin under require_second_person=true -> 422.
-    $rSensOp = callCtrl(fn () => $bulkCtrl->run(new Request($operator, ['device_ids' => [20], 'command' => 'show ver', 'username' => 'ops', 'password' => 'pw', 'reason' => 'CHG-100']), $resolver, $vault, $jumps));
-    itOk($rSensOp['status'] === 403, 'Bulk run() blocks non-admin on sensitive device lacking bulk.sensitive (403)');
+    $rSensOp = callCtrl(fn () => $bulkCtrl->startJob(new Request($operator, ['device_ids' => [20], 'command' => 'show ver', 'username' => 'ops', 'password' => 'pw', 'reason' => 'CHG-100']), $resolver, $vault, $jumps));
+    itOk($rSensOp['status'] === 403, 'Bulk startJob() blocks non-admin on sensitive device lacking bulk.sensitive (403)');
 
     $GLOBALS['wssh_cfg']['webssh.require_second_person'] = true;
     $rSens2p = callCtrl(fn () => $bulkCtrl->startJob(new Request($admin, ['device_ids' => [20], 'command' => 'show ver', 'username' => 'ops', 'password' => 'pw', 'reason' => 'CHG-100']), $resolver, $vault, $jumps));
@@ -1127,18 +1125,19 @@ namespace {
     $normalDev2 = new Device(11, 'access-sw02', '10.10.1.11', 'ios', 0);
     $GLOBALS['wssh_devices'][11] = $normalDev2;
     $GLOBALS['wssh_http_calls'] = [];
-    $GLOBALS['wssh_http_handler'] = static fn (string $m, string $u): HttpClientResponse => new HttpClientResponse(200, [
-        'ok' => false, 'authenticated' => false, 'auth_failed' => true, 'exit_code' => null, 'stdout' => '', 'stderr' => 'All configured authentication methods failed', 'duration_ms' => 12,
+    $GLOBALS['wssh_http_handler'] = static fn (string $m, string $u, array $body): HttpClientResponse => new HttpClientResponse(200, [
+        'job_id' => 'job-canary', 'status' => 'running', 'total' => count((array) ($body['targets'] ?? [])),
     ]);
-    $rCanaryRun = callCtrl(fn () => $bulkCtrl->run(new Request($admin, [
+    $rCanaryJob = callCtrl(fn () => $bulkCtrl->startJob(new Request($admin, [
         'device_ids' => [10, 11], 'command' => 'show version', 'username' => 'ops', 'password' => 'wrongpw',
     ]), $resolver, $vault, $jumps));
-    itOk($rCanaryRun['status'] === 200
+    $canaryPayload = $GLOBALS['wssh_http_calls'][0]['payload'] ?? [];
+    itOk($rCanaryJob['status'] === 202
         && count($GLOBALS['wssh_http_calls']) === 1
-        && ! empty($rCanaryRun['payload']['aborted_reason'])
-        && count($rCanaryRun['payload']['results'] ?? []) === 2
-        && ($rCanaryRun['payload']['results'][1]['status'] ?? '') === 'aborted',
-        'Bulk run() first-device canary aborts remaining devices after auth failure (1 proxy call)');
+        && str_ends_with((string) ($GLOBALS['wssh_http_calls'][0]['url'] ?? ''), '/internal/bulk/jobs')
+        && count((array) ($canaryPayload['targets'] ?? [])) === 2
+        && ($canaryPayload['skipCanary'] ?? false) === false,
+        'Bulk startJob() dispatches multi-device job to proxy with canary protection enabled (single async path)');
 
     // ── 9. v0.28.0 Item 1: Bulk command policy bypass (CR, Ctrl-U, ;, &, ||, ?, BS, backtick, $()) ──
     $GLOBALS['wssh_cfg']['webssh.command_policies'] = '{"operator":{"allow":"^show\\\\b"}}';
@@ -1154,11 +1153,10 @@ namespace {
     ];
     $allBypassBlocked = true;
     foreach ($bypassCmds as $badCmd) {
-        $rA = callCtrl(fn () => $bulkCtrl->run(new Request($operator, ['device_ids' => [10], 'command' => $badCmd, 'username' => 'ops', 'password' => 'pw']), $resolver, $vault, $jumps));
         $rB = callCtrl(fn () => $bulkCtrl->startJob(new Request($operator, ['device_ids' => [10], 'command' => $badCmd, 'username' => 'ops', 'password' => 'pw']), $resolver, $vault, $jumps));
-        if ($rA['status'] !== 403 || $rB['status'] !== 403) {
+        if ($rB['status'] !== 403) {
             $allBypassBlocked = false;
-            fwrite(STDERR, 'Bypass NOT blocked: '.json_encode($badCmd)." run={$rA['status']} job={$rB['status']}\n");
+            fwrite(STDERR, 'Bypass NOT blocked: '.json_encode($badCmd)." job={$rB['status']}\n");
         }
     }
     $GLOBALS['wssh_http_calls'] = [];
@@ -1166,10 +1164,9 @@ namespace {
     $rPipeOk = callCtrl(fn () => $bulkCtrl->startJob(new Request($operator, ['device_ids' => [10], 'command' => 'show run | include x', 'username' => 'ops', 'password' => 'pw']), $resolver, $vault, $jumps));
     $rShowOk = callCtrl(fn () => $bulkCtrl->startJob(new Request($operator, ['device_ids' => [10], 'command' => 'show version', 'username' => 'ops', 'password' => 'pw']), $resolver, $vault, $jumps));
     $GLOBALS['wssh_cfg']['webssh.command_policies'] = '{"operator":{"deny":"\\\\breload\\\\b"}}';
-    $rDenyQ = callCtrl(fn () => $bulkCtrl->run(new Request($operator, ['device_ids' => [10], 'command' => 'relo?ad', 'username' => 'ops', 'password' => 'pw']), $resolver, $vault, $jumps));
     $rDenyQJob = callCtrl(fn () => $bulkCtrl->startJob(new Request($operator, ['device_ids' => [10], 'command' => 'relo?ad', 'username' => 'ops', 'password' => 'pw']), $resolver, $vault, $jumps));
-    itOk($allBypassBlocked && $rPipeOk['status'] === 202 && $rShowOk['status'] === 202 && $rDenyQ['status'] === 403 && $rDenyQJob['status'] === 403,
-        'Item 1: Bulk run() and startJob() block control chars, ?, ;, &, ||, backtick, $() while allowing "show version" and single pipe');
+    itOk($allBypassBlocked && $rPipeOk['status'] === 202 && $rShowOk['status'] === 202 && $rDenyQJob['status'] === 403,
+        'Item 1: Bulk startJob() blocks control chars, ?, ;, &, ||, backtick, $() while allowing "show version" and single pipe');
     $GLOBALS['wssh_cfg']['webssh.command_policies'] = '';
 
     // ── 10. v0.28.0 Item 2: Cross-engine regex allowlist (reject \A, POSIX [:space:], possessive, atomic; accept README & RouterOS) ──
@@ -1257,19 +1254,10 @@ namespace {
     ]), $resolver, $vault, $jumps));
     $bgFailAlerts = count(array_filter($GLOBALS['wssh_logs'], static fn (array $l): bool => $l['level'] === 'critical' && str_contains($l['msg'], 'BREAK-GLASS')));
 
-    $GLOBALS['wssh_logs'] = [];
-    $GLOBALS['wssh_http_calls'] = [];
-    $rBgRun = callCtrl(fn () => $bulkCtrl->run(new Request($admin, [
-        'device_ids' => [20, 21], 'command' => 'show version', 'username' => 'ops', 'password' => 'pw',
-        'break_glass' => true, 'break_glass_reason' => 'INC-778 outage',
-    ]), $resolver, $vault, $jumps));
-    $bgRunAlerts = count(array_filter($GLOBALS['wssh_logs'], static fn (array $l): bool => $l['level'] === 'critical' && str_contains($l['msg'], 'BREAK-GLASS')));
-    $bgRunPayload = $GLOBALS['wssh_http_calls'][0]['payload'] ?? [];
     $GLOBALS['wssh_cfg']['webssh.require_second_person'] = false;
     itOk($rBgJob['status'] === 202 && $bgJobAlerts === 2 && ($bgJobPayload['break_glass'] ?? false) === true && str_contains((string) ($bgJobPayload['reason'] ?? ''), 'INC-777')
-        && $rBgFailVal['status'] === 422 && $bgFailAlerts === 0
-        && $rBgRun['status'] === 200 && $bgRunAlerts === 2 && ($bgRunPayload['break_glass'] ?? false) === true && str_contains((string) ($bgRunPayload['reason'] ?? ''), 'INC-778'),
-        'Item 7: Bulk startJob() and run() notify break-glass once per sensitive device after validation and forward reason + break_glass');
+        && $rBgFailVal['status'] === 422 && $bgFailAlerts === 0,
+        'Item 7: Bulk startJob() notifies break-glass once per sensitive device after validation and forwards reason + break_glass');
 
     // ── 14. v0.28.0 Item 8: Quick Connect sensitive-device check fails CLOSED (503) on DB error, blocks WEBSSH_DEVICE_MAP & DNS matches, isSensitiveDevice fails closed ──
     $GLOBALS['wssh_device_query_throw'] = true;
@@ -1387,7 +1375,7 @@ namespace {
         && ($mergedAudit[1]['session_id'] ?? '') === '11111111-1111-1111-1111-111111111111',
         'Item 12: AuditLogReader::recent() merges DB + newer JSONL events newest-first without duplicates');
 
-    // ── 19. v0.28.1 Item 4 & 5: Bulk run() continues sequential canary past down devices, uses explicit authenticated/auth_failed, deletes isAuthFailureMessage ──
+    // ── 19. v0.29.0 Item 12: Synchronous WebSshBulkController::run() and fragile isAuthFailureMessage() removed; startJob() is sole bulk path ──
     $bulkDevs = [
         new Device(301, 'b-01-down', '10.30.1.1', 'ios', 0),
         new Device(302, 'b-02-badauth', '10.30.1.2', 'ios', 0),
@@ -1398,42 +1386,21 @@ namespace {
         $GLOBALS['wssh_devices'][$bd->device_id] = $bd;
     }
     $GLOBALS['wssh_http_calls'] = [];
-    $GLOBALS['wssh_http_handler'] = static function (string $m, string $u, array $body): HttpClientResponse {
-        if (($body['host'] ?? '') === '10.30.1.1') {
-            return new HttpClientResponse(200, ['ok' => false, 'authenticated' => false, 'auth_failed' => false, 'exit_code' => null, 'stdout' => '', 'stderr' => 'Timed out while waiting for handshake', 'duration_ms' => 50]);
-        }
-
-        return new HttpClientResponse(200, ['ok' => false, 'authenticated' => false, 'auth_failed' => true, 'exit_code' => null, 'stdout' => '', 'stderr' => 'All configured authentication methods failed', 'duration_ms' => 15]);
-    };
-    $rDownThenAuthFail = callCtrl(fn () => $bulkCtrl->run(new Request($admin, [
+    $GLOBALS['wssh_http_handler'] = static fn (string $m, string $u, array $body): HttpClientResponse => new HttpClientResponse(200, [
+        'job_id' => 'job-single-path', 'status' => 'running', 'total' => count((array) ($body['targets'] ?? [])),
+    ]);
+    $rMultiJob = callCtrl(fn () => $bulkCtrl->startJob(new Request($admin, [
         'device_ids' => [301, 302, 303, 304], 'command' => 'show version', 'username' => 'ops', 'password' => 'wrong',
     ]), $resolver, $vault, $jumps));
-    $contactedDownAuthFail = count($GLOBALS['wssh_http_calls']);
-
-    // Item 5: authenticated=true with stderr "cat: /etc/shadow: Permission denied" MUST NOT abort remaining devices.
-    $GLOBALS['wssh_http_calls'] = [];
-    $GLOBALS['wssh_http_handler'] = static function (string $m, string $u, array $body): HttpClientResponse {
-        if (($body['host'] ?? '') === '10.30.1.1') {
-            return new HttpClientResponse(200, ['ok' => false, 'authenticated' => true, 'auth_failed' => false, 'exit_code' => 1, 'stdout' => '', 'stderr' => 'cat: /etc/shadow: Permission denied', 'duration_ms' => 12]);
-        }
-
-        return new HttpClientResponse(200, ['ok' => true, 'authenticated' => true, 'auth_failed' => false, 'exit_code' => 0, 'stdout' => 'ok', 'stderr' => '', 'duration_ms' => 10]);
-    };
-    $rPermDeniedCmd = callCtrl(fn () => $bulkCtrl->run(new Request($admin, [
-        'device_ids' => [301, 302, 303], 'command' => 'cat /etc/shadow', 'username' => 'ops', 'password' => 'good',
-    ]), $resolver, $vault, $jumps));
-    $contactedPermDenied = count($GLOBALS['wssh_http_calls']);
+    $multiJobPayload = $GLOBALS['wssh_http_calls'][0]['payload'] ?? [];
     foreach ($bulkDevs as $bd) {
         unset($GLOBALS['wssh_devices'][$bd->device_id]);
     }
-    itOk($contactedDownAuthFail === 2
-        && ! empty($rDownThenAuthFail['payload']['aborted_reason'])
-        && count($rDownThenAuthFail['payload']['results'] ?? []) === 4
-        && ($rDownThenAuthFail['payload']['results'][2]['status'] ?? '') === 'aborted'
-        && $contactedPermDenied === 3
-        && empty($rPermDeniedCmd['payload']['aborted_reason'])
+    itOk($rMultiJob['status'] === 202
+        && count((array) ($multiJobPayload['targets'] ?? [])) === 4
+        && ! method_exists(WebSshBulkController::class, 'run')
         && ! method_exists(WebSshBulkController::class, 'isAuthFailureMessage'),
-        'v0.28.1 Items 4 & 5: Bulk run() keeps canary sequential past down device, ignores command Permission denied when authenticated=true, removes isAuthFailureMessage');
+        'v0.29.0 Item 12: Bulk startJob() is the single bulk path (4 targets forwarded to proxy canary manager); run() and isAuthFailureMessage() removed');
 
     // ── 20. v0.28.1 Item 7: Quick Connect loads only 2 sensitive devices out of 1000 in 1 query, avoids DNS on IP match, caches DNS 60s, warns on unresolvable ──
     $savedDevs7 = $GLOBALS['wssh_devices'];
@@ -1501,6 +1468,107 @@ namespace {
         && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::evaluateCommand('/interface set ether1 disabled=yes comment=print', $roPol)['allowed'] === false
         && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::evaluateCommand('/system reboot', $roPol)['allowed'] === false,
         'v0.28.1 Item 9: README WEBSSH_COMMAND_POLICIES example allows safe RouterOS print commands and blocks comment=print and /system reboot');
+
+    // ── 22. v0.29.0 Item 1: ShareController::joinTicket embeds joiner cmd_policy, refuses invalid policy, downgrades RW without share.rw ──
+    $GLOBALS['wssh_cfg']['webssh.allow_share_rw'] = true;
+    $GLOBALS['wssh_cfg']['webssh.ability_roles'] = '';
+    $GLOBALS['wssh_cfg']['webssh.command_policies'] = '{"operator":{"allow":"^show\\\\b"}}';
+    $GLOBALS['wssh_gate'] = null;
+    $rwInvite = \LibreNMS\Plugins\WebSsh\Services\TicketSigner::issueShareInvite(
+        1, 'netadmin', '11111111-1111-4111-8111-111111111111', 10, 'access-sw01', 'rw', (string) $GLOBALS['wssh_cfg']['webssh.secret'], 600
+    );
+    $rJoinPol = callCtrl(fn () => $shareCtrl->joinTicket($rwInvite['token'], new Request($operator)));
+    $decodedJoin = ($rJoinPol['status'] === 200 && ! empty($rJoinPol['payload']['ticket']))
+        ? \LibreNMS\Plugins\WebSsh\Services\TicketSigner::verify((string) $rJoinPol['payload']['ticket'], (string) $GLOBALS['wssh_cfg']['webssh.secret'])
+        : null;
+    itOk(
+        $rJoinPol['status'] === 200
+        && is_array($decodedJoin)
+        && ($decodedJoin['access'] ?? '') === 'rw'
+        && ($decodedJoin['cmd_policy']['role'] ?? '') === 'operator'
+        && ($decodedJoin['cmd_policy']['allow'] ?? '') === '^show\b',
+        'v0.29.0 Item 1a: ShareController::joinTicket embeds joiner commandPolicy into signed collab ticket'
+    );
+
+    // Invalid joiner command policy refuses join with 422.
+    $GLOBALS['wssh_cfg']['webssh.command_policies'] = '{"operator":{"allow":"(?i)^show"}}';
+    $rJoinBadPol = callCtrl(fn () => $shareCtrl->joinTicket($rwInvite['token'], new Request($operator)));
+    itOk($rJoinBadPol['status'] === 422, 'v0.29.0 Item 1b: ShareController::joinTicket refuses invalid joiner command policy (422)');
+    $GLOBALS['wssh_cfg']['webssh.command_policies'] = '';
+
+    // Joiner lacking share.rw (restricted to admin via ability_roles) is downgraded to RO even on RW invite.
+    $GLOBALS['wssh_cfg']['webssh.ability_roles'] = '{"share.rw":"admin"}';
+    $rJoinDowngrade = callCtrl(fn () => $shareCtrl->joinTicket($rwInvite['token'], new Request($operator)));
+    $decodedDown = ($rJoinDowngrade['status'] === 200 && ! empty($rJoinDowngrade['payload']['ticket']))
+        ? \LibreNMS\Plugins\WebSsh\Services\TicketSigner::verify((string) $rJoinDowngrade['payload']['ticket'], (string) $GLOBALS['wssh_cfg']['webssh.secret'])
+        : null;
+    $GLOBALS['wssh_cfg']['webssh.ability_roles'] = '';
+    $GLOBALS['wssh_cfg']['webssh.allow_share_rw'] = false;
+    itOk(
+        $rJoinDowngrade['status'] === 200
+        && ($rJoinDowngrade['payload']['access'] ?? '') === 'ro'
+        && is_array($decodedDown)
+        && ($decodedDown['access'] ?? '') === 'ro',
+        'v0.29.0 Item 1c: ShareController::joinTicket downgrades joiner without share.rw to RO'
+    );
+
+    // ── 23. v0.29.0 Item 2: watch/kill/activeSessions enforce device-level authorization, ad-hoc ownership, 404/403, and proxy failure refusal ──
+    $GLOBALS['wssh_cfg']['webssh.ability_roles'] = '{"watch":"admin,operator","kill":"admin,operator"}';
+    $GLOBALS['wssh_gate'] = static function (string $ability, mixed $model): bool {
+        // Operator can view device 10 only (NOT device 20).
+        return $model instanceof Device && $model->device_id === 10;
+    };
+    $liveRows = [
+        ['session_id' => 'aaaa1111-1111-4111-8111-111111111111', 'uid' => 1, 'user' => 'netadmin', 'device_id' => 10, 'hostname' => 'access-sw01'],
+        ['session_id' => 'bbbb2222-2222-4222-8222-222222222222', 'uid' => 1, 'user' => 'netadmin', 'device_id' => 20, 'hostname' => 'core-rtr01'],
+        ['session_id' => 'cccc3333-3333-4333-8333-333333333333', 'uid' => 1, 'user' => 'netadmin', 'device_id' => 0, 'hostname' => 'adhoc-admin'],
+        ['session_id' => 'dddd4444-4444-4444-8444-444444444444', 'uid' => 2, 'user' => 'bob', 'device_id' => 0, 'hostname' => 'adhoc-bob'],
+    ];
+    $GLOBALS['wssh_http_handler'] = static function (string $m, string $u) use ($liveRows): HttpClientResponse {
+        if (str_ends_with($u, '/internal/sessions')) {
+            return new HttpClientResponse(200, ['sessions' => $liveRows]);
+        }
+
+        return new HttpClientResponse(200, ['ok' => true]);
+    };
+
+    $rActOp = callCtrl(fn () => $auditCtrl->activeSessions(new Request($operator)));
+    $actIds = array_column((array) ($rActOp['payload']['sessions'] ?? []), 'session_id');
+    itOk(
+        $rActOp['status'] === 200
+        && in_array('aaaa1111-1111-4111-8111-111111111111', $actIds, true)
+        && in_array('dddd4444-4444-4444-8444-444444444444', $actIds, true)
+        && ! in_array('bbbb2222-2222-4222-8222-222222222222', $actIds, true)
+        && ! in_array('cccc3333-3333-4333-8333-333333333333', $actIds, true),
+        'v0.29.0 Item 2a: activeSessions() filters forbidden devices and other users ad-hoc sessions for non-admin with watch/kill'
+    );
+
+    $rWatchAllowed = callCtrl(fn () => $auditCtrl->watchTicket('aaaa1111-1111-4111-8111-111111111111', new Request($operator)));
+    $rWatchForbidden = callCtrl(fn () => $auditCtrl->watchTicket('bbbb2222-2222-4222-8222-222222222222', new Request($operator)));
+    $rWatchAdhocOther = callCtrl(fn () => $auditCtrl->watchTicket('cccc3333-3333-4333-8333-333333333333', new Request($operator)));
+    $rWatchAdhocOwn = callCtrl(fn () => $auditCtrl->watchTicket('dddd4444-4444-4444-8444-444444444444', new Request($operator)));
+    $rWatchUnknown = callCtrl(fn () => $auditCtrl->watchTicket('ffff9999-9999-4999-8999-999999999999', new Request($operator)));
+
+    $rKillAllowed = callCtrl(fn () => $auditCtrl->killSession('aaaa1111-1111-4111-8111-111111111111', new Request($operator)));
+    $rKillForbidden = callCtrl(fn () => $auditCtrl->killSession('bbbb2222-2222-4222-8222-222222222222', new Request($operator)));
+    $rKillAdhocOther = callCtrl(fn () => $auditCtrl->killSession('cccc3333-3333-4333-8333-333333333333', new Request($operator)));
+    $rKillAdhocOwn = callCtrl(fn () => $auditCtrl->killSession('dddd4444-4444-4444-8444-444444444444', new Request($operator)));
+    $rKillUnknown = callCtrl(fn () => $auditCtrl->killSession('ffff9999-9999-4999-8999-999999999999', new Request($operator)));
+
+    // Proxy failure must refuse watch & kill (502).
+    $GLOBALS['wssh_http_handler'] = static fn (string $m, string $u): HttpClientResponse => new HttpClientResponse(503, []);
+    $rWatchProxyFail = callCtrl(fn () => $auditCtrl->watchTicket('aaaa1111-1111-4111-8111-111111111111', new Request($operator)));
+    $rKillProxyFail = callCtrl(fn () => $auditCtrl->killSession('aaaa1111-1111-4111-8111-111111111111', new Request($operator)));
+    $GLOBALS['wssh_gate'] = null;
+    $GLOBALS['wssh_cfg']['webssh.ability_roles'] = '';
+    itOk(
+        $rWatchAllowed['status'] === 200 && $rWatchForbidden['status'] === 403
+        && $rWatchAdhocOther['status'] === 403 && $rWatchAdhocOwn['status'] === 200 && $rWatchUnknown['status'] === 404
+        && $rKillAllowed['status'] === 200 && $rKillForbidden['status'] === 403
+        && $rKillAdhocOther['status'] === 403 && $rKillAdhocOwn['status'] === 200 && $rKillUnknown['status'] === 404
+        && $rWatchProxyFail['status'] >= 500 && $rKillProxyFail['status'] >= 500,
+        'v0.29.0 Item 2b: watchTicket() and killSession() enforce device Gate, ad-hoc ownership, 404 unknown, 403 forbidden, and fail closed on proxy error'
+    );
 
     // Cleanup temp directory.
     foreach (glob($tmpBase.'/*/*') ?: [] as $f) { @unlink($f); }

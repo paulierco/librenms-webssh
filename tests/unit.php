@@ -1111,8 +1111,10 @@ ok(\LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore::isSensitiveDevice($bro
 $GLOBALS['wssh_cfg']['webssh.sensitive_groups'] = $origSensGroups26;
 
 require_once $repoRoot.'/src/Http/Controllers/WebSshBulkController.php';
-ok(! method_exists(\LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshBulkController::class, 'isAuthFailureMessage'),
-    'v0.28.1 WebSshBulkController removes fragile stderr auth-failure regex helper');
+ok(! method_exists(\LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshBulkController::class, 'isAuthFailureMessage')
+    && method_exists(\LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshBulkController::class, 'startJob')
+    && ! method_exists(\LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshBulkController::class, 'run'),
+    'v0.29.0 WebSshBulkController exposes single startJob() bulk path with run() and isAuthFailureMessage() removed');
 
 $bulkMenuSrc = (string) file_get_contents($repoRoot.'/src/Hooks/WebSshBulkMenu.php');
 $wsMenuSrc = (string) file_get_contents($repoRoot.'/src/Hooks/WebSshWorkspaceMenu.php');
@@ -1133,5 +1135,17 @@ ok(str_contains($bulkMenuSrc, "WebSshPolicy::allows(\$current, 'bulk')")
     && str_contains($auditBlade, '$canWatch')
     && str_contains($auditBlade, '$canKill'),
     'v0.26.0 menus, merged audit history, Share modal, ARIA labels, TOFU Host Keys label, and Bulk safety UI present');
+
+// 37. v0.29.0 Item 3: Shared command-policy JSON fixture (identical to Node evaluateCommandPolicy).
+$cmdPolicyFixture = json_decode((string) file_get_contents($repoRoot.'/tests/fixtures/command-policy.json'), true);
+$cmdPolicyFixtureOk = is_array($cmdPolicyFixture) && count($cmdPolicyFixture) >= 15;
+foreach ($cmdPolicyFixture as $tc) {
+    $res = \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::evaluateCommand((string) $tc['command'], (array) $tc['policy']);
+    if (($res['allowed'] ?? null) !== (bool) $tc['allowed']) {
+        $cmdPolicyFixtureOk = false;
+        fwrite(STDERR, "PHP command-policy mismatch [{$tc['name']}]: command=".json_encode($tc['command']).' got='.json_encode($res['allowed'] ?? null).' expected='.json_encode($tc['allowed'])."\n");
+    }
+}
+ok($cmdPolicyFixtureOk, 'v0.29.0 Item 3: WebSshPolicy::evaluateCommand matches shared command-policy JSON fixture');
 
 echo "All librenms-webssh PHP unit tests passed.\n";

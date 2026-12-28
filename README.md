@@ -50,7 +50,7 @@ Run as the `librenms` user from `/opt/librenms` (`"no-api": true` uses plain git
 
 ```bash
 composer config --global repositories.librenms-webssh '{"type":"vcs","url":"https://github.com/paulierco/librenms-webssh.git","no-api":true}'
-./lnms plugin:add community/librenms-webssh 0.28.1 && php artisan config:clear && php artisan view:clear && php artisan route:clear
+./lnms plugin:add community/librenms-webssh 0.29.0 && php artisan config:clear && php artisan view:clear && php artisan route:clear
 ```
 
 Enable **webssh** in LibreNMS **Plugins → Plugin Admin**.
@@ -92,8 +92,11 @@ WEBSSH_ALLOWED_ROLES=admin
 # WEBSSH_COMMAND_POLICIES='{"readonly":{"allow":"^(show|display|get|ping|traceroute|/(interface|ip|system)(\\s+[a-z0-9-]+)*\\s+print)\\b"},"operator":{"deny":"\\b(reload|reboot|wr(?:i(?:te?)?)?\\s+er(?:a(?:se?)?)?|conf(?:i(?:g(?:u(?:re?)?)?)?)?\\s+t(?:erm(?:inal)?)?)\\b"}}'
 # Note: proxy command policies are an accident-prevention guardrail (NOT a security boundary).
 # They fail closed on invalid regexes, block command chaining (;/&&/||/$()/`), disable SFTP,
-# and block escape/line-editing/`?` keys; always enforce authoritative command authorization
-# via device-side TACACS+/RBAC.
+# and block escape/line-editing/`?` keys. Under `allow` policies, redirection/substitution
+# characters (`>`, `[`, `]`, `{`, `}`)—including RouterOS comparisons using `>`—are blocked
+# and pipes are limited to safe read-only output filters (include/exclude/begin/section/count/
+# match/except/grep/egrep/head/tail/wc/no-more and standard abbreviations). Always enforce
+# authoritative command authorization via device-side TACACS+/RBAC.
 # WEBSSH_ALLOW_SAVED_KEYS=true
 # WEBSSH_ALLOW_USER_JUMP_HOSTS=false
 # WEBSSH_JUMP_ALLOWED_CIDRS=10.10.0.0/16
@@ -125,14 +128,18 @@ node -v && npm -v && which node
 
 *(Verify `which node` outputs `/usr/bin/node`, matching `ExecStart` in `deploy/librenms-webssh-proxy.service`.)*
 
-Install the 2 runtime Node.js dependencies (`ws` + `ssh2`) as the `librenms` user:
+Install the proxy into a **root-owned directory** (e.g. `/opt/librenms-webssh-proxy`) rather than running directly out of `/opt/librenms/vendor` (which the `librenms` user can normally modify before the next proxy restart), and install its 2 runtime Node.js dependencies (`ws` + `ssh2`):
 
 ```bash
-cd /opt/librenms/vendor/community/librenms-webssh/proxy
-npm ci --omit=dev
+sudo mkdir -p /opt/librenms-webssh-proxy
+sudo rsync -a --delete /opt/librenms/vendor/community/librenms-webssh/proxy/ /opt/librenms-webssh-proxy/
+cd /opt/librenms-webssh-proxy
+sudo npm ci --omit=dev
+sudo chown -R root:root /opt/librenms-webssh-proxy
+sudo chmod -R a+rX,go-w /opt/librenms-webssh-proxy
 ```
 
-Create a dedicated unprivileged proxy user (`librenms-webssh`) to isolate the proxy process and protect `/var/log/librenms-webssh` (audit logs, transcripts, and `known_hosts.json`) from tampering by the web application. *(Note: PHP still holds `WEBSSH_SECRET` in `/opt/librenms/.env` to sign tickets, so user separation protects the audit log and proxy process rather than hiding that shared secret.)* Then create `/etc/librenms-webssh-proxy.env` (`chmod 600`, owned by `librenms-webssh:librenms-webssh`):
+Create a dedicated unprivileged proxy user (`librenms-webssh`) so the proxy runs with separate permissions from the `librenms` web application. Combined with the root-owned `/opt/librenms-webssh-proxy` code directory above, this protects the proxy code and `/var/log/librenms-webssh` (audit logs, transcripts, and `known_hosts.json`) from tampering by a compromised web application. *(Note: PHP still holds `WEBSSH_SECRET` in `/opt/librenms/.env` to sign tickets, so process/code separation protects proxy code and audit logs rather than hiding that shared secret.)* Then create `/etc/librenms-webssh-proxy.env` (`chmod 600`, owned by `librenms-webssh:librenms-webssh`):
 
 ```bash
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin librenms-webssh
@@ -171,8 +178,20 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now librenms-webssh-proxy
 ```
 
-### Upgrading from 0.23 or earlier
-Releases `0.24.0`+ run `librenms-webssh-proxy` under the dedicated `librenms-webssh` user instead of `librenms`. If your existing install has `/var/log/librenms-webssh` or `known_hosts.json` owned by `librenms:librenms`, the proxy may fail to read or update `known_hosts.json` and refuse all connections. Follow these steps when upgrading:
+### Upgrading
+After running `./lnms plugin:add community/librenms-webssh 0.29.0 && php artisan config:clear && php artisan view:clear && php artisan route:clear` as `librenms`, refresh the root-owned proxy copy and restart the service:
+
+```bash
+sudo rsync -a --delete /opt/librenms/vendor/community/librenms-webssh/proxy/ /opt/librenms-webssh-proxy/
+cd /opt/librenms-webssh-proxy && sudo npm ci --omit=dev
+sudo chown -R root:root /opt/librenms-webssh-proxy && sudo chmod -R a+rX,go-w /opt/librenms-webssh-proxy
+sudo cp /opt/librenms/vendor/community/librenms-webssh/deploy/librenms-webssh-proxy.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl restart librenms-webssh-proxy
+```
+
+#### Upgrading from 0.23 or earlier
+Releases `0.24.0`+ run `librenms-webssh-proxy` under the dedicated `librenms-webssh` user instead of `librenms`, and `0.29.0`+ run from the root-owned `/opt/librenms-webssh-proxy` directory. If your existing install has `/var/log/librenms-webssh` or `known_hosts.json` owned by `librenms:librenms`, the proxy may fail to read or update `known_hosts.json` and refuse all connections. Follow these steps when upgrading:
 
 ```bash
 # 1. Stop the existing proxy service
@@ -182,21 +201,27 @@ sudo systemctl stop librenms-webssh-proxy
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin librenms-webssh
 sudo usermod -aG librenms-webssh librenms
 
-# 3. Transfer ownership of audit logs, transcripts, and known_hosts.json
+# 3. Install a root-owned copy of the proxy outside /opt/librenms/vendor
+sudo mkdir -p /opt/librenms-webssh-proxy
+sudo rsync -a --delete /opt/librenms/vendor/community/librenms-webssh/proxy/ /opt/librenms-webssh-proxy/
+cd /opt/librenms-webssh-proxy && sudo npm ci --omit=dev
+sudo chown -R root:root /opt/librenms-webssh-proxy && sudo chmod -R a+rX,go-w /opt/librenms-webssh-proxy
+
+# 4. Transfer ownership of audit logs, transcripts, and known_hosts.json
 sudo chown -R librenms-webssh:librenms-webssh /var/log/librenms-webssh
 sudo chmod 750 /var/log/librenms-webssh
 
-# 4. Fix ownership and permissions of the proxy environment file
+# 5. Fix ownership and permissions of the proxy environment file
 sudo chown librenms-webssh:librenms-webssh /etc/librenms-webssh-proxy.env
 sudo chmod 600 /etc/librenms-webssh-proxy.env
 
-# 5. Install the updated systemd unit and logrotate config, reload, and start the proxy
+# 6. Install the updated systemd unit and logrotate config, reload, and start the proxy
 sudo cp /opt/librenms/vendor/community/librenms-webssh/deploy/librenms-webssh-proxy.service /etc/systemd/system/
 sudo cp /opt/librenms/vendor/community/librenms-webssh/deploy/logrotate-webssh /etc/logrotate.d/librenms-webssh
 sudo systemctl daemon-reload
 sudo systemctl start librenms-webssh-proxy
 
-# 6. Restart PHP-FPM so the librenms user picks up the new librenms-webssh group membership
+# 7. Restart PHP-FPM so the librenms user picks up the new librenms-webssh group membership
 sudo systemctl restart php8.2-fpm   # adjust PHP version (e.g. php8.3-fpm / php8.4-fpm) as installed
 ```
 

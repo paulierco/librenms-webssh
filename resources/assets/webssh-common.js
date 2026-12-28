@@ -56,7 +56,7 @@
         },
     };
 
-    const DANGER_RE = /\b(reload|reboot|shutdown|poweroff|halt|write\s+erase|erase\s+startup(?:-config)?|format(?:\s+flash|\s+)|\brm\s+-rf|mkfs|dd\s+if=|factory-reset|reset-configuration|delete\s+(?:flash|\/force))\b/i;
+    const DANGER_RE = /(?:^|[\r\n])\s*(?:rel(?:o(?:ad)?)?|wr(?:i(?:te?)?)?\s+er(?:a(?:se?)?)?)(?=\s|[\r\n]|$)|\b(reboot|shutdown|poweroff|halt|erase\s+startup(?:-config)?|format(?:\s+flash|\s+)|rm\s+-rf|mkfs|dd\s+if=|factory-reset|reset-configuration|delete\s+(?:flash|\/force))\b/i;
 
     function resolveThemes(customThemeData) {
         const themes = Object.assign({}, THEME_PALETTES);

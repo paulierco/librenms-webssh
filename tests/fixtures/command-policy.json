@@ -1,0 +1,122 @@
+[
+  {
+    "name": "allow_pipe_shell_blocked",
+    "policy": { "role": "readonly", "allow": "^(show|cat)\\b" },
+    "command": "cat x | sh",
+    "allowed": false
+  },
+  {
+    "name": "allow_redirect_gt_blocked",
+    "policy": { "role": "readonly", "allow": "^(show|cat)\\b" },
+    "command": "cat x > /etc/passwd",
+    "allowed": false
+  },
+  {
+    "name": "allow_pipe_redirect_blocked",
+    "policy": { "role": "readonly", "allow": "^(show|cat)\\b" },
+    "command": "show run | redirect flash:x",
+    "allowed": false
+  },
+  {
+    "name": "allow_pipe_tee_blocked",
+    "policy": { "role": "readonly", "allow": "^(show|cat)\\b" },
+    "command": "show run | tee /tmp/x",
+    "allowed": false
+  },
+  {
+    "name": "allow_pipe_append_blocked",
+    "policy": { "role": "readonly", "allow": "^(show|cat)\\b" },
+    "command": "show run | append flash:x",
+    "allowed": false
+  },
+  {
+    "name": "allow_chained_pipe_unsafe_second_blocked",
+    "policy": { "role": "readonly", "allow": "^(show|cat)\\b" },
+    "command": "show run | include ntp | tee /tmp/x",
+    "allowed": false
+  },
+  {
+    "name": "allow_trailing_empty_pipe_blocked",
+    "policy": { "role": "readonly", "allow": "^(show|cat)\\b" },
+    "command": "show run | ",
+    "allowed": false
+  },
+  {
+    "name": "allow_braces_blocked",
+    "policy": { "role": "readonly", "allow": "^(show|cat)\\b" },
+    "command": "show {version}",
+    "allowed": false
+  },
+  {
+    "name": "allow_brackets_blocked",
+    "policy": { "role": "readonly", "allow": "^(show|cat)\\b" },
+    "command": "show [version]",
+    "allowed": false
+  },
+  {
+    "name": "allow_pipe_include_allowed",
+    "policy": { "role": "readonly", "allow": "^(show|cat)\\b" },
+    "command": "show run | include ntp",
+    "allowed": true
+  },
+  {
+    "name": "allow_pipe_abbreviations_allowed",
+    "policy": { "role": "readonly", "allow": "^(show|cat)\\b" },
+    "command": "show run | i ntp | inc server | e down | exc bgp | b int | beg eth",
+    "allowed": true
+  },
+  {
+    "name": "allow_pipe_all_safe_filters_allowed",
+    "policy": { "role": "readonly", "allow": "^(show|cat)\\b" },
+    "command": "show run | exclude down | begin int | section bgp | count | match up | except lo | grep eth | egrep -i up | head -n 5 | tail -n 2 | wc -l | no-more",
+    "allowed": true
+  },
+  {
+    "name": "allow_routeros_bracket_subshell_blocked",
+    "policy": { "role": "readonly", "allow": "^/(ip|interface) .*print" },
+    "command": "/ip address print where comment=[/system reboot]",
+    "allowed": false
+  },
+  {
+    "name": "allow_routeros_gt_comparison_blocked",
+    "policy": { "role": "readonly", "allow": "^/(ip|interface) .*print" },
+    "command": "/ip firewall filter print where bytes>100",
+    "allowed": false
+  },
+  {
+    "name": "allow_routeros_interface_print_allowed",
+    "policy": { "role": "readonly", "allow": "^/(ip|interface) .*print" },
+    "command": "/interface print",
+    "allowed": true
+  },
+  {
+    "name": "allow_routeros_ip_address_print_allowed",
+    "policy": { "role": "readonly", "allow": "^/(ip|interface) .*print" },
+    "command": "/ip address print",
+    "allowed": true
+  },
+  {
+    "name": "deny_only_keeps_redirect_allowed",
+    "policy": { "role": "operator", "deny": "\\breload\\b" },
+    "command": "cat x > /tmp/ok",
+    "allowed": true
+  },
+  {
+    "name": "deny_only_keeps_pipe_allowed",
+    "policy": { "role": "operator", "deny": "\\breload\\b" },
+    "command": "cat x | sh",
+    "allowed": true
+  },
+  {
+    "name": "deny_only_keeps_brackets_allowed",
+    "policy": { "role": "operator", "deny": "\\breload\\b" },
+    "command": "/ip address print where comment=[test]",
+    "allowed": true
+  },
+  {
+    "name": "deny_only_blocks_denied_command",
+    "policy": { "role": "operator", "deny": "\\breload\\b" },
+    "command": "reload",
+    "allowed": false
+  }
+]

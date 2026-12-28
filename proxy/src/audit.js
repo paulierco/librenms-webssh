@@ -22,24 +22,28 @@ const SECRET_PATTERNS = [
   [/(\b(?:password|secret|private-key|preshared-key|authentication-password|encryption-password)\s*=\s*)([^\s"\n]+)/gi, '$1[REDACTED]'],
   [/(\/snmp\s+community\s+(?:add|set)\b[^\n]*?\bname=)(")([^"\n]*)(")/gi, '$1$2[REDACTED]$4'],
   [/(\/snmp\s+community\s+(?:add|set)\b[^\n]*?\bname=)([^\s"\n]+)/gi, '$1[REDACTED]'],
-  // Alcatel-Lucent OmniSwitch (snmp community map / snmp community-map, user <name> password <pw>)
-  [/(\bsnmp\s+community[\s-]+map\s+)(\S+)/gi, '$1[REDACTED]'],
-  [/(\buser\s+\S+\s+password\s+)(\S+)/gi, '$1[REDACTED]'],
+  // Alcatel-Lucent OmniSwitch (snmp community map / snmp community-map, quoted & unquoted, user <name> password <pw>)
+  [/(\bsnmp\s+community[\s-]+map\s+)(")([^"\n]*)(")/gi, '$1$2[REDACTED]$4'],
+  [/(\bsnmp\s+community[\s-]+map\s+)([^\s"\n]+)/gi, '$1[REDACTED]'],
+  [/(\buser\s+\S+\s+password\s+)(")([^"\n]*)(")/gi, '$1$2[REDACTED]$4'],
+  [/(\buser\s+\S+\s+password\s+)([^\s"\n]+)/gi, '$1[REDACTED]'],
   // Huawei / H3C / Comware (snmp-agent community read|write [cipher|simple] <secret>)
   [/(\bsnmp-agent\s+community\s+(?:read|write)\s+(?:(?:cipher|simple)\s+)?)(\S+)/gi, '$1[REDACTED]'],
-  // Generic key/secret/token pairs
-  [/(\b(?:pre-shared-key|shared-secret|wpa-psk|passphrase)\s*[:= ]\s*(?:0|7|ascii|hex)?\s*)(\S+)/gi, '$1[REDACTED]'],
+  // Generic key/secret/token pairs (quoted with spaces before unquoted)
+  [/(\b(?:pre-shared-key|shared-secret|wpa-psk|passphrase)\s*[:= ]\s*(?:0|7|ascii|hex)?\s*)(")([^"\n]*)(")/gi, '$1$2[REDACTED]$4'],
+  [/(\b(?:pre-shared-key|shared-secret|wpa-psk|passphrase)\s*[:= ]\s*(?:0|7|ascii|hex)?\s*)([^\s"\n]+)/gi, '$1[REDACTED]'],
   [/(Authorization:\s*Bearer\s+)(\S+)/gi, '$1[REDACTED]'],
 ];
 
 /**
  * Scrub common network device secrets before writing transcripts/recordings to disk.
- * Maintains RouterOS section context so `add`/`set` lines under `/snmp community`
- * redact `name=` without affecting `name=` in other sections (e.g. `/interface bridge`).
+ * Joins RouterOS backslash-wrapped continuation lines and maintains RouterOS section
+ * context so `add`/`set` lines under `/snmp community` redact `name=` without affecting
+ * `name=` in other sections (e.g. `/interface bridge`).
  */
 export function redactSecrets(text, state = null) {
   const ctx = state && typeof state === 'object' ? state : { inRouterOsSnmpCommunity: false };
-  const raw = String(text || '');
+  const raw = String(text || '').replace(/\\\r?\n[ \t]*/g, '');
   const lines = raw.split('\n');
   for (let i = 0; i < lines.length; i += 1) {
     let line = lines[i];
@@ -243,12 +247,20 @@ export class AuditLogger {
         const str = String(chunk ?? '');
         if (!str) return;
         rawLineBuf += str;
-        let nlIdx = rawLineBuf.indexOf('\n');
+        let searchFrom = 0;
+        let nlIdx = rawLineBuf.indexOf('\n', searchFrom);
         while (nlIdx !== -1) {
-          const line = rawLineBuf.slice(0, nlIdx + 1);
+          const candidate = rawLineBuf.slice(0, nlIdx + 1);
+          // Hold RouterOS backslash-wrapped continuation lines until the next line arrives.
+          if (/\\\r?\n$/.test(stripAnsi(candidate)) && rawLineBuf.length < MAX_LINE_BUF) {
+            searchFrom = nlIdx + 1;
+            nlIdx = rawLineBuf.indexOf('\n', searchFrom);
+            continue;
+          }
           rawLineBuf = rawLineBuf.slice(nlIdx + 1);
-          emitLine(line);
-          nlIdx = rawLineBuf.indexOf('\n');
+          emitLine(candidate);
+          searchFrom = 0;
+          nlIdx = rawLineBuf.indexOf('\n', searchFrom);
         }
         if (rawLineBuf.length > MAX_LINE_BUF) {
           flushPending();

@@ -119,17 +119,22 @@ final class SnapshotStore
             '/(\b(?:password|secret|private-key|preshared-key|authentication-password|encryption-password)\s*=\s*)([^\s"\n]+)/i' => '$1[REDACTED]',
             '/(\/snmp\s+community\s+(?:add|set)\b[^\n]*?\bname=)(")([^"\n]*)(")/i' => '$1$2[REDACTED]$4',
             '/(\/snmp\s+community\s+(?:add|set)\b[^\n]*?\bname=)([^\s"\n]+)/i' => '$1[REDACTED]',
-            // Alcatel-Lucent OmniSwitch (snmp community map / snmp community-map, user <name> password <pw>)
-            '/(\bsnmp\s+community[\s-]+map\s+)(\S+)/i' => '$1[REDACTED]',
-            '/(\buser\s+\S+\s+password\s+)(\S+)/i' => '$1[REDACTED]',
+            // Alcatel-Lucent OmniSwitch (snmp community map / snmp community-map, quoted & unquoted, user <name> password <pw>)
+            '/(\bsnmp\s+community[\s-]+map\s+)(")([^"\n]*)(")/i' => '$1$2[REDACTED]$4',
+            '/(\bsnmp\s+community[\s-]+map\s+)([^\s"\n]+)/i' => '$1[REDACTED]',
+            '/(\buser\s+\S+\s+password\s+)(")([^"\n]*)(")/i' => '$1$2[REDACTED]$4',
+            '/(\buser\s+\S+\s+password\s+)([^\s"\n]+)/i' => '$1[REDACTED]',
             // Huawei / H3C / Comware (snmp-agent community read|write [cipher|simple] <secret>)
             '/(\bsnmp-agent\s+community\s+(?:read|write)\s+(?:(?:cipher|simple)\s+)?)(\S+)/i' => '$1[REDACTED]',
-            // Generic key/secret/token pairs
-            '/(\b(?:pre-shared-key|shared-secret|wpa-psk|passphrase)\s*[:= ]\s*(?:0|7|ascii|hex)?\s*)(\S+)/i' => '$1[REDACTED]',
+            // Generic key/secret/token pairs (quoted with spaces before unquoted)
+            '/(\b(?:pre-shared-key|shared-secret|wpa-psk|passphrase)\s*[:= ]\s*(?:0|7|ascii|hex)?\s*)(")([^"\n]*)(")/i' => '$1$2[REDACTED]$4',
+            '/(\b(?:pre-shared-key|shared-secret|wpa-psk|passphrase)\s*[:= ]\s*(?:0|7|ascii|hex)?\s*)([^\s"\n]+)/i' => '$1[REDACTED]',
             '/(Authorization:\s*Bearer\s+)(\S+)/i' => '$1[REDACTED]',
         ];
 
-        $lines = explode("\n", $text);
+        // Join RouterOS backslash-wrapped continuation lines before matching.
+        $joined = (string) preg_replace('/\\\\\r?\n[ \t]*/', '', $text);
+        $lines = explode("\n", $joined);
         $inRouterOsSnmpCommunity = false;
         foreach ($lines as $idx => $line) {
             $trimmed = trim($line);

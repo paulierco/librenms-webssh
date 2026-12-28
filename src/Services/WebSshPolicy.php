@@ -426,6 +426,7 @@ final class WebSshPolicy
 
         $hasAllow = isset($policy['allow']) && $policy['allow'] !== '';
         $hasDeny = isset($policy['deny']) && $policy['deny'] !== '';
+        $safePipeFilterRe = '/\A(?:include|inc|i|exclude|exc|e|begin|beg|b|section|count|match|except|grep|egrep|head|tail|wc|no-more)(?:\s|\z)/i';
 
         foreach (explode("\n", $norm) as $rawLine) {
             $line = trim($rawLine);
@@ -440,6 +441,18 @@ final class WebSshPolicy
                 }
             }
             if ($hasAllow) {
+                if (preg_match('/[>\[\]{}]/', $line) === 1) {
+                    return ['allowed' => false, 'reason' => 'redirection or command substitution characters (>, [, ], {, }) are not permitted under allow rule for role "'.$role.'"'];
+                }
+                if (str_contains($line, '|')) {
+                    $segments = explode('|', $line);
+                    for ($i = 1, $n = count($segments); $i < $n; $i++) {
+                        $seg = trim($segments[$i]);
+                        if ($seg === '' || preg_match($safePipeFilterRe, $seg) !== 1) {
+                            return ['allowed' => false, 'reason' => 'pipe segment is not an allowed output filter for role "'.$role.'"'];
+                        }
+                    }
+                }
                 $safeAllow = str_replace('~', '\~', $policy['allow']);
                 $m = @preg_match('~'.$safeAllow.'~i', $line);
                 if ($m !== 1) {

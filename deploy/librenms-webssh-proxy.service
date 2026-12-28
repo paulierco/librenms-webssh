@@ -8,11 +8,14 @@ Type=simple
 # Dedicated unprivileged service account (separate from the `librenms` web app user).
 # Create with: sudo useradd --system --no-create-home --shell /usr/sbin/nologin librenms-webssh
 # Add `librenms` to the `librenms-webssh` group so the web UI can read audit logs read-only.
+#
+# Run from a root-owned copy (/opt/librenms-webssh-proxy) instead of /opt/librenms/vendor so
+# a compromised `librenms` web app cannot tamper with proxy source code before the next restart.
 User=librenms-webssh
 Group=librenms-webssh
-WorkingDirectory=/opt/librenms/vendor/community/librenms-webssh/proxy
+WorkingDirectory=/opt/librenms-webssh-proxy
 EnvironmentFile=/etc/librenms-webssh-proxy.env
-ExecStart=/usr/bin/node /opt/librenms/vendor/community/librenms-webssh/proxy/src/server.js
+ExecStart=/usr/bin/node /opt/librenms-webssh-proxy/src/server.js
 Restart=on-failure
 RestartSec=3
 

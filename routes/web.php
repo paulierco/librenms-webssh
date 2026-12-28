@@ -90,10 +90,6 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::get('/plugin/webssh/bulk', [WebSshBulkController::class, 'index'])
         ->name('webssh.bulk.index');
 
-    Route::post('/plugin/webssh/bulk/run', [WebSshBulkController::class, 'run'])
-        ->middleware('throttle:15,1')
-        ->name('webssh.bulk.run');
-
     Route::post('/plugin/webssh/bulk/jobs', [WebSshBulkController::class, 'startJob'])
         ->middleware('throttle:15,1')
         ->name('webssh.bulk.jobs.start');
