@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.30.1
+
+### Security
+- Command policies can no longer be bypassed by typing text that looks like a password prompt.
+- Command policies now check the whole command line when an owner and a collaborator type on it together.
+- Scanning a host no longer re-trusts a host key that an administrator rejected.
+- The browser warning for dangerous commands stays active after typing text that looks like a password prompt.
+- Possible passwords in blocked input are hidden in the audit log.
+
 ## v0.30.0
 
 ### UI Refresh & Documentation

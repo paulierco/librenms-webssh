@@ -250,31 +250,98 @@ export function isSecretPrompt(text) {
 }
 
 /**
+ * Command-line state of one SSH session, shared by the owner and every collaborator.
+ *  - buf/overflow: what has been typed on the current line, by anyone.
+ *  - unknown: an unrestricted participant used history, completion or cursor keys,
+ *    so buf may differ from what the device holds.
+ *  - dirty: something was typed since the last submitted Enter. Text on such a line may
+ *    be our own echo, so it is never trusted as a password prompt.
+ *  - awaitNewline: Enter was sent but the device has not started a new line yet.
+ *  - maybeSecret: the line may contain a password and must not be logged or displayed.
+ */
+export function createSecretState() {
+  return {
+    lastOutputLine: '',
+    atSecretPrompt: false,
+    buf: '',
+    overflow: false,
+    unknown: false,
+    dirty: false,
+    awaitNewline: false,
+    maybeSecret: false,
+  };
+}
+
+/** Update the shared state with device output (stdout or stderr). */
+export function trackSecretOutput(shared, chunk) {
+  const clean = String(chunk || '').replace(SECRET_PROMPT_ANSI_RE, '');
+  // Devices that mask input print "*" per character; that does not end the prompt.
+  const masked = shared.atSecretPrompt && /^[*\u2022\x07\b ]*$/.test(clean);
+  shared.lastOutputLine = updateOutputTail(shared.lastOutputLine, chunk);
+  if (clean.includes('\n')) shared.awaitNewline = false;
+  if (masked) return;
+  const match = SECRET_PROMPT_RE.exec(shared.lastOutputLine);
+  shared.atSecretPrompt = Boolean(match) && !shared.dirty && !shared.awaitNewline;
+  if (match && shared.dirty && !shared.buf.includes(match[0].trim())) shared.maybeSecret = true;
+  else if (!match && !shared.buf && shared.lastOutputLine) shared.maybeSecret = false; // back at a normal prompt
+}
+
+function markSubmitted(shared) {
+  Object.assign(shared, createSecretState(), { awaitNewline: true });
+}
+
+function appendToLine(line, ch) {
+  if (line.buf.length >= MAX_POLICY_LINE_LEN) {
+    line.overflow = true;
+    return false;
+  }
+  line.buf += ch;
+  return true;
+}
+
+// Replies the browser terminal sends by itself (cursor position, device attributes, focus)
+// and bracketed-paste markers. They do not edit the command line.
+const TERMINAL_REPLY_RE = /\x1b\[(?:[?>]?[\d;]*[Rcn]|[IO]|20[01]~)/g;
+
+/** Update the shared state with input that is sent without a command policy. */
+export function trackUnfilteredInput(shared, data) {
+  for (const ch of String(data || '').replace(TERMINAL_REPLY_RE, '')) {
+    if (ch === '\r' || ch === '\n') {
+      markSubmitted(shared);
+      continue;
+    }
+    if (ch === '\x03' || ch === '\x15') {
+      shared.buf = '';
+      shared.overflow = false;
+      shared.dirty = true;
+      if (shared.atSecretPrompt) shared.maybeSecret = true;
+      shared.atSecretPrompt = false;
+      // Ctrl-U may keep text to the right of the cursor, so only Ctrl-C makes the line known again.
+      if (ch === '\x03') shared.unknown = false;
+      continue;
+    }
+    if (shared.atSecretPrompt) shared.maybeSecret = true;
+    else shared.dirty = true;
+    if (ch === '\x7f' || ch === '\b') shared.buf = shared.buf.slice(0, -1);
+    else if (ch < ' ' || ch === '?') shared.unknown = true;
+    else appendToLine(shared, ch);
+  }
+}
+
+/**
  * Filter terminal input under an active command guardrail.
  * Drops escape sequences, editing control chars, and `?` (Cisco inline help),
  * and blocks commands exceeding 1024 chars so the proxy shadow buffer cannot
  * diverge from the remote line buffer.
- * When sessionSecretState.atSecretPrompt is true, passes input through unfiltered
- * up to the first Enter (never evaluating, logging, or echoing passwords), then
- * immediately clears atSecretPrompt and resumes filtering.
+ * `shared` (see createSecretState) holds the command line of the SSH session. While
+ * shared.atSecretPrompt is true, printable input passes through unevaluated up to the
+ * first Enter, Ctrl-C or Ctrl-U; everything after that is filtered again.
  */
-export function filterPolicyInput(data, state, compiled, sessionSecretState = null) {
+export function filterPolicyInput(data, state, compiled, shared = null) {
+  const line = shared || state;
   const actions = [];
   let droppedControl = false;
   for (const ch of String(data || '')) {
-    if (sessionSecretState && sessionSecretState.atSecretPrompt) {
-      actions.push({ type: 'passthrough', data: ch });
-      if (ch === '\r' || ch === '\n' || ch === '\x03') {
-        sessionSecretState.atSecretPrompt = false;
-        sessionSecretState.lastOutputLine = '';
-        state.buf = '';
-        state.overflow = false;
-        state.inEsc = false;
-        state.escKind = '';
-        state.prevCr = (ch === '\r');
-      }
-      continue;
-    }
     if (state.inEsc) {
       if (state.escKind === '') {
         if (ch === '[') state.escKind = 'csi';
@@ -301,37 +368,69 @@ export function filterPolicyInput(data, state, compiled, sessionSecretState = nu
       continue;
     }
     if (ch === '\x03' || ch === '\x15') {
-      state.buf = '';
-      state.overflow = false;
+      line.buf = '';
+      line.overflow = false;
+      line.dirty = true;
+      if (line.atSecretPrompt) line.maybeSecret = true;
+      line.atSecretPrompt = false;
+      if (ch === '\x03') line.unknown = false;
       state.prevCr = false;
       actions.push({ type: 'write', data: ch });
       continue;
     }
+    if (ch === '\n' && state.prevCr) {
+      state.prevCr = false;
+      continue;
+    }
+    if (line.atSecretPrompt) {
+      state.prevCr = false;
+      if (ch === '\r' || ch === '\n') {
+        markSubmitted(line);
+        state.prevCr = (ch === '\r');
+      } else if (ch === '\x7f' || ch === '\b') {
+        line.buf = line.buf.slice(0, -1);
+      } else if (code < 0x20) {
+        droppedControl = true;
+        continue;
+      } else {
+        // Kept so that the line is still evaluated as a whole if this turns out not to be a prompt.
+        appendToLine(line, ch);
+        line.maybeSecret = true;
+      }
+      actions.push({ type: 'passthrough', data: ch });
+      continue;
+    }
     if (ch === '\x7f' || ch === '\b') {
-      state.buf = state.buf.slice(0, -1);
+      line.buf = line.buf.slice(0, -1);
+      line.dirty = true;
       state.prevCr = false;
       actions.push({ type: 'write', data: ch });
       continue;
     }
     if (ch === '\r' || ch === '\n') {
-      if (ch === '\n' && state.prevCr) {
-        state.prevCr = false;
-        continue;
-      }
       state.prevCr = (ch === '\r');
-      const submitted = state.buf;
-      const wasOverflow = Boolean(state.overflow);
-      state.buf = '';
-      state.overflow = false;
-      if (wasOverflow) {
-        actions.push({ type: 'blocked', command: submitted, reason: 'command exceeds 1024-char policy limit' });
+      const submitted = line.buf;
+      let reason = '';
+      let role = '';
+      if (line.unknown) {
+        reason = 'line was edited by another participant; press Ctrl-C and retype it';
+      } else if (line.overflow) {
+        reason = 'command exceeds 1024-char policy limit';
       } else {
         const verdict = evaluateCommandPolicy(submitted, compiled);
         if (!verdict.allowed) {
-          actions.push({ type: 'blocked', command: submitted, reason: verdict.reason, role: verdict.role || '' });
-        } else {
-          actions.push({ type: 'submit', data: ch, command: submitted });
+          reason = verdict.reason || 'not allowed';
+          role = verdict.role || '';
         }
+      }
+      if (reason) {
+        actions.push({ type: 'blocked', command: line.maybeSecret ? '[hidden: possible password]' : submitted, reason, role });
+        line.buf = '';
+        line.overflow = false;
+        line.dirty = true; // The caller clears the remote line; Enter was not sent.
+      } else {
+        actions.push({ type: 'submit', data: ch, command: submitted });
+        markSubmitted(line);
       }
       continue;
     }
@@ -340,12 +439,11 @@ export function filterPolicyInput(data, state, compiled, sessionSecretState = nu
       continue;
     }
     state.prevCr = false;
-    if (state.buf.length >= MAX_POLICY_LINE_LEN) {
-      state.overflow = true;
+    if (!appendToLine(line, ch)) {
       droppedControl = true;
       continue;
     }
-    state.buf += ch;
+    line.dirty = true;
     actions.push({ type: 'write', data: ch });
   }
   return { actions, droppedControl };
@@ -393,7 +491,7 @@ export function attachSshBridge(ws, ticket, options) {
   }
   const ownerPolicyState = { buf: '', inEsc: false, escKind: '', prevCr: false, overflow: false, warnedLineEdit: false };
   // Shared per-SSH-session secret prompt state (shared across owner and RW collaborators).
-  const sessionSecretState = { lastOutputLine: '', atSecretPrompt: false };
+  const sessionSecretState = createSecretState();
   const jumpHostLabel = ticket.jump ? `${ticket.jump.host}:${ticket.jump.port}` : null;
   const reasonLabel = ticket.reason || null;
   const MAX_SFTP_BYTES = 10 * 1024 * 1024;
@@ -965,6 +1063,7 @@ export function attachSshBridge(ws, ticket, options) {
             if (!initCommand || initSent || closed || !stream) return;
             initSent = true;
             if (initTimer) { clearTimeout(initTimer); initTimer = null; }
+            trackUnfilteredInput(sessionSecretState, `${initCommand}\n`);
             stream.write(`${initCommand}\n`);
             emitDiag('init', 'Auto-pagination profile', 'ok', 0, `Sent "${initCommand}"`);
           };
@@ -979,8 +1078,7 @@ export function attachSshBridge(ws, ticket, options) {
             const str = stdoutDecoder.write(chunk);
             bytesOut += chunk.length;
             if (str) {
-              sessionSecretState.lastOutputLine = updateOutputTail(sessionSecretState.lastOutputLine, str);
-              sessionSecretState.atSecretPrompt = isSecretPrompt(sessionSecretState.lastOutputLine);
+              trackSecretOutput(sessionSecretState, str);
               transcript.write(str);
               sendJson(ws, { type: 'output', data: str });
               broadcastOutput(str);
@@ -1012,8 +1110,7 @@ export function attachSshBridge(ws, ticket, options) {
             const str = stderrDecoder.write(chunk);
             bytesOut += chunk.length;
             if (str) {
-              sessionSecretState.lastOutputLine = updateOutputTail(sessionSecretState.lastOutputLine, str);
-              sessionSecretState.atSecretPrompt = isSecretPrompt(sessionSecretState.lastOutputLine);
+              trackSecretOutput(sessionSecretState, str);
               transcript.write(str);
               sendJson(ws, { type: 'output', data: str });
               broadcastOutput(str);
@@ -1365,6 +1462,7 @@ export function attachSshBridge(ws, ticket, options) {
           // Do NOT write raw collaborator input to transcript — the remote device's echoed
           // output is already recorded by stream.on('data'), avoiding plaintext password capture.
           bytesIn += Buffer.byteLength(cMsg.data, 'utf8');
+          trackUnfilteredInput(sessionSecretState, cMsg.data);
           stream.write(cMsg.data);
           resetIdle();
         } else if (cMsg && cMsg.type === 'ping') {
@@ -1453,6 +1551,7 @@ export function attachSshBridge(ws, ticket, options) {
         resetIdle();
       } else {
         bytesIn += Buffer.byteLength(msg.data, 'utf8');
+        trackUnfilteredInput(sessionSecretState, msg.data);
         stream.write(msg.data);
         resetIdle();
       }

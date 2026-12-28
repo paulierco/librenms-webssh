@@ -681,9 +681,9 @@
 <script src="{{ route('webssh.asset', ['file' => 'xterm.min.js']) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'xterm-addon-fit.min.js']) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'xterm-addon-search.min.js']) }}"></script>
-<script src="{{ route('webssh.asset', ['file' => 'webssh-common.js']) }}?v=0.29.0"></script>
+<script src="{{ route('webssh.asset', ['file' => 'webssh-common.js']) }}?v=0.30.1"></script>
 <script src="{{ route('webssh.asset', ['file' => 'webssh-core.js']) }}?v=0.19.0"></script>
-<script src="{{ route('webssh.asset', ['file' => 'webssh-terminal.js']) }}?v=0.29.0"></script>
+<script src="{{ route('webssh.asset', ['file' => 'webssh-terminal.js']) }}?v=0.30.1"></script>
 <script>
 (function () {
     'use strict';
@@ -1252,18 +1252,20 @@
                 bufKey: 'lineBuf',
                 dangerGuard,
                 isSecretPrompt: () => (broadcast
-                    ? sessions.some((x) => x.ws && x.ws.readyState === WebSocket.OPEN && window.WebSshTerminal.isSecretPrompt(x.lastOutputLine))
-                    : window.WebSshTerminal.isSecretPrompt(s.lastOutputLine)),
+                    ? sessions.some((x) => x.ws && x.ws.readyState === WebSocket.OPEN && window.WebSshTerminal.atSecretPrompt(x))
+                    : window.WebSshTerminal.atSecretPrompt(s)),
                 targetLabel: () => (broadcast ? (sessions.filter((x) => x.ws && x.ws.readyState === WebSocket.OPEN).length + ' connected tab(s)') : s.hostname),
                 sendData: (payload) => {
                     if (broadcast) {
                         sessions.forEach((item) => {
                             if (item.ws && item.ws.readyState === WebSocket.OPEN) {
                                 item.ws.send(JSON.stringify({ type: 'input', data: payload }));
+                                window.WebSshTerminal.trackInput(item, payload);
                             }
                         });
                     } else if (s.ws && s.ws.readyState === WebSocket.OPEN) {
                         s.ws.send(JSON.stringify({ type: 'input', data: payload }));
+                        window.WebSshTerminal.trackInput(s, payload);
                     }
                 },
             });
@@ -1595,6 +1597,7 @@
                     sendData: (payload) => {
                         if (activeSession && activeSession.ws && activeSession.ws.readyState === WebSocket.OPEN) {
                             activeSession.ws.send(JSON.stringify({ type: 'input', data: payload }));
+                            window.WebSshTerminal.trackInput(activeSession, payload);
                         }
                     },
                 });
@@ -1980,12 +1983,13 @@
                             s.ws.send(JSON.stringify({ type: 'ping' }));
                         }
                     }, 25000);
-                    s.lastOutputLine = '';
+                    window.WebSshTerminal.resetPromptState(s);
+                    s.lineBuf = '';
                     s.term.reset();
                     if (s === activeSession) s.term.focus();
                 } else if (msg.type === 'output' && typeof msg.data === 'string') {
                     s.term.write(msg.data);
-                    s.lastOutputLine = window.WebSshTerminal.updateOutputTail(s.lastOutputLine, msg.data);
+                    window.WebSshTerminal.trackOutput(s, msg.data, 'lineBuf');
                     s.log.push(msg.data.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, ''));
                     if (s.log.length > 5000) s.log.splice(0, s.log.length - 5000);
                 } else if (msg.type === 'sftp_list' && s === activeSession) {

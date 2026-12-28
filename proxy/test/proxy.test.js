@@ -2515,12 +2515,14 @@ test('v0.28.1 Item 2: proxy passes secret-prompt password unfiltered, never logs
           stage = 2;
           // Paste password with special chars AND a following forbidden command after the first newline!
           ws.send(JSON.stringify({ type: 'input', data: 'S3cr&t;Pw?\nreload\n' }));
-          setTimeout(() => { ws.close(); resolve(); }, 180);
+          resolve();
         }
       }
     });
   });
-  await new Promise((r) => setTimeout(r, 80));
+  await until(() => /Command blocked/i.test(wsOutputs.join('')) || receivedLines.includes('reload'), 'verdict on reload');
+  ws.close();
+  await until(() => fs.readFileSync(path.join(tmpDir, 'audit.jsonl'), 'utf8').includes('"session_end"'), 'session end');
 
   assert.ok(receivedLines.includes('S3cr&t;Pw?'), `device must receive password intact, got: ${JSON.stringify(receivedLines)}`);
   assert.ok(!receivedLines.includes('reload'), 'command pasted after first Enter at password prompt must be blocked');
@@ -2577,14 +2579,10 @@ test('v0.28.1 Item 2: proxy passes secret-prompt password unfiltered, never logs
     }
   });
   await joinedP;
-  const waitFor = async (cond, timeoutMs = 5000) => {
-    const deadline = Date.now() + timeoutMs;
-    while (!cond() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
-  };
   ownerWs2.send(JSON.stringify({ type: 'input', data: 'enable\r' }));
-  await waitFor(() => collabOut.join('').includes('Password: '));
+  await until(() => collabOut.join('').includes('Password: '), 'password prompt');
   collabWs2.send(JSON.stringify({ type: 'input', data: 'C0llab&Pw;?\nreload\n' }));
-  await waitFor(() => receivedLines.includes('C0llab&Pw;?') && /Command blocked/i.test(collabOut.join('')));
+  await until(() => /Command blocked/i.test(collabOut.join('')) || receivedLines.includes('reload'), 'collaborator verdict');
   collabWs2.terminate();
   ownerWs2.terminate();
   await new Promise((r) => setTimeout(r, 60));
@@ -3578,4 +3576,308 @@ test('v0.29.0 Item 11: DANGER_RE matches wr er, write er, rel, relo at start of 
   for (const safe of ['show reload', 'show rel', 'release', 'release dhcp', 'show version', 'show release notes']) {
     assert.equal(re.test(safe), false, `DANGER_RE must NOT match "${safe}"`);
   }
+});
+
+// ── v0.30.1 ──────────────────────────────────────────────────────────────────
+
+/** Poll until cond() is truthy (or fail after timeoutMs), so tests do not depend on machine speed. */
+async function until(cond, label, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (cond()) return;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.fail(`timed out waiting for: ${label}`);
+}
+
+/**
+ * Mock switch that echoes input, supports Ctrl-U, and prompts for a password after "enable".
+ * "ask" is a single-key command: it prompts for a password without waiting for Enter.
+ */
+async function startEchoSwitch(t, { mask = '' } = {}) {
+  const { privateKey: hk } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  const executed = [];
+  const passwords = [];
+  const srv = new SshServer({ hostKeys: [hk] }, (client) => {
+    client.on('error', () => {});
+    client.on('authentication', (ctx) => ctx.accept());
+    client.on('ready', () => client.on('session', (accept) => {
+      const s = accept();
+      s.on('pty', (ok) => ok());
+      s.on('shell', (acceptShell) => {
+        const sh = acceptShell();
+        let line = '';
+        let atPw = false;
+        sh.write('sw# ');
+        sh.on('data', (chunk) => {
+          for (const ch of chunk.toString('utf8')) {
+            if (ch === '\r') {
+              if (atPw) {
+                passwords.push(line);
+                atPw = false;
+                sh.write('\r\nsw# ');
+              } else {
+                executed.push(line);
+                atPw = line === 'enable';
+                sh.write(atPw ? '\r\nPassword: ' : '\r\nsw# ');
+              }
+              line = '';
+            } else if (ch === '\x03' || ch === '\x04') {
+              line = '';
+              atPw = false;
+              sh.write('\r\nsw# ');
+            } else if (ch === '\x15') {
+              line = '';
+              if (!atPw) sh.write('\r\x1b[Ksw# ');
+            } else if (ch === '~' && !atPw) {
+              line = '';
+              atPw = true;
+              sh.write('\r\nPassword: ');
+            } else {
+              line += ch;
+              sh.write(atPw ? mask : ch);
+            }
+          }
+        });
+      });
+    }));
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-291-'));
+  const { httpServer } = createProxyServer({ secret: SECRET, auditDir: dir, recordTranscripts: true, allowShareRw: true });
+  await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
+  t.after(() => { httpServer.close(); srv.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+
+  const now = () => Math.floor(Date.now() / 1000);
+  const open = (ticket) => {
+    const sock = new WebSocket(`ws://127.0.0.1:${httpServer.address().port}/plugin/webssh/ws?ticket=${encodeURIComponent(signTicket({
+      jti: crypto.randomBytes(12).toString('hex'), iat: now(), exp: now() + 30, ...ticket,
+    }, SECRET))}`);
+    const c = { sock, out: '', msgs: [], send: (data) => sock.send(JSON.stringify({ type: 'input', data })) };
+    sock.on('message', (raw) => {
+      const m = JSON.parse(raw.toString('utf8'));
+      c.msgs.push(m);
+      if (m.type === 'output') c.out += m.data;
+      if (m.type === 'ready') sock.send(JSON.stringify({ type: 'auth', username: 'u', password: 'p' }));
+      if (m.type === 'collab_request') sock.send(JSON.stringify({ type: 'collab_decision', req_id: m.req_id, approve: true }));
+    });
+    return c;
+  };
+  const owner = async (cmdPolicy) => {
+    const c = open({ typ: 'ssh', uid: 1, user: 'bob', device_id: 1, hostname: 'sw', host: '127.0.0.1', port: srv.address().port, ...(cmdPolicy ? { cmd_policy: cmdPolicy } : {}) });
+    await until(() => c.out.includes('sw# '), 'shell prompt');
+    c.sid = c.msgs.find((m) => m.type === 'ready').session_id;
+    return c;
+  };
+  const collaborator = async (sid, cmdPolicy) => {
+    const c = open({ typ: 'collab', mode: 'collab', uid: 2, user: 'alice', collab_session_id: sid, access: 'rw', ...(cmdPolicy ? { cmd_policy: cmdPolicy } : {}) });
+    await until(() => c.msgs.some((m) => m.type === 'collab_joined'), 'collaborator joined');
+    return c;
+  };
+  const audit = () => (fs.existsSync(path.join(dir, 'audit.jsonl')) ? fs.readFileSync(path.join(dir, 'audit.jsonl'), 'utf8') : '');
+  const recordings = () => fs.readdirSync(path.join(dir, 'transcripts')).map((f) => fs.readFileSync(path.join(dir, 'transcripts', f), 'utf8')).join('');
+  const blocked = () => audit().split('\n').filter((l) => l.includes('"command_blocked"')).length;
+  return { executed, passwords, owner, collaborator, audit, recordings, blocked };
+}
+
+const ALLOW_SHOW = { role: 'readonly', allow: '^show\\b' };
+const DENY_RELOAD = { role: 'operator', deny: '\\breload\\b' };
+
+test('v0.30.1: typed text that looks like a password prompt does not bypass command policies', async (t) => {
+  const sw = await startEchoSwitch(t);
+  for (const [policy, bait] of [[ALLOW_SHOW, 'x password:'], [DENY_RELOAD, 'pin:'], [ALLOW_SHOW, 'show token:']]) {
+    const c = await sw.owner(policy);
+    const before = sw.blocked();
+    c.send(bait);
+    await until(() => c.out.includes(bait), `echo of "${bait}"`);
+    c.send('\x15reload\r');
+    await until(() => sw.blocked() > before || sw.executed.includes('reload'), 'verdict on reload');
+    assert.ok(!sw.executed.includes('reload'), `reload must be blocked after "${bait}"`);
+
+    // Still blocked when the bait line is rewritten a second time without submitting it.
+    c.send(bait);
+    c.send('\x03');
+    c.send(bait);
+    await until(() => c.out.split(bait).length > 3, 'second echo');
+    c.send('\x15reload\r');
+    await until(() => sw.blocked() > before + 1 || sw.executed.includes('reload'), 'second verdict');
+    assert.ok(!sw.executed.includes('reload'));
+    c.sock.terminate();
+  }
+});
+
+test('v0.30.1: a late echo of an already submitted line is not mistaken for a password prompt', async () => {
+  const { createSecretState, trackSecretOutput } = await import('../src/ssh-bridge.js');
+  const pol = compileCommandPolicy(DENY_RELOAD);
+  const shared = createSecretState();
+  const st = { buf: '', inEsc: false, escKind: '', prevCr: false };
+  trackSecretOutput(shared, 'sw# ');
+  filterPolicyInput('note password: x\r', st, pol, shared);
+  for (const ch of 'note password: x') {
+    trackSecretOutput(shared, ch);
+    assert.equal(shared.atSecretPrompt, false, `echo up to "${ch}" must not open a password prompt`);
+  }
+  trackSecretOutput(shared, '\r\nPassword: ');
+  assert.equal(shared.atSecretPrompt, true, 'a real prompt is still recognised');
+});
+
+test('v0.30.1: owner and collaborator share one command line, so neither can finish a blocked command for the other', async (t) => {
+  const sw = await startEchoSwitch(t);
+  // Owner has no policy; the collaborator does. Then the reverse split.
+  const free = await sw.owner(null);
+  const limited = await sw.collaborator(free.sid, DENY_RELOAD);
+  free.send('x password:');
+  await until(() => limited.out.includes('x password:'), 'echo to collaborator');
+  limited.send('\x15reload\r');
+  await until(() => sw.blocked() === 1 || sw.executed.includes('reload'), 'collaborator verdict');
+  assert.ok(!sw.executed.includes('reload'), 'bait typed by the owner must not free the collaborator');
+  free.sock.terminate();
+
+  const owner = await sw.owner(DENY_RELOAD);
+  const peer = await sw.collaborator(owner.sid, null);
+  owner.send('reloa');
+  await until(() => peer.out.includes('reloa'), 'partial command echo');
+  peer.send('d\r');
+  await until(() => sw.blocked() === 2 || sw.executed.includes('reload'), 'split command verdict');
+  assert.ok(!sw.executed.includes('reload'), 'a command split between two people must be blocked');
+  owner.sock.terminate();
+});
+
+test('v0.30.1: real password prompts still accept special characters and never record them', async (t) => {
+  for (const mask of ['', '*']) {
+    const sw = await startEchoSwitch(t, { mask });
+    const c = await sw.owner(DENY_RELOAD);
+    c.send('enable\r');
+    await until(() => c.out.includes('Password: '), 'password prompt');
+    // One character at a time, so a masking device has time to echo "*" between them.
+    for (const ch of 'S3cr&t;Pw?') {
+      c.send(ch);
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    c.send('\r');
+    await until(() => sw.passwords.length === 1 || sw.blocked() > 0, 'password submitted');
+    assert.deepEqual(sw.passwords, ['S3cr&t;Pw?'], `password must arrive intact (mask "${mask}")`);
+
+    // Leaving the prompt with Ctrl-C or Ctrl-D must not open a gap for the next command.
+    let n = sw.blocked();
+    for (const leave of ['\x03', '\x04']) {
+      const prompts = c.out.split('Password: ').length;
+      c.send('enable\r');
+      await until(() => c.out.split('Password: ').length > prompts, 'password prompt');
+      c.send(`${leave}reload\r`);
+      if (leave === '\x03') {
+        await until(() => sw.blocked() > n || sw.executed.includes('reload'), 'verdict after Ctrl-C');
+        n = sw.blocked();
+      } else {
+        await until(() => sw.passwords.length === 2 || sw.executed.includes('reload'), 'line consumed by the prompt');
+      }
+      assert.ok(!sw.executed.includes('reload'));
+    }
+    c.sock.terminate();
+    await until(() => sw.audit().includes('"session_end"'), 'session end');
+    assert.ok(!sw.audit().includes('S3cr&t;Pw?') && !c.out.includes('S3cr&t;Pw?') && !sw.recordings().includes('S3cr&t;Pw?'));
+  }
+});
+
+test('v0.30.1: a password blocked at an unconfirmed prompt is hidden from the audit log and the screen', async (t) => {
+  const sw = await startEchoSwitch(t);
+  const c = await sw.owner(DENY_RELOAD);
+  c.send('~'); // single key without Enter, then the device asks for a password
+  await until(() => c.out.includes('Password: '), 'password prompt');
+  c.send('S3cr&t;Pw\r');
+  await until(() => sw.blocked() === 1 || sw.passwords.length === 1, 'verdict');
+  // The device is still asking: a second attempt, and one after Ctrl-U, must stay hidden too.
+  c.send('S3cr&t;Pw\r');
+  await until(() => sw.blocked() === 2, 'second verdict');
+  c.send('\x15S3cr&t;Pw\r');
+  await until(() => sw.blocked() === 3, 'third verdict');
+  assert.ok(!sw.audit().includes('S3cr&t;Pw'), 'password must not reach audit.jsonl');
+  assert.ok(!c.out.includes('S3cr&t;Pw'), 'password must not be printed');
+
+  // Back at the normal prompt, blocked commands are recorded in full again.
+  const prompts = c.out.split('sw# ').length;
+  c.send('\x03');
+  await until(() => c.out.split('sw# ').length > prompts, 'normal prompt');
+  c.send('reload\r');
+  await until(() => sw.blocked() === 4, 'reload blocked');
+  assert.ok(sw.audit().includes('"command":"reload"'));
+  c.sock.terminate();
+});
+
+test('v0.30.1: browser danger guard stays active when the user types text that looks like a password prompt', async () => {
+  const vm = await import('node:vm');
+  let asked = 0;
+  const w = { confirm: () => { asked += 1; return false; }, document: {} };
+  w.window = w;
+  vm.createContext(w);
+  for (const f of ['webssh-common.js', 'webssh-terminal.js']) {
+    vm.runInContext(fs.readFileSync(path.resolve(import.meta.dirname, '../../resources/assets', f), 'utf8'), w);
+  }
+  const T = w.WebSshTerminal;
+  const commands = [];
+  const s = { cmdBuf: '' };
+  const type = (keys) => { for (const k of keys) T.handleTerminalData(k, { session: s, dangerGuard: true, isSecretPrompt: () => T.atSecretPrompt(s), sendData() {}, onCommand: (x) => commands.push(x) }); };
+  T.trackOutput(s, 'sw# ', 'cmdBuf');
+  type('x password:');
+  T.trackOutput(s, 'x password:', 'cmdBuf');
+  assert.equal(T.atSecretPrompt(s), false);
+  type('\x15reload\r');
+  assert.equal(asked, 1, 'reload must still ask for confirmation');
+
+  type('enable\r');
+  T.trackOutput(s, '\r\nPassword: ', 'cmdBuf');
+  assert.equal(T.atSecretPrompt(s), true);
+  type('S3');
+  T.trackOutput(s, '**', 'cmdBuf');
+  assert.equal(T.atSecretPrompt(s), true, 'masked input keeps the prompt open');
+  type('cret\r');
+  assert.equal(T.atSecretPrompt(s), false);
+  assert.deepEqual(commands, ['enable'], 'password must not be saved as a command');
+});
+
+test('v0.30.1: scanning or seeding a host never re-trusts a rejected key', async (t) => {
+  const { privateKey: hk } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  const srv = new SshServer({ hostKeys: [hk] }, (c) => c.on('error', () => {}));
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const port = srv.address().port;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-291hk-'));
+  const { httpServer, hostKeys } = createProxyServer({ secret: SECRET, auditDir: dir });
+  await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
+  t.after(() => { httpServer.close(); srv.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const post = async (p, body) => {
+    const r = await fetch(`http://127.0.0.1:${httpServer.address().port}/internal/hostkeys/${p}`, {
+      method: 'POST', headers: { 'x-webssh-internal-token': SECRET }, body: JSON.stringify({ approved_by: 'admin', ...body }),
+    });
+    return { status: r.status, json: await r.json() };
+  };
+  const key = `127.0.0.1:${port}`;
+  const row = () => hostKeys.listAll().find((r) => r.key === key);
+
+  const first = await post('scan', { host: '127.0.0.1', port });
+  assert.equal(first.status, 200);
+  const fp = first.json.fingerprint;
+
+  // Turn the scanned key into a rejected one, with a different trusted key in place.
+  const trusted = HostKeyStore.fingerprint(Buffer.from('trusted'));
+  hostKeys.seedFingerprints('127.0.0.1', port, [trusted]);
+  hostKeys.entries[key].pending_fingerprint = fp;
+  assert.equal((await post('reject', { key })).status, 200);
+
+  for (const [p, body] of [['scan', { host: '127.0.0.1', port }], ['seed', { host: '127.0.0.1', port, fingerprints: [fp] }]]) {
+    const res = await post(p, body);
+    assert.equal(res.status, 409, `${p} must refuse a rejected key`);
+    assert.deepEqual(res.json.rejected_fingerprints, [fp]);
+    assert.match(res.json.error, /rejected/i);
+    assert.equal(row().fingerprint, trusted, 'the trusted key must not change');
+    assert.deepEqual(row().rejected_fingerprints, [fp]);
+  }
+
+  // Only approving that exact fingerprint clears the rejection.
+  assert.equal((await post('approve', { key, fingerprint: fp })).status, 200);
+  assert.equal(row().fingerprint, fp);
+  assert.equal((await post('scan', { host: '127.0.0.1', port })).status, 200);
 });

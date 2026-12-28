@@ -218,8 +218,12 @@ final class WebSshHostKeyController
                 HostKeyDbStore::syncFromProxy([$resp->json('entry')]);
             }
 
+            if (! $resp->ok()) {
+                return response()->json($resp->json() ?: ['error' => 'Proxy rejected the scanned host key.'], $resp->status() >= 400 ? $resp->status() : 502);
+            }
+
             return response()->json([
-                'ok' => $resp->ok(),
+                'ok' => true,
                 'fingerprint' => $fingerprints[0],
                 'fingerprints' => $fingerprints,
                 'entry' => $resp->json('entry'),

@@ -58,6 +58,18 @@ export function createProxyServer(options = {}) {
   const replayGuard = new ReplayGuard();
   const activeSessions = new Map();
 
+  // Adding a host key by scan or seed must never undo an administrator's rejection.
+  const refuseRejectedKeys = (res, host, port, fingerprints, scope) => {
+    const rejected = hostKeys.rejectedAmong(host, port, fingerprints, scope);
+    if (!rejected.length) return false;
+    res.writeHead(409, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      error: `${host}:${port} presented a host key that an administrator rejected (${rejected.join(', ')}). Nothing was changed. If you now trust this key, use "Approve rejected" on the Host Keys page.`,
+      rejected_fingerprints: rejected,
+    }));
+    return true;
+  };
+
   const httpServer = http.createServer((req, res) => {
     let reqUrl;
     try {
@@ -298,6 +310,7 @@ export function createProxyServer(options = {}) {
             res.end(JSON.stringify({ error: `No SSH host keys retrieved from ${host}:${port}.` }));
             return;
           }
+          if (refuseRejectedKeys(res, host, port, fps, scope)) return;
           const entry = hostKeys.seedFingerprints(host, port, fps, scope, String(body.approved_by || 'admin'));
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ok: true, fingerprint: fps[0], fingerprints: fps, entry }));
@@ -349,6 +362,7 @@ export function createProxyServer(options = {}) {
           entry = hostKeys.rejectPending(String(body.key || ''), String(body.rejected_by || 'admin'));
         } else if (reqUrl.pathname.endsWith('/seed') && body.host && (body.fingerprint || Array.isArray(body.fingerprints))) {
           const fps = Array.isArray(body.fingerprints) && body.fingerprints.length ? body.fingerprints : [body.fingerprint];
+          if (refuseRejectedKeys(res, String(body.host), Number(body.port || 22), fps, String(body.scope || ''))) return;
           entry = hostKeys.seedFingerprints(String(body.host), Number(body.port || 22), fps, String(body.scope || ''), String(body.approved_by || 'admin'));
         }
         res.writeHead(entry ? 200 : 404, { 'Content-Type': 'application/json' });
