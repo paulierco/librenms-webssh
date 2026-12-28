@@ -2577,10 +2577,14 @@ test('v0.28.1 Item 2: proxy passes secret-prompt password unfiltered, never logs
     }
   });
   await joinedP;
+  const waitFor = async (cond, timeoutMs = 5000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (!cond() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
+  };
   ownerWs2.send(JSON.stringify({ type: 'input', data: 'enable\r' }));
-  await new Promise((r) => setTimeout(r, 80));
+  await waitFor(() => collabOut.join('').includes('Password: '));
   collabWs2.send(JSON.stringify({ type: 'input', data: 'C0llab&Pw;?\nreload\n' }));
-  await new Promise((r) => setTimeout(r, 150));
+  await waitFor(() => receivedLines.includes('C0llab&Pw;?') && /Command blocked/i.test(collabOut.join('')));
   collabWs2.terminate();
   ownerWs2.terminate();
   await new Promise((r) => setTimeout(r, 60));
