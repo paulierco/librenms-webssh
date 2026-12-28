@@ -1455,8 +1455,8 @@ namespace {
         && $rScaleUnres['status'] === 200 && $warnedUnres,
         'v0.28.1 Item 7: Quick Connect loads only 2 sensitive devices out of 1000 in 1 query, avoids DNS on IP match, caches DNS 60s, warns on unresolvable');
 
-    // ── 21. v0.28.1 Item 9: README WEBSSH_COMMAND_POLICIES example allows safe RouterOS print & blocks comment=print and /system reboot ──
-    $readmeText = (string) file_get_contents($repoRoot.'/README.md');
+    // ── 21. v0.28.1 Item 9: documented WEBSSH_COMMAND_POLICIES example allows safe RouterOS print & blocks comment=print and /system reboot ──
+    $readmeText = (string) file_get_contents($repoRoot.'/docs/CONFIGURATION.md');
     $readmePolMatch = preg_match("/WEBSSH_COMMAND_POLICIES='([^']+)'/", $readmeText, $rm) === 1 ? $rm[1] : '';
     $GLOBALS['wssh_cfg']['webssh.command_policies'] = $readmePolMatch;
     $roUser = new User(99, 'ro_netops', false, ['readonly']);
@@ -1467,7 +1467,7 @@ namespace {
         && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::evaluateCommand('/ip firewall filter print stats', $roPol)['allowed'] === true
         && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::evaluateCommand('/interface set ether1 disabled=yes comment=print', $roPol)['allowed'] === false
         && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::evaluateCommand('/system reboot', $roPol)['allowed'] === false,
-        'v0.28.1 Item 9: README WEBSSH_COMMAND_POLICIES example allows safe RouterOS print commands and blocks comment=print and /system reboot');
+        'v0.28.1 Item 9: documented WEBSSH_COMMAND_POLICIES example allows safe RouterOS print commands and blocks comment=print and /system reboot');
 
     // ── 22. v0.29.0 Item 1: ShareController::joinTicket embeds joiner cmd_policy, refuses invalid policy, downgrades RW without share.rw ──
     $GLOBALS['wssh_cfg']['webssh.allow_share_rw'] = true;

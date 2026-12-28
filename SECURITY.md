@@ -1,22 +1,32 @@
-# Security Policy
+# Security
 
-## Supported Versions
+## Report a vulnerability
 
-Security fixes are released on the latest `0.x` minor version.
+Please don't open a public issue. Use **Security → Report a vulnerability** on the [GitHub repository](https://github.com/paulierco/librenms-webssh), and include the version, the steps to reproduce and the impact. You'll get a reply within 72 hours.
 
-## Reporting a Vulnerability
+Only the latest release receives security fixes.
 
-Please report suspected security vulnerabilities privately rather than opening a public issue:
+## What protects a connection
 
-1. Use GitHub **Private Vulnerability Reporting** (Security Advisories) on `paulierco/librenms-webssh`, or contact the maintainer directly.
-2. Include reproduction steps, affected version/commit, and impact assessment.
-3. Expect an acknowledgement within 72 hours and coordinated disclosure once a fix is published.
+- **Permissions:** LibreNMS checks access before every connection. Only admins are allowed by default.
+- **Fixed target:** for LibreNMS devices, LibreNMS chooses the address, not the browser.
+- **Signed tickets:** each connection needs a signed ticket that works once and expires after 30 seconds.
+- **Host keys:** a connection is refused if the device's key has changed.
+- **Credentials:** passwords and key passphrases are not stored. Saved SSH keys are encrypted with AES-256-GCM.
+- **Separate service:** the proxy listens only on the local machine, under its own user, from a folder that LibreNMS can't change.
 
-## Security Model & Boundaries
+## What it does not protect against
 
-- **Ticket & Target Binding:** SSH tickets are short-lived (default 30 s), single-use, HMAC-SHA256 signed, and strictly bound to a LibreNMS-resolved target host and port.
-- **Process & Code Separation:** Run `librenms-webssh-proxy` under its own unprivileged system user (`librenms-webssh`, separate from `librenms`) **from a root-owned copy of `proxy/`** (for example `/opt/librenms-webssh-proxy`, owned by `root:root` and non-writable by `librenms`). Running the proxy directly out of `/opt/librenms/vendor` does **not** protect proxy code or `/var/log/librenms-webssh` from a compromised web application, because the `librenms` user can normally modify `/opt/librenms/vendor` before the next proxy restart. Even with a root-owned proxy directory, Laravel PHP still holds `WEBSSH_SECRET` in `/opt/librenms/.env` to sign tickets, so this separation protects the proxy code, audit logs, transcripts, and `known_hosts.json` from tampering by the web application—it does not hide `WEBSSH_SECRET` from PHP.
-- **Secret Redaction:** Transcript and snapshot secret redaction (`WEBSSH_REDACT_SECRETS=true`) is **best-effort** (pattern-based line scrubbing). Restrict transcript access and avoid printing sensitive keys/secrets interactively where possible.
-- **Command Guardrails vs. Device Authorization:** `WEBSSH_COMMAND_POLICIES` and the browser Danger Guard are **accidental-change guardrails only**. Under `allow` policies, redirection/substitution characters (`>`, `[`, `]`, `{`, `}`)—including RouterOS comparisons using `>`—are blocked, and pipes are restricted to safe read-only output filters. Authoritative per-command authorization MUST be enforced on network devices via TACACS+ / RADIUS / device RBAC.
-- **Host Keys:** Set `WEBSSH_STRICT_HOSTKEY=true` in production and pre-seed or approve device host keys via `/plugin/webssh/host-keys`.
-- **Secrets:** Separate `WEBSSH_SECRET`, `WEBSSH_INTERNAL_TOKEN`, and `WEBSSH_VAULT_KEY`, and rotate secrets with `WEBSSH_SECRET_PREVIOUS`.
+- **A compromised LibreNMS server or admin account.** LibreNMS holds the shared secret, so an attacker who controls it can open connections. The separate proxy user protects the logs and the proxy code, not the secret.
+- **A fake device on the first connection.** New host keys are trusted unless strict host keys are on.
+- **Users who want to get around command rules.** The rules and the warning before dangerous commands only help prevent mistakes.
+- **Secrets in recordings.** Common secrets are removed, but some will be missed.
+
+## Recommended for production
+
+1. Use HTTPS.
+2. Set [`WEBSSH_STRICT_HOSTKEY=true`](docs/CONFIGURATION.md#host-keys) and approve device keys in advance.
+3. Limit commands on the devices, with TACACS+, RADIUS or local roles.
+4. Set separate values for [`WEBSSH_VAULT_KEY`](docs/CONFIGURATION.md#ssh-keys-and-stored-credentials) and [`WEBSSH_INTERNAL_TOKEN`](docs/CONFIGURATION.md#advanced-settings).
+5. Decide whether you need recordings, and [how long to keep them](docs/CONFIGURATION.md#recording-and-history).
+6. Give each engineer their own device account, so device logs show who did what.
