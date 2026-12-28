@@ -294,6 +294,13 @@ export class HostKeyStore {
     return this.listAll().find((r) => r.key === key) || null;
   }
 
+  /** Return the given fingerprints that an administrator has rejected for this host. */
+  rejectedAmong(host, port, fingerprints, scope = '') {
+    const rejected = this.entries[HostKeyStore.makeKey(host, port, scope)]?.rejected_fingerprints;
+    if (!Array.isArray(rejected)) return [];
+    return fingerprints.map((fp) => String(fp || '').trim()).filter((fp) => rejected.includes(fp));
+  }
+
   /** Pre-seed one or more trusted host key fingerprints for a host:port:scope (Issue #21). */
   seedFingerprints(host, port, fingerprints, scope = '', approvedBy = 'admin') {
     const rawList = Array.isArray(fingerprints) ? fingerprints : [fingerprints];

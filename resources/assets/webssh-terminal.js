@@ -63,6 +63,60 @@
         return SECRET_PROMPT_RE.test(lastLine);
     }
 
+    /**
+     * True while the device is really asking for a secret. Echo of text the user typed
+     * ("description password:") does not count; see trackOutput() and trackInput().
+     */
+    function atSecretPrompt(session) {
+        if (!session) return false;
+        return session._atSecret === undefined ? isSecretPrompt(session.lastOutputLine) : session._atSecret;
+    }
+
+    function resetPromptState(session) {
+        session.lastOutputLine = '';
+        session._atSecret = undefined;
+        session._lineDirty = false;
+        session._awaitNewline = false;
+        session._maybeSecret = false;
+    }
+
+    /** Record device output. bufKey names the property holding the line the user is typing. */
+    function trackOutput(session, chunk, bufKey) {
+        const clean = stripTerminalEscapes(chunk);
+        const masked = session._atSecret && /^[*\u2022\u0007\b ]*$/.test(clean);
+        session.lastOutputLine = updateOutputTail(session.lastOutputLine, chunk);
+        if (clean.includes('\n')) session._awaitNewline = false;
+        if (masked) return;
+        const match = SECRET_PROMPT_RE.exec(session.lastOutputLine);
+        session._atSecret = Boolean(match) && !session._lineDirty && !session._awaitNewline;
+        const typed = String(session[bufKey] || '');
+        if (match && session._lineDirty && !typed.includes(match[0].trim())) {
+            session._maybeSecret = true;
+        } else if (!match && !typed && session.lastOutputLine) {
+            session._maybeSecret = false;
+        }
+    }
+
+    // Replies xterm.js sends by itself (cursor position, device attributes, focus) are not typing.
+    const TERMINAL_REPLY_RE = /\u001b\[(?:[?>]?[\d;]*[Rcn]|[IO]|20[01]~)/g;
+
+    /** Record input sent to a session. Calling it twice for the same input is harmless. */
+    function trackInput(session, data) {
+        for (const ch of String(data || '').replace(TERMINAL_REPLY_RE, '')) {
+            if (ch === '\r' || ch === '\n') {
+                resetPromptState(session);
+                session._awaitNewline = true;
+            } else if (ch === '\x03' || ch === '\x15') {
+                if (atSecretPrompt(session)) session._maybeSecret = true;
+                session.lastOutputLine = '';
+                session._atSecret = undefined;
+                session._lineDirty = true;
+            } else if (!atSecretPrompt(session)) {
+                session._lineDirty = true;
+            }
+        }
+    }
+
     function normalizePasteCompare(str) {
         return stripTerminalEscapes(str).replace(/\r\n?/g, '\n');
     }
@@ -117,44 +171,28 @@
         const bufKey = opts.bufKey || 'cmdBuf';
         const session = opts.session;
         const dangerGuard = Boolean(opts.dangerGuard);
-        const sendData = opts.sendData;
+        const sendData = (payload) => {
+            if (session) trackInput(session, payload);
+            if (typeof opts.sendData === 'function') opts.sendData(payload);
+        };
         const dangerRe = getDangerRe();
-        const atSecretPrompt = typeof opts.isSecretPrompt === 'function'
+        const secret = typeof opts.isSecretPrompt === 'function'
             ? Boolean(opts.isSecretPrompt())
-            : (opts.isSecretPrompt !== undefined
-                ? Boolean(opts.isSecretPrompt)
-                : Boolean(session && isSecretPrompt(session.lastOutputLine)));
+            : (opts.isSecretPrompt !== undefined ? Boolean(opts.isSecretPrompt) : atSecretPrompt(session));
 
-        if (atSecretPrompt) {
+        if (secret) {
             session[bufKey] = '';
             const rawStr = String(data || '');
-            if (rawStr === '\r' || rawStr === '\n') {
-                if (session) session.lastOutputLine = '';
-                if (typeof sendData === 'function') sendData(data);
+            // Enter, Ctrl-C and Ctrl-U end the secret; anything after them is checked normally.
+            const endIdx = rawStr.search(/[\r\n\x03\x15]/);
+            if (endIdx === -1) {
+                sendData(data);
                 return true;
             }
-            const firstNlIdx = rawStr.search(/[\r\n]/);
-            if (firstNlIdx !== -1) {
-                // Multi-line paste at a secret prompt: only pass through up to the first newline
-                // unfiltered; process any remaining lines normally so dangerous commands aren't missed.
-                let splitAt = firstNlIdx + 1;
-                if (rawStr[firstNlIdx] === '\r' && rawStr[firstNlIdx + 1] === '\n') {
-                    splitAt = firstNlIdx + 2;
-                }
-                const secretPart = rawStr.slice(0, splitAt);
-                const restPart = rawStr.slice(splitAt);
-                if (session) session.lastOutputLine = '';
-                if (typeof sendData === 'function') sendData(secretPart);
-                if (restPart) {
-                    return handleTerminalData(restPart, {
-                        ...opts,
-                        isSecretPrompt: false,
-                    });
-                }
-                return true;
-            }
-            if (typeof sendData === 'function') sendData(data);
-            return true;
+            const splitAt = endIdx + (rawStr.startsWith('\r\n', endIdx) ? 2 : 1);
+            sendData(rawStr.slice(0, splitAt));
+            const restPart = rawStr.slice(splitAt);
+            return restPart ? handleTerminalData(restPart, { ...opts, isSecretPrompt: false }) : true;
         }
 
         if (data === '\r' || data === '\n') {
@@ -163,11 +201,11 @@
             if (dangerGuard && typed && dangerRe.test(typed)) {
                 const label = typeof opts.targetLabel === 'function' ? opts.targetLabel() : (opts.targetLabel || 'device');
                 if (!root.confirm('SAFETY GUARD: Potentially destructive command detected:\n\n' + typed + '\n\nSend to ' + label + '?')) {
-                    if (typeof sendData === 'function') sendData('\x03');
+                    sendData('\x03');
                     return false;
                 }
             }
-            if (typed && typeof opts.onCommand === 'function') {
+            if (typed && !(session && session._maybeSecret) && typeof opts.onCommand === 'function') {
                 opts.onCommand(typed);
             }
         } else if (data === '\x7f' || data === '\b') {
@@ -182,7 +220,7 @@
                 if (!alreadyConfirmed && dangerGuard && dangerRe.test(combined)) {
                     const label = typeof opts.targetLabel === 'function' ? opts.targetLabel() : (opts.targetLabel || 'device');
                     if (!root.confirm('SAFETY GUARD: Pasted text contains a potentially destructive command. Send to ' + label + '?')) {
-                        if (String(session[bufKey] || '').trim() && typeof sendData === 'function') {
+                        if (String(session[bufKey] || '').trim()) {
                             sendData('\x03');
                         }
                         session[bufKey] = '';
@@ -200,7 +238,7 @@
             }
         }
 
-        if (typeof sendData === 'function') sendData(data);
+        sendData(data);
         return true;
     }
 
@@ -259,5 +297,9 @@
         formatHostKeyBadge: formatHostKeyBadge,
         isSecretPrompt: isSecretPrompt,
         updateOutputTail: updateOutputTail,
+        atSecretPrompt: atSecretPrompt,
+        resetPromptState: resetPromptState,
+        trackOutput: trackOutput,
+        trackInput: trackInput,
     };
 })(window);

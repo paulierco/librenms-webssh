@@ -551,9 +551,9 @@
 <script src="{{ route('webssh.asset', ['file' => 'xterm.min.js']) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'xterm-addon-fit.min.js']) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'xterm-addon-search.min.js']) }}"></script>
-<script src="{{ route('webssh.asset', ['file' => 'webssh-common.js']) }}?v=0.29.0"></script>
+<script src="{{ route('webssh.asset', ['file' => 'webssh-common.js']) }}?v=0.29.1"></script>
 <script src="{{ route('webssh.asset', ['file' => 'webssh-core.js']) }}?v=0.19.0"></script>
-<script src="{{ route('webssh.asset', ['file' => 'webssh-terminal.js']) }}?v=0.29.0"></script>
+<script src="{{ route('webssh.asset', ['file' => 'webssh-terminal.js']) }}?v=0.29.1"></script>
 <script>
 (function () {
     'use strict';
@@ -984,8 +984,8 @@
                 bufKey: 'cmdBuf',
                 dangerGuard,
                 isSecretPrompt: () => (broadcastCb.checked
-                    ? connectedBroadcastTargets().some((t) => window.WebSshTerminal.isSecretPrompt(t.lastOutputLine))
-                    : window.WebSshTerminal.isSecretPrompt(session.lastOutputLine)),
+                    ? connectedBroadcastTargets().some((t) => window.WebSshTerminal.atSecretPrompt(t))
+                    : window.WebSshTerminal.atSecretPrompt(session)),
                 targetLabel: () => (broadcastCb.checked
                     ? (connectedBroadcastTargets().length + ' connected device(s)')
                     : (session.customLabel || session.device.hostname)),
@@ -995,10 +995,12 @@
                         sessions.forEach(s => {
                             if (s.state === 'connected' && s.ws && s.ws.readyState === WebSocket.OPEN) {
                                 s.ws.send(JSON.stringify({ type: 'input', data: payload }));
+                                window.WebSshTerminal.trackInput(s, payload);
                             }
                         });
                     } else if (session.state === 'connected' && session.ws && session.ws.readyState === WebSocket.OPEN) {
                         session.ws.send(JSON.stringify({ type: 'input', data: payload }));
+                        window.WebSshTerminal.trackInput(session, payload);
                     }
                 },
             });
@@ -1593,7 +1595,7 @@
                     ws.send(JSON.stringify({ type: 'kbd_interactive_response', responses: answers }));
                 } else if (msg.type === 'output' && typeof msg.data === 'string') {
                     s.term.write(msg.data);
-                    s.lastOutputLine = window.WebSshTerminal.updateOutputTail(s.lastOutputLine, msg.data);
+                    window.WebSshTerminal.trackOutput(s, msg.data, 'cmdBuf');
                     s.transcript += msg.data;
                     if (s.transcript.length > 500000) s.transcript = s.transcript.slice(-500000);
                     const nowStr = new Date().toTimeString().slice(0, 8);
@@ -1606,7 +1608,8 @@
                     s.state = 'connected';
                     s.connectedAt = Date.now();
                     s.sessionId = msg.session_id || '';
-                    s.lastOutputLine = '';
+                    window.WebSshTerminal.resetPromptState(s);
+                    s.cmdBuf = '';
                     s.term.reset();
                     s.lastPingAt = performance.now();
                     if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'ping' }));
@@ -2119,6 +2122,7 @@
                 if (s.state === 'connected' && s.ws && s.ws.readyState === WebSocket.OPEN) {
                     recordCommandHistory(cmd);
                     s.ws.send(JSON.stringify({ type: 'input', data: cmd + '\n' }));
+                    window.WebSshTerminal.trackInput(s, cmd + '\n');
                 }
             }, idx * 350);
         });
@@ -2302,6 +2306,7 @@
                 sendData: (payload) => {
                     if (s.state === 'connected' && s.ws && s.ws.readyState === WebSocket.OPEN) {
                         s.ws.send(JSON.stringify({ type: 'input', data: payload }));
+                        window.WebSshTerminal.trackInput(s, payload);
                     }
                 },
             });
@@ -2370,6 +2375,7 @@
                 if (!s || s.state !== 'connected' || !s.ws) { showToast('Connect to a device first.'); return; }
                 if (dangerGuard && DANGER_RE.test(cmd) && !window.confirm('Run potentially dangerous command?\n\n' + cmd)) return;
                 s.ws.send(JSON.stringify({ type: 'input', data: cmd + '\n' }));
+                window.WebSshTerminal.trackInput(s, cmd + '\n');
                 histBar.hidden = true;
                 s.term.focus();
             });

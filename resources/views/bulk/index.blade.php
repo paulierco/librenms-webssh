@@ -137,7 +137,7 @@
     </div>
 </div>
 
-<script src="{{ route('webssh.asset', ['file' => 'webssh-common.js']) }}?v=0.29.0"></script>
+<script src="{{ route('webssh.asset', ['file' => 'webssh-common.js']) }}?v=0.29.1"></script>
 <script>
 (function () {
     'use strict';
