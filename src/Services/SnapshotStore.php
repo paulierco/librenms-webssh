@@ -114,11 +114,11 @@ final class SnapshotStore
             '/(\bset\s+snmp\s+community\s+)([^\s"\n]+)/i' => '$1[REDACTED]',
             '/(\bset\s+[^\n]*?\b(?:encrypted-password|plain-text-password|authentication-key|pre-shared-key|psksecret|password|secret)\s+(?:ENC\s+)?)(")([^"\n]*)(")/i' => '$1$2[REDACTED]$4',
             '/(\bset\s+[^\n]*?\b(?:encrypted-password|plain-text-password|authentication-key|pre-shared-key|psksecret|password|secret)\s+(?:ENC\s+)?)([^\s"\n]+)/i' => '$1[REDACTED]',
-            // RouterOS (/ppp secret, /interface wireguard, /snmp community)
+            // RouterOS (/ppp secret, /interface wireguard, /snmp community and v7 /snmp/community)
             '/(\b(?:password|secret|private-key|preshared-key|authentication-password|encryption-password)\s*=\s*)(")([^"\n]*)(")/i' => '$1$2[REDACTED]$4',
             '/(\b(?:password|secret|private-key|preshared-key|authentication-password|encryption-password)\s*=\s*)([^\s"\n]+)/i' => '$1[REDACTED]',
-            '/(\/snmp\s+community\s+(?:add|set)\b[^\n]*?\bname=)(")([^"\n]*)(")/i' => '$1$2[REDACTED]$4',
-            '/(\/snmp\s+community\s+(?:add|set)\b[^\n]*?\bname=)([^\s"\n]+)/i' => '$1[REDACTED]',
+            '/(\/snmp(?:\/|\s+)community(?:\/|\s+)(?:add|set)\b[^\n]*?\bname=)(")([^"\n]*)(")/i' => '$1$2[REDACTED]$4',
+            '/(\/snmp(?:\/|\s+)community(?:\/|\s+)(?:add|set)\b[^\n]*?\bname=)([^\s"\n]+)/i' => '$1[REDACTED]',
             // Alcatel-Lucent OmniSwitch (snmp community map / snmp community-map, user <name> password <pw>)
             '/(\bsnmp\s+community[\s-]+map\s+)(\S+)/i' => '$1[REDACTED]',
             '/(\buser\s+\S+\s+password\s+)(\S+)/i' => '$1[REDACTED]',
@@ -133,14 +133,37 @@ final class SnapshotStore
         $inRouterOsSnmpCommunity = false;
         foreach ($lines as $idx => $line) {
             $trimmed = trim($line);
-            if (preg_match('/^\/snmp\s+community$/i', $trimmed) === 1) {
-                $inRouterOsSnmpCommunity = true;
-            } elseif (str_starts_with($trimmed, '/')) {
-                $inRouterOsSnmpCommunity = false;
-            }
-            if ($inRouterOsSnmpCommunity && preg_match('/^(?:add|set)\b/i', $trimmed) === 1) {
-                $line = (string) preg_replace('/(\bname=)(")([^"\n]*)(")/i', '$1$2[REDACTED]$4', $line);
-                $line = (string) preg_replace('/(\bname=)([^\s"\n]+)/i', '$1[REDACTED]', $line);
+            if (preg_match('/^\[[^\]]+\]\s*(.*?)\s*>(.*)$/', $trimmed, $pm) === 1) {
+                $promptPath = trim($pm[1]);
+                $afterPrompt = trim($pm[2]);
+                if (preg_match('/^\/snmp(?:\/|\s+)community$/i', $promptPath) === 1) {
+                    $inRouterOsSnmpCommunity = true;
+                    if (preg_match('/^(?:add|set)\b/i', $afterPrompt) === 1) {
+                        $bracketEnd = strpos($line, ']');
+                        $gtIdx = strpos($line, '>', $bracketEnd !== false ? $bracketEnd : 0);
+                        if ($gtIdx !== false) {
+                            $prefix = substr($line, 0, $gtIdx + 1);
+                            $rest = substr($line, $gtIdx + 1);
+                            $rest = (string) preg_replace('/(\bname=)(")([^"\n]*)(")/i', '$1$2[REDACTED]$4', $rest);
+                            $rest = (string) preg_replace('/(\bname=)([^\s"\n]+)/i', '$1[REDACTED]', $rest);
+                            $line = $prefix.$rest;
+                        }
+                    }
+                } elseif (preg_match('/^\/snmp(?:\/|\s+)community$/i', $afterPrompt) === 1) {
+                    $inRouterOsSnmpCommunity = true;
+                } else {
+                    $inRouterOsSnmpCommunity = false;
+                }
+            } else {
+                if (preg_match('/^\/snmp(?:\/|\s+)community$/i', $trimmed) === 1) {
+                    $inRouterOsSnmpCommunity = true;
+                } elseif (str_starts_with($trimmed, '/')) {
+                    $inRouterOsSnmpCommunity = false;
+                }
+                if ($inRouterOsSnmpCommunity && preg_match('/^(?:add|set)\b/i', $trimmed) === 1) {
+                    $line = (string) preg_replace('/(\bname=)(")([^"\n]*)(")/i', '$1$2[REDACTED]$4', $line);
+                    $line = (string) preg_replace('/(\bname=)([^\s"\n]+)/i', '$1[REDACTED]', $line);
+                }
             }
             foreach ($patterns as $re => $rep) {
                 $line = (string) preg_replace($re, $rep, $line);

@@ -217,13 +217,19 @@ final class WebSshHostKeyController
             if ($resp->ok() && is_array($resp->json('entry'))) {
                 HostKeyDbStore::syncFromProxy([$resp->json('entry')]);
             }
+            if (! $resp->ok()) {
+                return response()->json(
+                    $resp->json() ?: ['error' => 'Host key seed failed.'],
+                    $resp->status() >= 400 ? $resp->status() : 502
+                );
+            }
 
             return response()->json([
-                'ok' => $resp->ok(),
+                'ok' => true,
                 'fingerprint' => $fingerprints[0],
                 'fingerprints' => $fingerprints,
                 'entry' => $resp->json('entry'),
-            ], $resp->status());
+            ], 200);
         } catch (Throwable) {
             return response()->json(['error' => 'Proxy unreachable.'], 502);
         }

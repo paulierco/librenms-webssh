@@ -553,7 +553,7 @@
 <script src="{{ route('webssh.asset', ['file' => 'xterm-addon-search.min.js']) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'webssh-common.js']) }}?v=0.16.0"></script>
 <script src="{{ route('webssh.asset', ['file' => 'webssh-core.js']) }}?v=0.19.0"></script>
-<script src="{{ route('webssh.asset', ['file' => 'webssh-terminal.js']) }}?v=0.28.1"></script>
+<script src="{{ route('webssh.asset', ['file' => 'webssh-terminal.js']) }}?v=0.28.2"></script>
 <script>
 (function () {
     'use strict';
@@ -984,16 +984,27 @@
                 bufKey: 'cmdBuf',
                 dangerGuard,
                 isSecretPrompt: () => (broadcastCb.checked
-                    ? connectedBroadcastTargets().some((t) => window.WebSshTerminal.isSecretPrompt(t.lastOutputLine))
-                    : window.WebSshTerminal.isSecretPrompt(session.lastOutputLine)),
+                    ? connectedBroadcastTargets().some((t) => window.WebSshTerminal.isSessionAtSecretPrompt(t))
+                    : window.WebSshTerminal.isSessionAtSecretPrompt(session)),
                 targetLabel: () => (broadcastCb.checked
                     ? (connectedBroadcastTargets().length + ' connected device(s)')
                     : (session.customLabel || session.device.hostname)),
                 onCommand: (typed) => recordCommandHistory(typed),
                 sendData: (payload) => {
                     if (broadcastCb.checked) {
+                        const endsEnter = typeof payload === 'string' && /[\r\n]$/.test(payload);
                         sessions.forEach(s => {
                             if (s.state === 'connected' && s.ws && s.ws.readyState === WebSocket.OPEN) {
+                                if (s !== session) {
+                                    if (endsEnter) {
+                                        s.lineDirty = false;
+                                        s.atSecretPrompt = false;
+                                        s.lastOutputLine = '';
+                                    } else if (payload) {
+                                        s.lineDirty = true;
+                                        s.atSecretPrompt = false;
+                                    }
+                                }
                                 s.ws.send(JSON.stringify({ type: 'input', data: payload }));
                             }
                         });
@@ -1593,7 +1604,7 @@
                     ws.send(JSON.stringify({ type: 'kbd_interactive_response', responses: answers }));
                 } else if (msg.type === 'output' && typeof msg.data === 'string') {
                     s.term.write(msg.data);
-                    s.lastOutputLine = window.WebSshTerminal.updateOutputTail(s.lastOutputLine, msg.data);
+                    window.WebSshTerminal.handleTerminalOutput(s, msg.data);
                     s.transcript += msg.data;
                     if (s.transcript.length > 500000) s.transcript = s.transcript.slice(-500000);
                     const nowStr = new Date().toTimeString().slice(0, 8);
@@ -1607,6 +1618,8 @@
                     s.connectedAt = Date.now();
                     s.sessionId = msg.session_id || '';
                     s.lastOutputLine = '';
+                    s.lineDirty = false;
+                    s.atSecretPrompt = false;
                     s.term.reset();
                     s.lastPingAt = performance.now();
                     if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'ping' }));

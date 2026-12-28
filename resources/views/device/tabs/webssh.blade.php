@@ -703,7 +703,7 @@
 <script src="{{ route('webssh.asset', ['file' => 'xterm-addon-search.min.js']) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'webssh-common.js']) }}?v=0.16.0"></script>
 <script src="{{ route('webssh.asset', ['file' => 'webssh-core.js']) }}?v=0.19.0"></script>
-<script src="{{ route('webssh.asset', ['file' => 'webssh-terminal.js']) }}?v=0.28.1"></script>
+<script src="{{ route('webssh.asset', ['file' => 'webssh-terminal.js']) }}?v=0.28.2"></script>
 <script>
 (function () {
     'use strict';
@@ -1272,13 +1272,24 @@
                 bufKey: 'lineBuf',
                 dangerGuard,
                 isSecretPrompt: () => (broadcast
-                    ? sessions.some((x) => x.ws && x.ws.readyState === WebSocket.OPEN && window.WebSshTerminal.isSecretPrompt(x.lastOutputLine))
-                    : window.WebSshTerminal.isSecretPrompt(s.lastOutputLine)),
+                    ? sessions.some((x) => x.ws && x.ws.readyState === WebSocket.OPEN && window.WebSshTerminal.isSessionAtSecretPrompt(x))
+                    : window.WebSshTerminal.isSessionAtSecretPrompt(s)),
                 targetLabel: () => (broadcast ? (sessions.filter((x) => x.ws && x.ws.readyState === WebSocket.OPEN).length + ' connected tab(s)') : s.hostname),
                 sendData: (payload) => {
                     if (broadcast) {
+                        const endsEnter = typeof payload === 'string' && /[\r\n]$/.test(payload);
                         sessions.forEach((item) => {
                             if (item.ws && item.ws.readyState === WebSocket.OPEN) {
+                                if (item !== s) {
+                                    if (endsEnter) {
+                                        item.lineDirty = false;
+                                        item.atSecretPrompt = false;
+                                        item.lastOutputLine = '';
+                                    } else if (payload) {
+                                        item.lineDirty = true;
+                                        item.atSecretPrompt = false;
+                                    }
+                                }
                                 item.ws.send(JSON.stringify({ type: 'input', data: payload }));
                             }
                         });
@@ -2001,11 +2012,13 @@
                         }
                     }, 25000);
                     s.lastOutputLine = '';
+                    s.lineDirty = false;
+                    s.atSecretPrompt = false;
                     s.term.reset();
                     if (s === activeSession) s.term.focus();
                 } else if (msg.type === 'output' && typeof msg.data === 'string') {
                     s.term.write(msg.data);
-                    s.lastOutputLine = window.WebSshTerminal.updateOutputTail(s.lastOutputLine, msg.data);
+                    window.WebSshTerminal.handleTerminalOutput(s, msg.data);
                     s.log.push(msg.data.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, ''));
                     if (s.log.length > 5000) s.log.splice(0, s.log.length - 5000);
                 } else if (msg.type === 'sftp_list' && s === activeSession) {

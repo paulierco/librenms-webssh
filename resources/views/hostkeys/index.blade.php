@@ -107,7 +107,9 @@
                                         <button type="button" class="btn btn-success btn-xs" data-hk-action="approve" data-key="{{ $row['key'] }}" data-fingerprint="{{ $row['pending_fingerprint'] }}">Approve</button>
                                         <button type="button" class="btn btn-danger btn-xs" data-hk-action="reject" data-key="{{ $row['key'] }}" data-fingerprint="{{ $row['pending_fingerprint'] }}">Reject</button>
                                     @elseif(!empty($rejFps))
-                                        <button type="button" class="btn btn-default btn-xs" data-hk-action="approve" data-key="{{ $row['key'] }}" data-fingerprint="{{ end($rejFps) }}" title="Explicitly approve and clear rejection for this fingerprint">Approve rejected</button>
+                                        @foreach($rejFps as $rfp)
+                                            <button type="button" class="btn btn-default btn-xs" data-hk-action="approve" data-key="{{ $row['key'] }}" data-fingerprint="{{ $rfp }}" title="Explicitly approve and clear rejection for {{ $rfp }}">Approve rejected</button>
+                                        @endforeach
                                     @else
                                         <span class="text-muted">—</span>
                                     @endif
@@ -186,7 +188,10 @@
             });
             const d = await resp.json().catch(() => ({}));
             if (resp.ok) window.location.reload();
-            else if (msgEl) msgEl.textContent = d.error || 'Scan failed';
+            else if (msgEl) {
+                msgEl.className = 'text-danger';
+                msgEl.textContent = d.error || 'Scan failed';
+            }
         } catch (_) { if (msgEl) msgEl.textContent = 'Network error'; }
         const jp = document.getElementById('wssh-hk-jpass');
         if (jp) jp.value = '';

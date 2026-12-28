@@ -28,7 +28,7 @@
         } catch (_) {}
     }
 
-    const SECRET_PROMPT_RE = /\b(?:password|passcode|passphrase|pin|otp|token|verification\s+code)\b[^\r\n]*:\s*$/i;
+    const SECRET_PROMPT_RE = /(?:\b(?:password|passcode|passphrase|secret|pin|otp|token|verification\s+code)\b[^\r\n]*:|(?:^|\s)password\s*>)\s*$/i;
 
     function stripTerminalEscapes(str) {
         return String(str || '')
@@ -52,8 +52,8 @@
 
     /**
      * Return true when the last unterminated output line looks like an interactive
-     * secret prompt (password, passcode, passphrase, PIN, OTP, token, verification code)
-     * ending with ":" plus optional trailing whitespace.
+     * secret prompt (password, passcode, passphrase, secret, PIN, OTP, token,
+     * verification code ending with ":", or "password>" ending with ">").
      */
     function isSecretPrompt(text) {
         const stripped = stripTerminalEscapes(text);
@@ -61,6 +61,23 @@
         const lastLine = cut >= 0 ? stripped.slice(cut + 1) : stripped;
         if (!lastLine) return false;
         return SECRET_PROMPT_RE.test(lastLine);
+    }
+
+    /**
+     * Record device output on a session and update atSecretPrompt only when the
+     * current input line is clean (lineDirty === false), so echoed user input
+     * cannot spoof a secret prompt and disable the danger guard.
+     */
+    function handleTerminalOutput(session, chunk) {
+        if (!session) return false;
+        session.lastOutputLine = updateOutputTail(session.lastOutputLine, chunk);
+        session.atSecretPrompt = !session.lineDirty && isSecretPrompt(session.lastOutputLine);
+        return session.atSecretPrompt;
+    }
+
+    function isSessionAtSecretPrompt(session) {
+        if (!session || session.lineDirty) return false;
+        return isSecretPrompt(session.lastOutputLine);
     }
 
     function normalizePasteCompare(str) {
@@ -123,27 +140,26 @@
             ? Boolean(opts.isSecretPrompt())
             : (opts.isSecretPrompt !== undefined
                 ? Boolean(opts.isSecretPrompt)
-                : Boolean(session && isSecretPrompt(session.lastOutputLine)));
+                : isSessionAtSecretPrompt(session));
 
         if (atSecretPrompt) {
             session[bufKey] = '';
             const rawStr = String(data || '');
-            if (rawStr === '\r' || rawStr === '\n') {
-                if (session) session.lastOutputLine = '';
-                if (typeof sendData === 'function') sendData(data);
-                return true;
-            }
-            const firstNlIdx = rawStr.search(/[\r\n]/);
-            if (firstNlIdx !== -1) {
-                // Multi-line paste at a secret prompt: only pass through up to the first newline
-                // unfiltered; process any remaining lines normally so dangerous commands aren't missed.
-                let splitAt = firstNlIdx + 1;
-                if (rawStr[firstNlIdx] === '\r' && rawStr[firstNlIdx + 1] === '\n') {
-                    splitAt = firstNlIdx + 2;
+            const breakIdx = rawStr.search(/[\r\n\x03\x15]/);
+            if (breakIdx !== -1) {
+                const breakCh = rawStr[breakIdx];
+                let splitAt = breakIdx + 1;
+                if (breakCh === '\r' && rawStr[breakIdx + 1] === '\n') {
+                    splitAt = breakIdx + 2;
                 }
                 const secretPart = rawStr.slice(0, splitAt);
                 const restPart = rawStr.slice(splitAt);
-                if (session) session.lastOutputLine = '';
+                if (session) {
+                    session.lastOutputLine = '';
+                    session.atSecretPrompt = false;
+                    // Ctrl-C / Ctrl-U end passthrough and mark line dirty; Enter clears lineDirty.
+                    session.lineDirty = (breakCh === '\x03' || breakCh === '\x15');
+                }
                 if (typeof sendData === 'function') sendData(secretPart);
                 if (restPart) {
                     return handleTerminalData(restPart, {
@@ -163,17 +179,34 @@
             if (dangerGuard && typed && dangerRe.test(typed)) {
                 const label = typeof opts.targetLabel === 'function' ? opts.targetLabel() : (opts.targetLabel || 'device');
                 if (!root.confirm('SAFETY GUARD: Potentially destructive command detected:\n\n' + typed + '\n\nSend to ' + label + '?')) {
+                    if (session) {
+                        session.lineDirty = true;
+                        session.atSecretPrompt = false;
+                    }
                     if (typeof sendData === 'function') sendData('\x03');
                     return false;
                 }
+            }
+            if (session) {
+                session.lineDirty = false;
+                session.atSecretPrompt = false;
+                session.lastOutputLine = '';
             }
             if (typed && typeof opts.onCommand === 'function') {
                 opts.onCommand(typed);
             }
         } else if (data === '\x7f' || data === '\b') {
             session[bufKey] = String(session[bufKey] || '').slice(0, -1);
+            if (session) {
+                session.lineDirty = true;
+                session.atSecretPrompt = false;
+            }
         } else if (data === '\x03' || data === '\x15') {
             session[bufKey] = '';
+            if (session) {
+                session.lineDirty = true;
+                session.atSecretPrompt = false;
+            }
         } else {
             const cleaned = stripTerminalEscapes(data);
             const alreadyConfirmed = consumePasteConfirmation(session, cleaned);
@@ -186,16 +219,31 @@
                             sendData('\x03');
                         }
                         session[bufKey] = '';
+                        if (session) {
+                            session.lineDirty = true;
+                            session.atSecretPrompt = false;
+                        }
                         return false;
                     }
                 }
                 const trailing = cleaned.split(/[\r\n]/).pop() || '';
                 const trailingPrintable = trailing.replace(/[^\x20-\x7e]/g, '');
                 session[bufKey] = alreadyConfirmed ? '' : trailingPrintable.slice(-300);
-            } else if (!alreadyConfirmed) {
-                const printable = cleaned.replace(/[^\x20-\x7e]/g, '');
-                if (printable.length > 0) {
-                    session[bufKey] = (String(session[bufKey] || '') + printable).slice(-300);
+                if (session) {
+                    session.lineDirty = trailing.length > 0;
+                    session.atSecretPrompt = false;
+                    session.lastOutputLine = '';
+                }
+            } else {
+                if (!alreadyConfirmed) {
+                    const printable = cleaned.replace(/[^\x20-\x7e]/g, '');
+                    if (printable.length > 0) {
+                        session[bufKey] = (String(session[bufKey] || '') + printable).slice(-300);
+                    }
+                }
+                if (session && String(data || '').length > 0) {
+                    session.lineDirty = true;
+                    session.atSecretPrompt = false;
                 }
             }
         }
@@ -256,6 +304,8 @@
         playBellChime: playBellChime,
         confirmSafePaste: confirmSafePaste,
         handleTerminalData: handleTerminalData,
+        handleTerminalOutput: handleTerminalOutput,
+        isSessionAtSecretPrompt: isSessionAtSecretPrompt,
         formatHostKeyBadge: formatHostKeyBadge,
         isSecretPrompt: isSecretPrompt,
         updateOutputTail: updateOutputTail,

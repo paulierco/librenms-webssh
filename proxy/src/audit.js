@@ -17,11 +17,11 @@ const SECRET_PATTERNS = [
   [/(\bset\s+snmp\s+community\s+)([^\s"\n]+)/gi, '$1[REDACTED]'],
   [/(\bset\s+[^\n]*?\b(?:encrypted-password|plain-text-password|authentication-key|pre-shared-key|psksecret|password|secret)\s+(?:ENC\s+)?)(")([^"\n]*)(")/gi, '$1$2[REDACTED]$4'],
   [/(\bset\s+[^\n]*?\b(?:encrypted-password|plain-text-password|authentication-key|pre-shared-key|psksecret|password|secret)\s+(?:ENC\s+)?)([^\s"\n]+)/gi, '$1[REDACTED]'],
-  // RouterOS (/ppp secret, /interface wireguard, /snmp community)
+  // RouterOS (/ppp secret, /interface wireguard, /snmp community and v7 /snmp/community)
   [/(\b(?:password|secret|private-key|preshared-key|authentication-password|encryption-password)\s*=\s*)(")([^"\n]*)(")/gi, '$1$2[REDACTED]$4'],
   [/(\b(?:password|secret|private-key|preshared-key|authentication-password|encryption-password)\s*=\s*)([^\s"\n]+)/gi, '$1[REDACTED]'],
-  [/(\/snmp\s+community\s+(?:add|set)\b[^\n]*?\bname=)(")([^"\n]*)(")/gi, '$1$2[REDACTED]$4'],
-  [/(\/snmp\s+community\s+(?:add|set)\b[^\n]*?\bname=)([^\s"\n]+)/gi, '$1[REDACTED]'],
+  [/(\/snmp(?:\/|\s+)community(?:\/|\s+)(?:add|set)\b[^\n]*?\bname=)(")([^"\n]*)(")/gi, '$1$2[REDACTED]$4'],
+  [/(\/snmp(?:\/|\s+)community(?:\/|\s+)(?:add|set)\b[^\n]*?\bname=)([^\s"\n]+)/gi, '$1[REDACTED]'],
   // Alcatel-Lucent OmniSwitch (snmp community map / snmp community-map, user <name> password <pw>)
   [/(\bsnmp\s+community[\s-]+map\s+)(\S+)/gi, '$1[REDACTED]'],
   [/(\buser\s+\S+\s+password\s+)(\S+)/gi, '$1[REDACTED]'],
@@ -44,15 +44,37 @@ export function redactSecrets(text, state = null) {
   for (let i = 0; i < lines.length; i += 1) {
     let line = lines[i];
     const trimmed = line.trim();
-    if (/^\/snmp\s+community$/i.test(trimmed)) {
-      ctx.inRouterOsSnmpCommunity = true;
-    } else if (trimmed.startsWith('/')) {
-      ctx.inRouterOsSnmpCommunity = false;
-    }
-    if (ctx.inRouterOsSnmpCommunity && /^(?:add|set)\b/i.test(trimmed)) {
-      line = line
-        .replace(/(\bname=)(")([^"\n]*)(")/gi, '$1$2[REDACTED]$4')
-        .replace(/(\bname=)([^\s"\n]+)/gi, '$1[REDACTED]');
+    const promptMatch = trimmed.match(/^\[[^\]]+\]\s*(.*?)\s*>(.*)$/);
+    if (promptMatch) {
+      const promptPath = promptMatch[1].trim();
+      const afterPrompt = promptMatch[2].trim();
+      if (/^\/snmp(?:\/|\s+)community$/i.test(promptPath)) {
+        ctx.inRouterOsSnmpCommunity = true;
+        if (/^(?:add|set)\b/i.test(afterPrompt)) {
+          const bracketEnd = line.indexOf(']');
+          const gtIdx = line.indexOf('>', bracketEnd >= 0 ? bracketEnd : 0);
+          if (gtIdx >= 0) {
+            line = line.slice(0, gtIdx + 1) + line.slice(gtIdx + 1)
+              .replace(/(\bname=)(")([^"\n]*)(")/gi, '$1$2[REDACTED]$4')
+              .replace(/(\bname=)([^\s"\n]+)/gi, '$1[REDACTED]');
+          }
+        }
+      } else if (/^\/snmp(?:\/|\s+)community$/i.test(afterPrompt)) {
+        ctx.inRouterOsSnmpCommunity = true;
+      } else {
+        ctx.inRouterOsSnmpCommunity = false;
+      }
+    } else {
+      if (/^\/snmp(?:\/|\s+)community$/i.test(trimmed)) {
+        ctx.inRouterOsSnmpCommunity = true;
+      } else if (trimmed.startsWith('/')) {
+        ctx.inRouterOsSnmpCommunity = false;
+      }
+      if (ctx.inRouterOsSnmpCommunity && /^(?:add|set)\b/i.test(trimmed)) {
+        line = line
+          .replace(/(\bname=)(")([^"\n]*)(")/gi, '$1$2[REDACTED]$4')
+          .replace(/(\bname=)([^\s"\n]+)/gi, '$1[REDACTED]');
+      }
     }
     for (const [re, rep] of SECRET_PATTERNS) {
       line = line.replace(re, rep);

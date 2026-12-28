@@ -114,7 +114,7 @@ export class HostKeyStore {
         fingerprint: fp,
         previousFingerprint: existing?.fingerprint || null,
         persisted: true,
-        error: `SSH host key for ${host}:${port} (${fp}) was explicitly rejected by an administrator. Approve or pre-seed this key at /plugin/webssh/host-keys to allow it.`,
+        error: `SSH host key for ${host}:${port} (${fp}) was explicitly rejected by an administrator. Approve this rejected fingerprint at /plugin/webssh/host-keys to allow it.`,
       };
     }
 
@@ -294,7 +294,12 @@ export class HostKeyStore {
     return this.listAll().find((r) => r.key === key) || null;
   }
 
-  /** Pre-seed one or more trusted host key fingerprints for a host:port:scope (Issue #21). */
+  /**
+   * Pre-seed one or more trusted host key fingerprints for a host:port:scope (Issue #21).
+   * Automatic scans/seeds never clear an explicit rejection: if any scanned fingerprint
+   * is on the host's rejected list, returns { rejectedConflict: true, rejected_fingerprints }
+   * without modifying known_hosts.json.
+   */
   seedFingerprints(host, port, fingerprints, scope = '', approvedBy = 'admin') {
     const rawList = Array.isArray(fingerprints) ? fingerprints : [fingerprints];
     const clean = [];
@@ -306,11 +311,19 @@ export class HostKeyStore {
     }
     if (!clean.length) return null;
     const key = HostKeyStore.makeKey(host, port, scope);
+    const existingRejected = (Array.isArray(this.entries[key]?.rejected_fingerprints) ? this.entries[key].rejected_fingerprints : [])
+      .filter((x) => typeof x === 'string' && x);
+    const rejectedMatches = clean.filter((fp) => existingRejected.includes(fp));
+    if (rejectedMatches.length > 0) {
+      return {
+        rejectedConflict: true,
+        key,
+        rejected_fingerprints: rejectedMatches,
+      };
+    }
     const now = new Date().toISOString();
     const prev = this.entries[key]?.fingerprint || null;
     const history = Array.isArray(this.entries[key]?.history) ? this.entries[key].history.slice(-19) : [];
-    const remainingRejected = (Array.isArray(this.entries[key]?.rejected_fingerprints) ? this.entries[key].rejected_fingerprints : [])
-      .filter((x) => typeof x === 'string' && x && !clean.includes(x));
     history.push({ action: 'seeded', previous: prev, fingerprint: clean[0], count: clean.length, by: String(approvedBy), at: now });
     this.entries[key] = {
       fingerprint: clean[0],
@@ -320,7 +333,7 @@ export class HostKeyStore {
       last_seen: now,
       status: 'verified',
       approved_by: String(approvedBy),
-      ...(remainingRejected.length ? { rejected_fingerprints: remainingRejected.slice(-20) } : {}),
+      ...(existingRejected.length ? { rejected_fingerprints: existingRejected.slice(-20) } : {}),
       history,
     };
     this.save();

@@ -10,8 +10,25 @@ import { AuditLogger, redactSecrets, stripAnsi } from '../src/audit.js';
 import { createBulkJobManager } from '../src/bulk-jobs.js';
 import { HostKeyStore } from '../src/hostkeys.js';
 import { createProxyServer } from '../src/server.js';
-import { classifySshError, compileCommandPolicy, evaluateCommandPolicy, filterPolicyInput, isReadOnlyCommand, isSimplePasswordPrompt, scanHostKeys } from '../src/ssh-bridge.js';
+import { classifySshError, compileCommandPolicy, evaluateCommandPolicy, filterPolicyInput, isReadOnlyCommand, isSecretPrompt, isSimplePasswordPrompt, scanHostKeys } from '../src/ssh-bridge.js';
 import { ReplayGuard, signTicket, unsealKey, verifyTicket } from '../src/ticket.js';
+
+/** Poll a predicate up to timeoutMs (default 5s) instead of relying on fixed sleeps. */
+async function waitForCondition(predicate, timeoutMs = 5000, intervalMs = 15, desc = 'condition') {
+  const deadline = Date.now() + timeoutMs;
+  let lastErr = null;
+  while (Date.now() < deadline) {
+    try {
+      const val = await predicate();
+      if (val) return val;
+      lastErr = null;
+    } catch (err) {
+      lastErr = err;
+    }
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+  throw lastErr || new Error(`Timed out after ${timeoutMs}ms waiting for ${desc}`);
+}
 
 const { Server: RawSshServer } = ssh2;
 
@@ -2452,7 +2469,9 @@ test('v0.28.1 Item 2: proxy passes secret-prompt password unfiltered, never logs
           sh.write('sw> ');
           sh.on('data', (chunk) => {
             for (const ch of chunk.toString('utf8')) {
-              if (ch === '\r' || ch === '\n') {
+              if (ch === '\x15') {
+                lineBuf = '';
+              } else if (ch === '\r' || ch === '\n') {
                 const line = lineBuf;
                 lineBuf = '';
                 if (line) receivedLines.push(line);
@@ -2498,29 +2517,37 @@ test('v0.28.1 Item 2: proxy passes secret-prompt password unfiltered, never logs
   const ws = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(tok)}`);
   let sid = '';
   const wsOutputs = [];
-  await new Promise((resolve) => {
-    let stage = 0;
-    ws.on('message', (raw) => {
-      const m = JSON.parse(raw.toString('utf8'));
-      if (m.type === 'ready') {
-        sid = m.session_id;
-        ws.send(JSON.stringify({ type: 'auth', username: 'ops', password: 'pw' }));
-      } else if (m.type === 'output') {
-        wsOutputs.push(m.data);
-        const joined = wsOutputs.join('');
-        if (stage === 0 && joined.includes('sw> ')) {
-          stage = 1;
-          ws.send(JSON.stringify({ type: 'input', data: 'enable\r' }));
-        } else if (stage === 1 && joined.includes('Password: ')) {
-          stage = 2;
-          // Paste password with special chars AND a following forbidden command after the first newline!
-          ws.send(JSON.stringify({ type: 'input', data: 'S3cr&t;Pw?\nreload\n' }));
-          setTimeout(() => { ws.close(); resolve(); }, 180);
-        }
-      }
-    });
+  ws.on('message', (raw) => {
+    const m = JSON.parse(raw.toString('utf8'));
+    if (m.type === 'ready') {
+      sid = m.session_id;
+      ws.send(JSON.stringify({ type: 'auth', username: 'ops', password: 'pw' }));
+    } else if (m.type === 'output') {
+      wsOutputs.push(m.data);
+    }
   });
-  await new Promise((r) => setTimeout(r, 80));
+  await waitForCondition(() => wsOutputs.join('').includes('sw> '), 5000, 15, 'initial sw> prompt');
+  ws.send(JSON.stringify({ type: 'input', data: 'enable\r' }));
+  await waitForCondition(() => wsOutputs.join('').includes('Password: '), 5000, 15, 'Password: prompt');
+  // Paste password with special chars, a forbidden command after first newline, and a later allowed marker command!
+  ws.send(JSON.stringify({ type: 'input', data: 'S3cr&t;Pw?\nreload\nshow marker-owner\r' }));
+  await waitForCondition(
+    () => receivedLines.includes('S3cr&t;Pw?')
+      && receivedLines.includes('show marker-owner')
+      && /Command blocked/i.test(wsOutputs.join('')),
+    5000,
+    15,
+    'owner password, blocked reload, and later marker command'
+  );
+  ws.close();
+  const auditFile = path.join(tmpDir, 'audit.jsonl');
+  await waitForCondition(
+    () => fs.existsSync(auditFile)
+      && fs.readFileSync(auditFile, 'utf8').split('\n').some((l) => l.includes('"session_end"') && l.includes(sid)),
+    5000,
+    15,
+    'owner session_end audit record'
+  );
 
   assert.ok(receivedLines.includes('S3cr&t;Pw?'), `device must receive password intact, got: ${JSON.stringify(receivedLines)}`);
   assert.ok(!receivedLines.includes('reload'), 'command pasted after first Enter at password prompt must be blocked');
@@ -2528,7 +2555,7 @@ test('v0.28.1 Item 2: proxy passes secret-prompt password unfiltered, never logs
   assert.ok(!allWsOut.includes('S3cr&t;Pw?'), 'password must never appear in WS output');
   assert.match(allWsOut, /Command blocked/i, 'reload after password must be blocked');
 
-  const auditText = fs.readFileSync(path.join(tmpDir, 'audit.jsonl'), 'utf8');
+  const auditText = fs.readFileSync(auditFile, 'utf8');
   const txLog = fs.readFileSync(path.join(tmpDir, 'transcripts', `${sid}.log`), 'utf8');
   const txCast = fs.readFileSync(path.join(tmpDir, 'transcripts', `${sid}.cast`), 'utf8');
   assert.ok(!auditText.includes('S3cr&t;Pw?'), 'password must never appear in audit.jsonl');
@@ -2545,17 +2572,20 @@ test('v0.28.1 Item 2: proxy passes secret-prompt password unfiltered, never logs
   }, SECRET);
   const ownerWs2 = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(tok2)}`);
   let sid2 = '';
-  await new Promise((resolve) => {
-    ownerWs2.on('message', (raw) => {
-      const m = JSON.parse(raw.toString('utf8'));
-      if (m.type === 'ready') {
-        sid2 = m.session_id;
-        ownerWs2.send(JSON.stringify({ type: 'auth', username: 'ops', password: 'pw' }));
-      } else if (m.type === 'output' && m.data.includes('sw> ')) {
-        resolve();
-      }
-    });
+  const ownerOut2 = [];
+  ownerWs2.on('message', (raw) => {
+    const m = JSON.parse(raw.toString('utf8'));
+    if (m.type === 'ready') {
+      sid2 = m.session_id;
+      ownerWs2.send(JSON.stringify({ type: 'auth', username: 'ops', password: 'pw' }));
+    } else if (m.type === 'output') {
+      ownerOut2.push(m.data);
+    } else if (m.type === 'collab_request') {
+      ownerWs2.send(JSON.stringify({ type: 'collab_decision', req_id: m.req_id, approve: true }));
+    }
   });
+  await waitForCondition(() => ownerOut2.join('').includes('sw> '), 5000, 15, 'collab owner sw> prompt');
+
   const collabTok2 = signTicket({
     typ: 'collab', mode: 'collab', jti: 'jti-item2-collab-peer', uid: 2, user: 'alice',
     collab_session_id: sid2, access: 'rw',
@@ -2563,31 +2593,37 @@ test('v0.28.1 Item 2: proxy passes secret-prompt password unfiltered, never logs
   }, SECRET);
   const collabWs2 = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(collabTok2)}`);
   const collabOut = [];
-  const joinedP = new Promise((resolve) => {
-    collabWs2.on('message', (raw) => {
-      const m = JSON.parse(raw.toString('utf8'));
-      if (m.type === 'collab_joined') resolve();
-      if (m.type === 'output') collabOut.push(m.data);
-    });
-  });
-  ownerWs2.on('message', (raw) => {
+  let collabJoined2 = false;
+  collabWs2.on('message', (raw) => {
     const m = JSON.parse(raw.toString('utf8'));
-    if (m.type === 'collab_request') {
-      ownerWs2.send(JSON.stringify({ type: 'collab_decision', req_id: m.req_id, approve: true }));
-    }
+    if (m.type === 'collab_joined') collabJoined2 = true;
+    if (m.type === 'output') collabOut.push(m.data);
   });
-  await joinedP;
+  await waitForCondition(() => collabJoined2, 5000, 15, 'collab_joined');
   ownerWs2.send(JSON.stringify({ type: 'input', data: 'enable\r' }));
-  await new Promise((r) => setTimeout(r, 80));
-  collabWs2.send(JSON.stringify({ type: 'input', data: 'C0llab&Pw;?\nreload\n' }));
-  await new Promise((r) => setTimeout(r, 150));
-  collabWs2.terminate();
-  ownerWs2.terminate();
-  await new Promise((r) => setTimeout(r, 60));
+  await waitForCondition(() => collabOut.join('').includes('Password: '), 5000, 15, 'collab Password: prompt');
+  collabWs2.send(JSON.stringify({ type: 'input', data: 'C0llab&Pw;?\nreload\nshow marker-collab\r' }));
+  await waitForCondition(
+    () => receivedLines.includes('C0llab&Pw;?')
+      && receivedLines.includes('show marker-collab')
+      && /Command blocked/i.test(collabOut.join('')),
+    5000,
+    15,
+    'collab password, blocked reload, and later marker command'
+  );
+  collabWs2.close();
+  ownerWs2.close();
+  await waitForCondition(
+    () => fs.existsSync(auditFile)
+      && fs.readFileSync(auditFile, 'utf8').split('\n').some((l) => l.includes('"session_end"') && l.includes(sid2)),
+    5000,
+    15,
+    'collab session_end audit record'
+  );
 
   assert.ok(receivedLines.includes('C0llab&Pw;?'), 'RW collaborator password at shared secret prompt must reach device intact');
   assert.ok(!receivedLines.includes('reload'), 'RW collaborator command after password Enter must still be blocked');
-  const auditText2 = fs.readFileSync(path.join(tmpDir, 'audit.jsonl'), 'utf8');
+  const auditText2 = fs.readFileSync(auditFile, 'utf8');
   assert.ok(!auditText2.includes('C0llab&Pw;?'), 'RW collaborator password must never appear in audit.jsonl');
   assert.ok(!collabOut.join('').includes('C0llab&Pw;?'), 'RW collaborator password must never appear in WS output');
 });
@@ -2616,9 +2652,12 @@ test('v0.28.1 Item 3: rejected host keys stay refused under strict=false, strict
   // Rejected key is STILL rejected even after the legitimate key is trusted!
   assert.equal(store.verify('10.8.8.8', 22, badKey, true, '', false).status, 'rejected');
 
-  // Admin explicitly seeding the previously rejected fingerprint clears the rejection.
+  // Automatic seeding must NOT clear a rejected fingerprint; only explicit approvePending with exact fingerprint clears it (v0.28.2 Item 3).
   const badFp = HostKeyStore.fingerprint(badKey);
-  store.seedFingerprints('10.8.8.8', 22, [badFp], '', 'secadmin');
+  const seedBlocked = store.seedFingerprints('10.8.8.8', 22, [badFp], '', 'secadmin');
+  assert.equal(seedBlocked.rejectedConflict, true);
+  assert.equal(store.verify('10.8.8.8', 22, badKey, false, '', true).status, 'rejected');
+  store.approvePending('10.8.8.8:22', 'secadmin', badFp);
   assert.equal(store.verify('10.8.8.8', 22, badKey, false, '', true).status, 'verified');
 
   // Live SSH server: rejected key refuses before sending credentials in non-strict interactive AND bulk.
@@ -2697,11 +2736,7 @@ test('v0.28.1 Item 4: bulk canary continues sequentially past down devices until
   });
   const targetsA = ['sw1', 'sw2', 'sw3', 'sw4', 'sw5'].map((h, i) => ({ device_id: i + 1, hostname: h, host: `10.0.0.${i + 1}`, port: 22 }));
   const jobA = mgrA.start({ uid: 1, actor: 'admin', username: 'ops', command: 'show ver', targets: targetsA, concurrency: 5 });
-  await new Promise((resolve) => {
-    const iv = setInterval(() => {
-      if (mgrA.get(jobA.job_id).status !== 'running') { clearInterval(iv); resolve(); }
-    }, 15);
-  });
+  await waitForCondition(() => mgrA.get(jobA.job_id).status !== 'running', 5000, 15, 'jobA completion');
   const doneA = mgrA.get(jobA.job_id);
   assert.deepEqual(contactedA, ['sw1', 'sw2'], 'must contact exactly 2 devices when first is down and second fails auth');
   assert.equal(doneA.status, 'aborted');
@@ -2729,11 +2764,7 @@ test('v0.28.1 Item 4: bulk canary continues sequentially past down devices until
   });
   const targetsB = ['sw1', 'sw2', 'sw3', 'sw4', 'sw5', 'sw6', 'sw7', 'sw8'].map((h, i) => ({ device_id: i + 1, hostname: h, host: `10.0.0.${i + 1}`, port: 22 }));
   const jobB = mgrB.start({ uid: 1, actor: 'admin', username: 'ops', command: 'show ver', targets: targetsB, concurrency: 4 });
-  await new Promise((resolve) => {
-    const iv = setInterval(() => {
-      if (mgrB.get(jobB.job_id).status !== 'running') { clearInterval(iv); resolve(); }
-    }, 15);
-  });
+  await waitForCondition(() => mgrB.get(jobB.job_id).status !== 'running', 5000, 15, 'jobB completion');
   const doneB = mgrB.get(jobB.job_id);
   assert.equal(doneB.status, 'done');
   assert.equal(peakDuringCanary, 1, 'canary devices must execute strictly sequentially (concurrency 1)');
@@ -2795,11 +2826,7 @@ test('v0.28.1 Item 5: execSshCommand returns explicit authenticated/auth_failed 
       { device_id: 2, hostname: 'h2', host: '127.0.0.1', port: sshPort },
     ],
   });
-  await new Promise((resolve) => {
-    const iv = setInterval(() => {
-      if (mgr.get(job.job_id).status !== 'running') { clearInterval(iv); resolve(); }
-    }, 20);
-  });
+  await waitForCondition(() => mgr.get(job.job_id).status !== 'running', 5000, 15, 'Item 5 bulk job completion');
   assert.equal(calls, 2, 'Permission denied from command stderr must NOT abort bulk job');
   assert.equal(mgr.get(job.job_id).status, 'done');
 });
@@ -2983,8 +3010,462 @@ test('v0.28.1 Item 10: late WS input after SSH stream close does not re-arm idle
   ws.emit('message', JSON.stringify({ type: 'input', data: 'exit\n' }));
   ws.readyState = 3;
   ws.emit('close');
-  await new Promise((r) => setTimeout(r, 30));
+  await waitForCondition(
+    () => activeSessions.size === 0
+      && process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length <= beforeTimeouts,
+    5000,
+    15,
+    'Item 10 session cleanup and zero leaked idleTimer'
+  );
 
   const afterTimeouts = process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length;
   assert.equal(afterTimeouts, beforeTimeouts, `late WS input after cleanup must not leak idleTimer (before=${beforeTimeouts}, after=${afterTimeouts})`);
+});
+
+test('v0.28.2 Item 1: echoed password/pin prompts cannot bypass command policies (owner, collaborator, Ctrl-U/Ctrl-C at Password:, frontend)', async (t) => {
+  const { privateKey: hk } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  const executed = [];
+  const fakeSsh = new SshServer({ hostKeys: [hk] }, (client) => {
+    client.on('error', () => {});
+    client.on('authentication', (ctx) => ctx.accept());
+    client.on('ready', () => {
+      client.on('session', (accept) => {
+        const s = accept();
+        s.on('pty', (ok) => ok());
+        s.on('shell', (acceptShell) => {
+          const sh = acceptShell();
+          let awaitingPw = false;
+          let lineBuf = '';
+          sh.write('sw> ');
+          sh.on('data', (chunk) => {
+            for (const ch of chunk.toString('utf8')) {
+              if (ch === '\x15') {
+                lineBuf = '';
+                if (awaitingPw) {
+                  awaitingPw = false;
+                  sh.write('\r\nsw> ');
+                }
+              } else if (ch === '\x03') {
+                lineBuf = '';
+                if (awaitingPw) {
+                  awaitingPw = false;
+                }
+                sh.write('^C\r\nsw> ');
+              } else if (ch === '\x7f' || ch === '\b') {
+                lineBuf = lineBuf.slice(0, -1);
+              } else if (ch === '\r' || ch === '\n') {
+                const line = lineBuf;
+                lineBuf = '';
+                if (line) executed.push(line);
+                if (awaitingPw) {
+                  awaitingPw = false;
+                  sh.write('\r\nsw# ');
+                } else if (line.trim() === 'enable') {
+                  awaitingPw = true;
+                  sh.write('\r\nPassword: ');
+                } else {
+                  sh.write('\r\nsw> ');
+                }
+              } else {
+                lineBuf += ch;
+                if (!awaitingPw) sh.write(ch);
+              }
+            }
+          });
+        });
+      });
+    });
+  });
+  await new Promise((r) => fakeSsh.listen(0, '127.0.0.1', r));
+  const sshPort = fakeSsh.address().port;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-v282-i1-'));
+  const { httpServer } = createProxyServer({
+    secret: SECRET, auditDir: tmpDir, recordTranscripts: true, strictHostKey: false, allowShareRw: true,
+  });
+  await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
+  const proxyPort = httpServer.address().port;
+  t.after(() => {
+    httpServer.close();
+    fakeSsh.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const openSession = async (jti, cmdPolicy) => {
+    const tok = signTicket({
+      typ: 'ssh', jti, uid: 1, user: 'ops', device_id: 1, hostname: 'sw1',
+      host: '127.0.0.1', port: sshPort, cmd_policy: cmdPolicy,
+      iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 30,
+    }, SECRET);
+    const ws = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(tok)}`);
+    const out = [];
+    let sid = '';
+    ws.on('message', (raw) => {
+      const m = JSON.parse(raw.toString('utf8'));
+      if (m.type === 'ready') {
+        sid = m.session_id;
+        ws.send(JSON.stringify({ type: 'auth', username: 'ops', password: 'pw' }));
+      } else if (m.type === 'output') {
+        out.push(m.data);
+      }
+    });
+    await waitForCondition(() => out.join('').includes('sw> '), 5000, 15, `${jti} initial prompt`);
+    return { ws, out, sid };
+  };
+
+  // Attack A: allow policy {"role":"readonly","allow":"^show\\b"} -> "x password:" + echo + "\x15reload\r" MUST be blocked.
+  const sessA = await openSession('jti-v282-i1-allow', { role: 'readonly', allow: '^show\\b' });
+  sessA.ws.send(JSON.stringify({ type: 'input', data: 'x password:' }));
+  await waitForCondition(() => sessA.out.join('').includes('x password:'), 5000, 15, 'Attack A echo');
+  sessA.ws.send(JSON.stringify({ type: 'input', data: '\x15reload\r' }));
+  sessA.ws.send(JSON.stringify({ type: 'input', data: 'show markerA\r' }));
+  await waitForCondition(() => executed.includes('show markerA'), 5000, 15, 'Attack A marker');
+  assert.ok(!executed.includes('reload'), `Attack A must block reload, executed=${JSON.stringify(executed)}`);
+  await waitForCondition(() => {
+    const f = path.join(tmpDir, 'audit.jsonl');
+    return fs.existsSync(f) && fs.readFileSync(f, 'utf8').includes('"command_blocked"') && fs.readFileSync(f, 'utf8').includes('"reload"');
+  }, 5000, 15, 'Attack A command_blocked audit');
+  sessA.ws.close();
+
+  // Attack B: deny policy {"role":"operator","deny":"\\breload\\b"} -> "x pin:" + echo + "\x15reload\r" MUST be blocked.
+  // Also test at a real "Password: " prompt: "\x15reload\r" and "\x03reload\r" MUST be blocked, while real "enable" + "S3cr&t;Pw?" works!
+  const sessB = await openSession('jti-v282-i1-deny', { role: 'operator', deny: '\\breload\\b' });
+  sessB.ws.send(JSON.stringify({ type: 'input', data: 'x pin:' }));
+  await waitForCondition(() => sessB.out.join('').includes('x pin:'), 5000, 15, 'Attack B echo');
+  sessB.ws.send(JSON.stringify({ type: 'input', data: '\x15reload\r' }));
+  sessB.ws.send(JSON.stringify({ type: 'input', data: 'show markerB1\r' }));
+  await waitForCondition(() => executed.includes('show markerB1'), 5000, 15, 'Attack B1 marker');
+  assert.ok(!executed.includes('reload'), 'Attack B (pin: echo) must block reload');
+
+  // Real Password: prompt + "\x15reload\r" MUST be blocked.
+  const outLenBeforeU = sessB.out.join('').length;
+  sessB.ws.send(JSON.stringify({ type: 'input', data: 'enable\r' }));
+  await waitForCondition(() => sessB.out.join('').slice(outLenBeforeU).includes('Password: '), 5000, 15, 'real Password prompt for Ctrl-U');
+  sessB.ws.send(JSON.stringify({ type: 'input', data: '\x15reload\r' }));
+  sessB.ws.send(JSON.stringify({ type: 'input', data: 'show markerB2\r' }));
+  await waitForCondition(() => executed.includes('show markerB2'), 5000, 15, 'Ctrl-U marker');
+  assert.ok(!executed.includes('reload'), 'Ctrl-U + reload at real Password: prompt must be blocked');
+
+  // Real Password: prompt + "\x03reload\r" MUST be blocked.
+  const outLenBeforeC = sessB.out.join('').length;
+  sessB.ws.send(JSON.stringify({ type: 'input', data: 'enable\r' }));
+  await waitForCondition(() => sessB.out.join('').slice(outLenBeforeC).includes('Password: '), 5000, 15, 'real Password prompt for Ctrl-C');
+  sessB.ws.send(JSON.stringify({ type: 'input', data: '\x03reload\r' }));
+  sessB.ws.send(JSON.stringify({ type: 'input', data: 'show markerB3\r' }));
+  await waitForCondition(() => executed.includes('show markerB3'), 5000, 15, 'Ctrl-C marker');
+  assert.ok(!executed.includes('reload'), 'Ctrl-C + reload at real Password: prompt must be blocked');
+
+  // Real "enable" + "S3cr&t;Pw?" login MUST still succeed and NEVER be logged!
+  const outLenBeforeLogin = sessB.out.join('').length;
+  sessB.ws.send(JSON.stringify({ type: 'input', data: 'enable\r' }));
+  await waitForCondition(() => sessB.out.join('').slice(outLenBeforeLogin).includes('Password: '), 5000, 15, 'real Password prompt for login');
+  sessB.ws.send(JSON.stringify({ type: 'input', data: 'S3cr&t;Pw?\r' }));
+  await waitForCondition(() => executed.includes('S3cr&t;Pw?') && sessB.out.join('').slice(outLenBeforeLogin).includes('sw# '), 5000, 15, 'enable login success');
+  sessB.ws.close();
+  await waitForCondition(() => {
+    const f = path.join(tmpDir, 'audit.jsonl');
+    return fs.existsSync(f) && fs.readFileSync(f, 'utf8').split('\n').some((l) => l.includes('"session_end"') && l.includes(sessB.sid));
+  }, 5000, 15, 'sessB session_end');
+  assert.ok(!fs.readFileSync(path.join(tmpDir, 'audit.jsonl'), 'utf8').includes('S3cr&t;Pw?'), 'enable password must not appear in audit.jsonl');
+  assert.ok(!fs.readFileSync(path.join(tmpDir, 'transcripts', `${sessB.sid}.log`), 'utf8').includes('S3cr&t;Pw?'), 'enable password must not appear in transcript');
+
+  // Attack C: Split between owner and RW collaborator (owner sends "x password:", collab sends "\x15reload\r").
+  const sessC = await openSession('jti-v282-i1-split', { role: 'readonly', allow: '^show\\b' });
+  const collabTok = signTicket({
+    typ: 'collab', mode: 'collab', jti: 'jti-v282-i1-collab', uid: 2, user: 'alice',
+    collab_session_id: sessC.sid, access: 'rw',
+    iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 30,
+  }, SECRET);
+  const collabWs = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(collabTok)}`);
+  let collabJoined = false;
+  collabWs.on('message', (raw) => {
+    const m = JSON.parse(raw.toString('utf8'));
+    if (m.type === 'collab_joined') collabJoined = true;
+  });
+  sessC.ws.on('message', (raw) => {
+    const m = JSON.parse(raw.toString('utf8'));
+    if (m.type === 'collab_request') {
+      sessC.ws.send(JSON.stringify({ type: 'collab_decision', req_id: m.req_id, approve: true }));
+    }
+  });
+  await waitForCondition(() => collabJoined, 5000, 15, 'collab join');
+  sessC.ws.send(JSON.stringify({ type: 'input', data: 'x password:' }));
+  await waitForCondition(() => sessC.out.join('').includes('x password:'), 5000, 15, 'Attack C echo');
+  collabWs.send(JSON.stringify({ type: 'input', data: '\x15reload\r' }));
+  collabWs.send(JSON.stringify({ type: 'input', data: 'show markerC\r' }));
+  await waitForCondition(() => executed.includes('show markerC'), 5000, 15, 'Attack C marker');
+  assert.ok(!executed.includes('reload'), 'Split owner/collaborator password: echo attack must block reload');
+  collabWs.close();
+  sessC.ws.close();
+
+  // Frontend lineDirty check in webssh-terminal.js: typing "description password:" + echo must NOT disable danger guard.
+  const vm = await import('node:vm');
+  const termSrc = fs.readFileSync(path.resolve(import.meta.dirname, '../../resources/assets/webssh-terminal.js'), 'utf8');
+  let feConfirms = 0;
+  const ctx = {
+    window: {},
+    document: { addEventListener() {} },
+    confirm: () => { feConfirms += 1; return false; },
+  };
+  ctx.window.confirm = ctx.confirm;
+  vm.runInNewContext(termSrc, ctx);
+  const T = ctx.window.WebSshTerminal;
+
+  const feSess = { cmdBuf: '', lastOutputLine: 'sw(config-if)# ' };
+  for (const ch of 'description password:') {
+    T.handleTerminalData(ch, { session: feSess, dangerGuard: true, targetLabel: 'sw1', sendData: () => {} });
+  }
+  // Simulate device echoing the typed text
+  if (typeof T.handleTerminalOutput === 'function') {
+    T.handleTerminalOutput(feSess, 'description password:');
+  } else {
+    feSess.lastOutputLine = T.updateOutputTail(feSess.lastOutputLine, 'description password:');
+  }
+  // Send Ctrl-U + reload + Enter — danger guard MUST fire!
+  T.handleTerminalData('\x15', { session: feSess, dangerGuard: true, targetLabel: 'sw1', sendData: () => {} });
+  for (const ch of 'reload') {
+    T.handleTerminalData(ch, { session: feSess, dangerGuard: true, targetLabel: 'sw1', sendData: () => {} });
+  }
+  const sentReload = T.handleTerminalData('\r', { session: feSess, dangerGuard: true, targetLabel: 'sw1', sendData: () => {} });
+  assert.equal(sentReload, false, 'frontend danger guard must cancel reload after echoed "description password:"');
+  assert.equal(feConfirms, 1, 'frontend danger guard must prompt once after echoed "description password:"');
+});
+
+test('v0.28.2 Item 2: bulk jobs and /internal/exec write bulk_start and record proxy_shutdown/aborted bulk_exec on SIGTERM with exit 0', async (t) => {
+  const { spawn } = await import('node:child_process');
+  const net = await import('node:net');
+  const { privateKey: hk } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  const startedCmds = [];
+  const fakeSsh = new SshServer({ hostKeys: [hk] }, (client) => {
+    client.on('error', () => {});
+    client.on('authentication', (ctx) => ctx.accept());
+    client.on('ready', () => {
+      client.on('session', (accept) => {
+        const s = accept();
+        s.on('exec', (acceptExec, _reject, info) => {
+          acceptExec();
+          startedCmds.push(info.command);
+          // Hold command channel open to simulate an in-flight command when SIGTERM arrives.
+        });
+      });
+    });
+  });
+  await new Promise((r) => fakeSsh.listen(0, '127.0.0.1', r));
+  const sshPort = fakeSsh.address().port;
+
+  const freePort = await new Promise((resolve) => {
+    const probe = net.createServer();
+    probe.listen(0, '127.0.0.1', () => {
+      const p = probe.address().port;
+      probe.close(() => resolve(p));
+    });
+  });
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-v282-i2-'));
+  const child = spawn(process.execPath, [path.resolve(import.meta.dirname, '../src/server.js')], {
+    env: {
+      ...process.env,
+      WEBSSH_BIND: '127.0.0.1',
+      WEBSSH_PORT: String(freePort),
+      WEBSSH_SECRET: SECRET,
+      WEBSSH_ALLOW_UNRESTRICTED_ORIGIN: 'true',
+      WEBSSH_AUDIT_DIR: tmpDir,
+      WEBSSH_RECORD_TRANSCRIPTS: 'false',
+      WEBSSH_STRICT_HOSTKEY: 'false',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  t.after(() => {
+    try { child.kill('SIGKILL'); } catch {}
+    fakeSsh.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('server.js did not start in time')), 5000);
+    child.stdout.on('data', (d) => {
+      if (d.toString('utf8').includes('Listening on')) { clearTimeout(timer); resolve(); }
+    });
+    child.on('exit', (code) => { clearTimeout(timer); reject(new Error(`server.js exited early with ${code}`)); });
+  });
+
+  // Start bulk job with 1 running device (canary holds slot) and 2 waiting devices.
+  const startResp = await fetch(`http://127.0.0.1:${freePort}/internal/bulk/jobs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-WebSSH-Internal-Token': SECRET },
+    body: JSON.stringify({
+      uid: 7, actor: 'netops', username: 'ops', password: 'pw',
+      command: 'show slow-running', mode: 'exec', allowTofu: true,
+      reason: 'CHG-282-BULK', break_glass: true, concurrency: 1, timeoutMs: 25000,
+      targets: [
+        { device_id: 101, hostname: 'sw-run-1', host: '127.0.0.1', port: sshPort },
+        { device_id: 102, hostname: 'sw-wait-2', host: '127.0.0.1', port: sshPort },
+        { device_id: 103, hostname: 'sw-wait-3', host: '127.0.0.1', port: sshPort },
+      ],
+    }),
+  });
+  assert.equal(startResp.status, 202);
+  // Also fire an in-flight /internal/exec request so both paths are tested on SIGTERM!
+  const execFetch = fetch(`http://127.0.0.1:${freePort}/internal/exec`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-WebSSH-Internal-Token': SECRET },
+    body: JSON.stringify({
+      uid: 8, actor: 'execops', username: 'ops', password: 'pw',
+      device_id: 201, hostname: 'sw-exec-1', host: '127.0.0.1', port: sshPort,
+      command: 'show exec-slow', mode: 'exec', allowTofu: true,
+      reason: 'CHG-282-EXEC', break_glass: true, timeoutMs: 25000,
+    }),
+  }).catch(() => null);
+
+  await waitForCondition(
+    () => startedCmds.includes('show slow-running') && startedCmds.includes('show exec-slow'),
+    5000,
+    15,
+    'both bulk job target 1 and /internal/exec reaching device'
+  );
+
+  const exitInfo = await new Promise((resolve) => {
+    const timer = setTimeout(() => { child.kill('SIGKILL'); resolve({ code: -1, signal: 'TIMEOUT' }); }, 6000);
+    child.once('exit', (code, signal) => { clearTimeout(timer); resolve({ code, signal }); });
+    child.kill('SIGTERM');
+  });
+  await execFetch;
+
+  assert.equal(exitInfo.code, 0, `expected exit code 0 on SIGTERM during bulk, got ${JSON.stringify(exitInfo)}`);
+  const auditPath = path.join(tmpDir, 'audit.jsonl');
+  assert.ok(fs.existsSync(auditPath), 'audit.jsonl must exist after SIGTERM');
+  const recs = fs.readFileSync(auditPath, 'utf8').trim().split('\n').map(JSON.parse);
+
+  // Verify bulk_start written for running device 101 and /internal/exec 201, NOT for waiting devices 102/103.
+  const start101 = recs.find((r) => r.event === 'bulk_start' && r.device_id === 101);
+  const start201 = recs.find((r) => r.event === 'bulk_start' && r.device_id === 201);
+  assert.ok(start101 && start101.reason === 'CHG-282-BULK' && start101.break_glass === true, 'missing bulk_start for running job target 101');
+  assert.ok(start201 && start201.reason === 'CHG-282-EXEC' && start201.break_glass === true, 'missing bulk_start for /internal/exec target 201');
+  assert.equal(recs.some((r) => r.event === 'bulk_start' && (r.device_id === 102 || r.device_id === 103)), false, 'waiting targets must not write bulk_start');
+
+  // Verify bulk_exec records on shutdown: 101 -> proxy_shutdown, 102 & 103 -> aborted, 201 -> proxy_shutdown.
+  const exec101 = recs.filter((r) => r.event === 'bulk_exec' && r.device_id === 101);
+  const exec102 = recs.filter((r) => r.event === 'bulk_exec' && r.device_id === 102);
+  const exec103 = recs.filter((r) => r.event === 'bulk_exec' && r.device_id === 103);
+  const exec201 = recs.filter((r) => r.event === 'bulk_exec' && r.device_id === 201);
+  assert.equal(exec101.length, 1);
+  assert.equal(exec101[0].ok, false);
+  assert.equal(exec101[0].status, 'proxy_shutdown');
+  assert.equal(exec101[0].reason, 'CHG-282-BULK');
+  assert.equal(exec101[0].break_glass, true);
+  for (const [label, arr] of [['102', exec102], ['103', exec103]]) {
+    assert.equal(arr.length, 1, `expected 1 bulk_exec for waiting device ${label}`);
+    assert.equal(arr[0].ok, false);
+    assert.equal(arr[0].status, 'aborted');
+    assert.equal(arr[0].reason, 'CHG-282-BULK');
+    assert.equal(arr[0].break_glass, true);
+  }
+  assert.equal(exec201.length, 1);
+  assert.equal(exec201[0].ok, false);
+  assert.equal(exec201[0].status, 'proxy_shutdown');
+  assert.equal(exec201[0].reason, 'CHG-282-EXEC');
+  assert.equal(exec201[0].break_glass, true);
+});
+
+test('v0.28.2 Item 3: /internal/hostkeys/scan and /internal/hostkeys/seed return 409 for rejected keys without clearing rejection; exact approve clears it', async (t) => {
+  const { privateKey: rsaKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  const fakeSsh = new SshServer({ hostKeys: [rsaKey] }, (client) => {
+    client.on('error', () => {});
+    client.on('authentication', (ctx) => ctx.reject(['password']));
+  });
+  await new Promise((r) => fakeSsh.listen(0, '127.0.0.1', r));
+  const sshPort = fakeSsh.address().port;
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-v282-i3-'));
+  const { httpServer, hostKeys } = createProxyServer({ secret: SECRET, auditDir: tmpDir, recordTranscripts: false, strictHostKey: true });
+  await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
+  const proxyPort = httpServer.address().port;
+  t.after(() => {
+    httpServer.close();
+    fakeSsh.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  // Probe key once via scanHostKeys, trigger pending unknown in strict mode, then reject it.
+  const scanned = await scanHostKeys({ host: '127.0.0.1', port: sshPort, timeoutMs: 3000 }, {});
+  assert.ok(scanned.length >= 1);
+  const keyFp = scanned[0];
+  const { execSshCommand } = await import('../src/ssh-bridge.js');
+  await execSshCommand({ host: '127.0.0.1', port: sshPort, username: 'u', password: 'p', command: 'id' }, { secret: SECRET, hostKeys, strictHostKey: true });
+  hostKeys.rejectPending(`127.0.0.1:${sshPort}`, 'secadmin');
+
+  // 1. Automatic /internal/hostkeys/scan MUST return 409, report rejected_fingerprints, and change nothing.
+  const scanResp = await fetch(`http://127.0.0.1:${proxyPort}/internal/hostkeys/scan`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-WebSSH-Internal-Token': SECRET },
+    body: JSON.stringify({ host: '127.0.0.1', port: sshPort, scope: '', approved_by: 'admin' }),
+  });
+  assert.equal(scanResp.status, 409, 'scanning a host with a rejected key must return HTTP 409');
+  const scanBody = await scanResp.json();
+  assert.ok(Array.isArray(scanBody.rejected_fingerprints) && scanBody.rejected_fingerprints.includes(keyFp));
+  assert.match(String(scanBody.error || ''), /rejected/i);
+
+  // 2. Fallback /internal/hostkeys/seed MUST also return 409 and change nothing.
+  const seedResp = await fetch(`http://127.0.0.1:${proxyPort}/internal/hostkeys/seed`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-WebSSH-Internal-Token': SECRET },
+    body: JSON.stringify({ host: '127.0.0.1', port: sshPort, scope: '', fingerprints: [keyFp], approved_by: 'admin' }),
+  });
+  assert.equal(seedResp.status, 409, 'seeding a rejected key must return HTTP 409');
+  const seedBody = await seedResp.json();
+  assert.ok(Array.isArray(seedBody.rejected_fingerprints) && seedBody.rejected_fingerprints.includes(keyFp));
+
+  // Verify the host key is STILL rejected.
+  const listAfter = hostKeys.listAll().find((r) => r.key === `127.0.0.1:${sshPort}`);
+  assert.equal(listAfter.status, 'rejected');
+  assert.ok(listAfter.rejected_fingerprints.includes(keyFp));
+  const execStillRejected = await execSshCommand({ host: '127.0.0.1', port: sshPort, username: 'u', password: 'p', command: 'id', allowTofu: true }, { secret: SECRET, hostKeys, strictHostKey: false });
+  assert.equal(execStillRejected.ok, false);
+  assert.match(execStillRejected.stderr, /rejected/i);
+
+  // 3. Explicit "Approve rejected" with exact fingerprint succeeds and clears rejection.
+  const approveResp = await fetch(`http://127.0.0.1:${proxyPort}/internal/hostkeys/approve`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-WebSSH-Internal-Token': SECRET },
+    body: JSON.stringify({ key: `127.0.0.1:${sshPort}`, fingerprint: keyFp, approved_by: 'secadmin' }),
+  });
+  assert.equal(approveResp.status, 200, 'explicit approve with exact fingerprint must succeed');
+  const listApproved = hostKeys.listAll().find((r) => r.key === `127.0.0.1:${sshPort}`);
+  assert.equal(listApproved.status, 'verified');
+  assert.equal(listApproved.fingerprint, keyFp);
+  assert.deepEqual(listApproved.rejected_fingerprints, []);
+});
+
+test('v0.28.2 Item 4: streaming transcript redacts RouterOS v7 /snmp/community paths and prompts while preserving /interface/bridge', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-v282-i4-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const audit = new AuditLogger({ auditDir: tmpDir, recordTranscripts: true, redactSecrets: true });
+  const sid = '22222222-3333-4444-8555-666666666666';
+  const tx = audit.createTranscript(sid, { user: 'ops', hostname: 'mt7', host: '10.0.0.7', port: 22, started_at: new Date().toISOString() });
+  tx.write('[admin@R] > /snmp/community/add name=s3cret\r\n');
+  tx.write('/snmp/community/set 0 name=s3cret\r\n');
+  tx.write('[admin@R] /snmp/community> set 0 name=s3cret\r\n');
+  tx.write('[admin@R] /interface/bridge> add name=bridge1\r\n');
+  await tx.close();
+  const log = fs.readFileSync(path.join(tmpDir, 'transcripts', `${sid}.log`), 'utf8');
+  assert.ok(!log.includes('s3cret'), `RouterOS v7 secrets leaked into transcript:\n${log}`);
+  assert.ok(log.includes('[admin@R] /interface/bridge> add name=bridge1'), '/interface/bridge name=bridge1 must remain unchanged');
+});
+
+test('v0.28.2 Item 5: shared secret-prompts.json fixture matches identically in proxy and frontend isSecretPrompt()', async () => {
+  const vm = await import('node:vm');
+  const fixture = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, '../../tests/fixtures/secret-prompts.json'), 'utf8'));
+  const termSrc = fs.readFileSync(path.resolve(import.meta.dirname, '../../resources/assets/webssh-terminal.js'), 'utf8');
+  const ctx = { window: {}, document: { addEventListener() {} } };
+  vm.runInNewContext(termSrc, ctx);
+  const feIsSecretPrompt = ctx.window.WebSshTerminal.isSecretPrompt;
+
+  for (const row of fixture) {
+    assert.equal(isSecretPrompt(row.input), row.expected, `proxy isSecretPrompt failed for ${row.name}: ${JSON.stringify(row.input)}`);
+    assert.equal(feIsSecretPrompt(row.input), row.expected, `frontend isSecretPrompt failed for ${row.name}: ${JSON.stringify(row.input)}`);
+  }
 });

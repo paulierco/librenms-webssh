@@ -79,7 +79,7 @@ final class AuditLogReader
         return match ($mode) {
             'all' => true,
             'session_start' => $evt === 'session_start',
-            'bulk_exec' => $evt === 'bulk_exec',
+            'bulk_exec' => $evt === 'bulk_exec' || $evt === 'bulk_start',
             'sftp' => $evt === 'sftp_download' || $evt === 'sftp_upload',
             'collab' => str_starts_with($evt, 'collab_'),
             'hostkey' => $evt === 'hostkey_replaced',

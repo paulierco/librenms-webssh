@@ -208,7 +208,7 @@ function extractShellPrompt(text) {
 
 const MAX_POLICY_LINE_LEN = 1024;
 const SECRET_PROMPT_ANSI_RE = /(?:\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bO[A-Za-z]|\x1b[@-Z\\-_])/g;
-const SECRET_PROMPT_RE = /\b(?:password|passcode|passphrase|pin|otp|token|verification\s+code)\b[^\r\n]*:\s*$/i;
+const SECRET_PROMPT_RE = /(?:\b(?:password|passcode|passphrase|secret|pin|otp|token|verification\s+code)\b[^\r\n]*:|(?:^|\s)password\s*>)\s*$/i;
 
 export function updateOutputTail(prevTail, chunk) {
   const clean = String(chunk || '').replace(SECRET_PROMPT_ANSI_RE, '');
@@ -231,27 +231,16 @@ export function isSecretPrompt(text) {
  * Drops escape sequences, editing control chars, and `?` (Cisco inline help),
  * and blocks commands exceeding 1024 chars so the proxy shadow buffer cannot
  * diverge from the remote line buffer.
- * When sessionSecretState.atSecretPrompt is true, passes input through unfiltered
- * up to the first Enter (never evaluating, logging, or echoing passwords), then
- * immediately clears atSecretPrompt and resumes filtering.
+ * Tracks sessionSecretState.lineDirty (shared across owner and RW collaborators)
+ * so echoed user input cannot spoof a secret prompt.
+ * When sessionSecretState.atSecretPrompt is true, passes through only printable
+ * characters, backspace, Enter, Ctrl-C, and Ctrl-U; Ctrl-C/Ctrl-U end passthrough
+ * immediately, set lineDirty=true, and filter remaining input normally.
  */
 export function filterPolicyInput(data, state, compiled, sessionSecretState = null) {
   const actions = [];
   let droppedControl = false;
   for (const ch of String(data || '')) {
-    if (sessionSecretState && sessionSecretState.atSecretPrompt) {
-      actions.push({ type: 'passthrough', data: ch });
-      if (ch === '\r' || ch === '\n') {
-        sessionSecretState.atSecretPrompt = false;
-        sessionSecretState.lastOutputLine = '';
-        state.buf = '';
-        state.overflow = false;
-        state.inEsc = false;
-        state.escKind = '';
-        state.prevCr = (ch === '\r');
-      }
-      continue;
-    }
     if (state.inEsc) {
       if (state.escKind === '') {
         if (ch === '[') state.escKind = 'csi';
@@ -267,10 +256,51 @@ export function filterPolicyInput(data, state, compiled, sessionSecretState = nu
         state.inEsc = false;
         state.escKind = '';
       }
-      droppedControl = true;
+      if (!(sessionSecretState && sessionSecretState.atSecretPrompt)) {
+        droppedControl = true;
+      }
       continue;
     }
     const code = ch.charCodeAt(0);
+    if (sessionSecretState && sessionSecretState.atSecretPrompt) {
+      if (ch === '\x1b') {
+        state.inEsc = true;
+        state.escKind = '';
+        continue;
+      }
+      if (ch === '\r' || ch === '\n') {
+        actions.push({ type: 'passthrough', data: ch });
+        sessionSecretState.atSecretPrompt = false;
+        sessionSecretState.lastOutputLine = '';
+        sessionSecretState.lineDirty = false;
+        state.buf = '';
+        state.overflow = false;
+        state.inEsc = false;
+        state.escKind = '';
+        state.prevCr = (ch === '\r');
+        continue;
+      }
+      if (ch === '\x03' || ch === '\x15') {
+        actions.push({ type: 'passthrough', data: ch });
+        sessionSecretState.atSecretPrompt = false;
+        sessionSecretState.lastOutputLine = '';
+        sessionSecretState.lineDirty = true;
+        state.buf = '';
+        state.overflow = false;
+        state.inEsc = false;
+        state.escKind = '';
+        state.prevCr = false;
+        continue;
+      }
+      if (ch === '\x7f' || ch === '\b') {
+        actions.push({ type: 'passthrough', data: ch });
+        continue;
+      }
+      if (code >= 0x20 && code !== 0x7f && !(code >= 0x80 && code <= 0x9f)) {
+        actions.push({ type: 'passthrough', data: ch });
+      }
+      continue;
+    }
     if (ch === '\x1b') {
       state.inEsc = true;
       state.escKind = '';
@@ -281,12 +311,20 @@ export function filterPolicyInput(data, state, compiled, sessionSecretState = nu
       state.buf = '';
       state.overflow = false;
       state.prevCr = false;
+      if (sessionSecretState) {
+        sessionSecretState.lineDirty = true;
+        sessionSecretState.atSecretPrompt = false;
+      }
       actions.push({ type: 'write', data: ch });
       continue;
     }
     if (ch === '\x7f' || ch === '\b') {
       state.buf = state.buf.slice(0, -1);
       state.prevCr = false;
+      if (sessionSecretState) {
+        sessionSecretState.lineDirty = true;
+        sessionSecretState.atSecretPrompt = false;
+      }
       actions.push({ type: 'write', data: ch });
       continue;
     }
@@ -301,12 +339,25 @@ export function filterPolicyInput(data, state, compiled, sessionSecretState = nu
       state.buf = '';
       state.overflow = false;
       if (wasOverflow) {
+        if (sessionSecretState) {
+          sessionSecretState.lineDirty = true;
+          sessionSecretState.atSecretPrompt = false;
+        }
         actions.push({ type: 'blocked', command: submitted, reason: 'command exceeds 1024-char policy limit' });
       } else {
         const verdict = evaluateCommandPolicy(submitted, compiled);
         if (!verdict.allowed) {
+          if (sessionSecretState) {
+            sessionSecretState.lineDirty = true;
+            sessionSecretState.atSecretPrompt = false;
+          }
           actions.push({ type: 'blocked', command: submitted, reason: verdict.reason });
         } else {
+          if (sessionSecretState) {
+            sessionSecretState.lineDirty = false;
+            sessionSecretState.atSecretPrompt = false;
+            sessionSecretState.lastOutputLine = '';
+          }
           actions.push({ type: 'submit', data: ch, command: submitted });
         }
       }
@@ -323,6 +374,10 @@ export function filterPolicyInput(data, state, compiled, sessionSecretState = nu
       continue;
     }
     state.buf += ch;
+    if (sessionSecretState) {
+      sessionSecretState.lineDirty = true;
+      sessionSecretState.atSecretPrompt = false;
+    }
     actions.push({ type: 'write', data: ch });
   }
   return { actions, droppedControl };
@@ -370,7 +425,7 @@ export function attachSshBridge(ws, ticket, options) {
   }
   const ownerPolicyState = { buf: '', inEsc: false, escKind: '', prevCr: false, overflow: false, warnedLineEdit: false };
   // Shared per-SSH-session secret prompt state (shared across owner and RW collaborators).
-  const sessionSecretState = { lastOutputLine: '', atSecretPrompt: false };
+  const sessionSecretState = { lastOutputLine: '', atSecretPrompt: false, lineDirty: false };
   const jumpHostLabel = ticket.jump ? `${ticket.jump.host}:${ticket.jump.port}` : null;
   const reasonLabel = ticket.reason || null;
   const MAX_SFTP_BYTES = 10 * 1024 * 1024;
@@ -931,7 +986,9 @@ export function attachSshBridge(ws, ticket, options) {
             bytesOut += chunk.length;
             if (str) {
               sessionSecretState.lastOutputLine = updateOutputTail(sessionSecretState.lastOutputLine, str);
-              sessionSecretState.atSecretPrompt = isSecretPrompt(sessionSecretState.lastOutputLine);
+              sessionSecretState.atSecretPrompt = sessionSecretState.lineDirty
+                ? false
+                : isSecretPrompt(sessionSecretState.lastOutputLine);
               transcript.write(str);
               sendJson(ws, { type: 'output', data: str });
               broadcastOutput(str);
@@ -964,7 +1021,9 @@ export function attachSshBridge(ws, ticket, options) {
             bytesOut += chunk.length;
             if (str) {
               sessionSecretState.lastOutputLine = updateOutputTail(sessionSecretState.lastOutputLine, str);
-              sessionSecretState.atSecretPrompt = isSecretPrompt(sessionSecretState.lastOutputLine);
+              sessionSecretState.atSecretPrompt = sessionSecretState.lineDirty
+                ? false
+                : isSecretPrompt(sessionSecretState.lastOutputLine);
               transcript.write(str);
               sendJson(ws, { type: 'output', data: str });
               broadcastOutput(str);
@@ -1672,6 +1731,9 @@ export function execSshCommand(params, options = {}) {
     const finish = (result) => {
       if (settled) return;
       settled = true;
+      if (options.signal && onAbort) {
+        try { options.signal.removeEventListener('abort', onAbort); } catch {}
+      }
       if (timer) { clearTimeout(timer); timer = null; }
       if (shellSettleTimer) { clearTimeout(shellSettleTimer); shellSettleTimer = null; }
       if (shellExitTimer) { clearTimeout(shellExitTimer); shellExitTimer = null; }
@@ -1685,6 +1747,17 @@ export function execSshCommand(params, options = {}) {
         duration_ms: Date.now() - started,
       });
     };
+
+    const onAbort = () => {
+      finish({ ok: false, status: 'proxy_shutdown', exit_code: null, stdout, stderr: stderr || 'Proxy shutting down.' });
+    };
+    if (options.signal) {
+      if (options.signal.aborted) {
+        onAbort();
+        return;
+      }
+      options.signal.addEventListener('abort', onAbort, { once: true });
+    }
 
     const bulkPolicy = compileCommandPolicy(params.cmd_policy);
     if (bulkPolicy) {

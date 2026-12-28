@@ -13,6 +13,7 @@ const MAX_JOBS = 100;
 export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 10, retentionMs = DEFAULT_RETENTION_MS }) {
   /** @type {Map<string, any>} */
   const jobs = new Map();
+  let shuttingDown = false;
 
   // Global semaphore enforcing maxConcurrent across ALL concurrent bulk jobs combined.
   let globalActive = 0;
@@ -56,10 +57,23 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
     const targets = Array.isArray(payload.targets) ? payload.targets : [];
     const jobId = crypto.randomBytes(12).toString('hex');
     const concurrency = Math.max(1, Math.min(maxConcurrent, Number(payload.concurrency || maxConcurrent)));
+    const jumpHostLabel = payload.jump && payload.jump.host
+      ? `${payload.jump.host}:${Number(payload.jump.port || 22)}`
+      : null;
+    const targetEntries = targets.map((t, idx) => ({
+      idx,
+      target: t,
+      state: 'waiting',
+      audited: false,
+      ac: null,
+    }));
     const job = {
       job_id: jobId,
       uid: Number(payload.uid || 0),
       actor: String(payload.actor || 'internal'),
+      ssh_user: String(payload.username || ''),
+      jump_host: jumpHostLabel,
+      mode: String(payload.mode || 'auto'),
       command: String(payload.command || ''),
       reason: payload.reason ? String(payload.reason).slice(0, 120) : null,
       break_glass: Boolean(payload.break_glass),
@@ -69,19 +83,40 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
       total: targets.length,
       completed: 0,
       results: [],
+      targetEntries,
       created_at: new Date().toISOString(),
       finished_at: targets.length === 0 ? new Date().toISOString() : null,
       finishedMs: targets.length === 0 ? Date.now() : 0,
     };
     jobs.set(jobId, job);
 
-    const runTarget = async (t) => {
+    const runTarget = async (entry) => {
+      const t = entry.target;
       await acquireSlot();
-      if (job.cancelled) {
+      if (job.cancelled || shuttingDown || entry.audited) {
         releaseSlot();
         return null;
       }
+      entry.state = 'running';
+      entry.ac = new AbortController();
       metrics?.incBulk();
+      audit?.record({
+        event: 'bulk_start',
+        job_id: jobId,
+        uid: job.uid,
+        user: job.actor,
+        ssh_user: job.ssh_user,
+        device_id: Number(t.device_id || 0),
+        hostname: String(t.hostname || t.host || ''),
+        host: String(t.host || ''),
+        port: Number(t.port || 22),
+        jump_host: job.jump_host,
+        reason: job.reason,
+        break_glass: job.break_glass,
+        command: job.command,
+        exec_mode: job.mode,
+        at: new Date().toISOString(),
+      });
       let row;
       try {
         const res = await execFn({
@@ -99,6 +134,7 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
           jump: payload.jump || null,
           jumpAuth: payload.jumpAuth || { sameAsTarget: true },
           timeoutMs: payload.timeoutMs || 15000,
+          signal: entry.ac.signal,
         });
         row = {
           device_id: Number(t.device_id || 0),
@@ -133,23 +169,31 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
           duration_ms: 0,
         };
       } finally {
+        entry.ac = null;
         releaseSlot();
       }
+      if (entry.audited) {
+        return null;
+      }
+      entry.state = 'done';
+      entry.audited = true;
       audit?.record({
         event: 'bulk_exec',
         job_id: jobId,
         uid: job.uid,
         user: job.actor,
-        ssh_user: String(payload.username || ''),
+        ssh_user: job.ssh_user,
         device_id: row.device_id,
         hostname: row.hostname,
         host: String(t.host || ''),
         port: Number(t.port || 22),
+        jump_host: job.jump_host,
         reason: job.reason,
         break_glass: job.break_glass,
         command: job.command,
-        exec_mode: row.exec_mode || String(payload.mode || 'auto'),
+        exec_mode: row.exec_mode || job.mode,
         ok: row.ok,
+        status: row.status,
         exit_code: row.exit_code,
         truncated: row.truncated,
         duration_ms: row.duration_ms,
@@ -163,26 +207,29 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
       return row;
     };
 
-    if (targets.length > 0) {
+    if (targetEntries.length > 0) {
       (async () => {
         let nextIdx = 0;
         if (payload.skipCanary !== true) {
           let authenticatedOnce = false;
-          while (nextIdx < targets.length && !job.cancelled && !authenticatedOnce) {
-            const canary = await runTarget(targets[nextIdx]);
+          while (nextIdx < targetEntries.length && !job.cancelled && !shuttingDown && !authenticatedOnce) {
+            const canary = await runTarget(targetEntries[nextIdx]);
             nextIdx += 1;
-            if (job.cancelled || !canary) {
+            if (job.cancelled || shuttingDown || !canary) {
               job.status = 'cancelled';
               job.finished_at = new Date().toISOString();
               job.finishedMs = Date.now();
               return;
             }
             if (canary.auth_failed) {
-              const remainingCount = targets.length - nextIdx;
+              const remainingCount = targetEntries.length - nextIdx;
               const abortMsg = `Aborted remaining ${remainingCount} device(s) after authentication failure on canary device ${canary.hostname} (TACACS+/RADIUS lockout protection).`;
               job.aborted_reason = abortMsg;
-              for (let i = nextIdx; i < targets.length; i += 1) {
-                const t = targets[i];
+              for (let i = nextIdx; i < targetEntries.length; i += 1) {
+                const te = targetEntries[i];
+                const t = te.target;
+                te.state = 'done';
+                te.audited = true;
                 job.results.push({
                   device_id: Number(t.device_id || 0),
                   hostname: String(t.hostname || t.host || ''),
@@ -198,7 +245,7 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
                   skipped: true,
                   truncated: false,
                   duration_ms: 0,
-                  exec_mode: String(payload.mode || 'auto'),
+                  exec_mode: job.mode,
                 });
                 job.completed += 1;
               }
@@ -213,19 +260,19 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
           }
         }
 
-        if (nextIdx < targets.length && !job.cancelled) {
-          const remaining = targets.length - nextIdx;
+        if (nextIdx < targetEntries.length && !job.cancelled && !shuttingDown) {
+          const remaining = targetEntries.length - nextIdx;
           const worker = async () => {
-            while (nextIdx < targets.length && !job.cancelled) {
-              const t = targets[nextIdx++];
-              await runTarget(t);
+            while (nextIdx < targetEntries.length && !job.cancelled && !shuttingDown) {
+              const entry = targetEntries[nextIdx++];
+              await runTarget(entry);
             }
           };
           const workers = Array.from({ length: Math.min(concurrency, remaining) }, () => worker());
           await Promise.allSettled(workers);
         }
 
-        job.status = job.cancelled ? 'cancelled' : 'done';
+        job.status = (job.cancelled || shuttingDown) ? 'cancelled' : 'done';
         job.finished_at = new Date().toISOString();
         job.finishedMs = Date.now();
       })();
@@ -269,5 +316,60 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
     return snapshot(job);
   }
 
-  return { start, get, cancel, count: () => jobs.size };
+  function shutdown(recordAudit = true) {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    while (waitQueue.length > 0) {
+      const next = waitQueue.shift();
+      if (next) next();
+    }
+    const nowIso = new Date().toISOString();
+    const emptyHash = crypto.createHash('sha256').update('', 'utf8').digest('hex');
+    for (const job of jobs.values()) {
+      if (job.status !== 'running') continue;
+      job.cancelled = true;
+      job.status = 'cancelled';
+      job.finished_at = nowIso;
+      job.finishedMs = Date.now();
+      for (const entry of job.targetEntries || []) {
+        if (entry.audited || entry.state === 'done') continue;
+        const wasRunning = entry.state === 'running';
+        entry.audited = true;
+        entry.state = 'done';
+        if (wasRunning && entry.ac) {
+          try { entry.ac.abort(); } catch {}
+        }
+        if (recordAudit) {
+          const t = entry.target;
+          audit?.record({
+            event: 'bulk_exec',
+            job_id: job.job_id,
+            uid: job.uid,
+            user: job.actor,
+            ssh_user: job.ssh_user,
+            device_id: Number(t.device_id || 0),
+            hostname: String(t.hostname || t.host || ''),
+            host: String(t.host || ''),
+            port: Number(t.port || 22),
+            jump_host: job.jump_host,
+            reason: job.reason,
+            break_glass: job.break_glass,
+            command: job.command,
+            exec_mode: job.mode,
+            ok: false,
+            status: wasRunning ? 'proxy_shutdown' : 'aborted',
+            exit_code: null,
+            truncated: false,
+            duration_ms: 0,
+            stdout_bytes: 0,
+            stdout_sha256: emptyHash,
+            stderr_sha256: emptyHash,
+            at: nowIso,
+          });
+        }
+      }
+    }
+  }
+
+  return { start, get, cancel, shutdown, count: () => jobs.size };
 }

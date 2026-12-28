@@ -167,4 +167,9 @@ namespace Illuminate\Support\Facades {
     {
         public static function table(string $table): mixed { return null; }
     }
+    class Cache
+    {
+        public static function get(string $key, mixed $default = null): mixed { return $default; }
+        public static function put(string $key, mixed $value, int $ttl): bool { return true; }
+    }
 }

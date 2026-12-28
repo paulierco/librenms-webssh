@@ -9,6 +9,7 @@ export default [
       ecmaVersion: 2022,
       sourceType: 'module',
       globals: {
+        AbortController: 'readonly',
         atob: 'readonly',
         Blob: 'readonly',
         btoa: 'readonly',
