@@ -12,6 +12,22 @@ declare(strict_types=1);
  * Run: php -d zend.assertions=1 -d assert.exception=1 tests/integration.php
  */
 
+namespace Illuminate\Console {
+    class Command
+    {
+        /** @var string */
+        protected $signature = '';
+        /** @var string */
+        protected $description = '';
+        /** @var list<string> */
+        public array $messages = [];
+
+        public function info(string $msg): void { $this->messages[] = 'INFO: '.$msg; }
+        public function error(string $msg): void { $this->messages[] = 'ERROR: '.$msg; }
+        public function warn(string $msg): void { $this->messages[] = 'WARN: '.$msg; }
+    }
+}
+
 namespace Illuminate\Support {
     class ServiceProvider
     {
@@ -285,6 +301,16 @@ namespace Illuminate\Support\Facades {
         {
             $GLOBALS['wssh_logs'][] = ['level' => 'critical', 'msg' => $msg, 'ctx' => $ctx];
         }
+
+        public static function error(string $msg, array $ctx = []): void
+        {
+            $GLOBALS['wssh_logs'][] = ['level' => 'error', 'msg' => $msg, 'ctx' => $ctx];
+        }
+
+        public static function warning(string $msg, array $ctx = []): void
+        {
+            $GLOBALS['wssh_logs'][] = ['level' => 'warning', 'msg' => $msg, 'ctx' => $ctx];
+        }
     }
 
     class Mail
@@ -294,7 +320,11 @@ namespace Illuminate\Support\Facades {
 
     class Schema
     {
-        public static function hasTable(string $table): bool { return false; }
+        public static function hasTable(string $table): bool
+        {
+            return (bool) ($GLOBALS['wssh_tables'][$table] ?? false);
+        }
+
         public static function hasColumn(string $table, string $column): bool { return false; }
     }
 
@@ -326,6 +356,44 @@ namespace LibreNMS\Interfaces\UI {
     }
 }
 
+namespace App\Plugins\Hooks {
+    abstract class MenuEntryHook {}
+}
+
+namespace LibreNMS\Plugins\WebSsh\Models {
+    class WebSshAuditEvent
+    {
+        /** @var array<string, mixed> */
+        public array $payload = [];
+
+        /** @param array<string, mixed> $payload */
+        public function __construct(array $payload = []) { $this->payload = $payload; }
+        /** @return array<string, mixed> */
+        public function toArray(): array { return $this->payload; }
+
+        public static function query(): object
+        {
+            $rows = array_values($GLOBALS['wssh_db_audit_rows'] ?? []);
+
+            return new class($rows) {
+                /** @var list<array<string, mixed>> */
+                private array $rows;
+                /** @param list<array<string, mixed>> $rows */
+                public function __construct(array $rows) { $this->rows = $rows; }
+                public function orderByDesc(string $col): self { return $this; }
+                public function where(mixed ...$args): self { return $this; }
+                public function whereIn(string $col, array $vals): self { return $this; }
+                public function limit(int $n): self { $this->rows = array_slice($this->rows, 0, $n); return $this; }
+                /** @return list<WebSshAuditEvent> */
+                public function get(): array
+                {
+                    return array_map(static fn (array $r): WebSshAuditEvent => new WebSshAuditEvent($r), $this->rows);
+                }
+            };
+        }
+    }
+}
+
 namespace App\Models {
     class User
     {
@@ -351,6 +419,16 @@ namespace App\Models {
         public function isAdmin(): bool { return $this->adminFlag; }
         public function hasGlobalRead(): bool { return $this->globalReadFlag; }
         public function hasRole(string $role): bool { return in_array($role, $this->roles, true); }
+
+        public static function query(): object
+        {
+            return new class {
+                public function find(int $id): ?User
+                {
+                    return $GLOBALS['wssh_users'][$id] ?? null;
+                }
+            };
+        }
     }
 
     class UserPref
@@ -369,6 +447,41 @@ namespace App\Models {
         {
             $k = ((int) ($user->user_id ?? $user->id ?? 0)).':'.$pref;
             self::$store[$k] = $val;
+        }
+
+        public static function query(): object
+        {
+            return new class {
+                private string $prefFilter = '';
+
+                public function where(string $col, mixed $val): self
+                {
+                    if ($col === 'pref') {
+                        $this->prefFilter = (string) $val;
+                    }
+
+                    return $this;
+                }
+
+                public function pluck(string $col): object
+                {
+                    $ids = [];
+                    foreach (array_keys(UserPref::$store) as $k) {
+                        [$uid, $pref] = array_pad(explode(':', $k, 2), 2, '');
+                        if ($this->prefFilter === '' || $pref === $this->prefFilter) {
+                            $ids[] = (int) $uid;
+                        }
+                    }
+
+                    return new class($ids) {
+                        /** @param list<int> $ids */
+                        public function __construct(private readonly array $ids) {}
+                        public function unique(): self { return new self(array_values(array_unique($this->ids))); }
+                        /** @return list<int> */
+                        public function all(): array { return $this->ids; }
+                    };
+                }
+            };
         }
     }
 
@@ -429,6 +542,9 @@ namespace App\Models {
 
         public static function query(): object
         {
+            if (! empty($GLOBALS['wssh_device_query_throw'])) {
+                throw new \RuntimeException('Simulated LibreNMS database connection error');
+            }
             $devices = array_values($GLOBALS['wssh_devices'] ?? []);
 
             return new class($devices) {
@@ -685,6 +801,10 @@ namespace {
     }
     require_once $repoRoot.'/src/WebSshServiceProvider.php';
     require_once $repoRoot.'/src/Tabs/WebSshTab.php';
+    require_once $repoRoot.'/src/Hooks/WebSshBulkMenu.php';
+    foreach (glob($repoRoot.'/src/Console/*.php') ?: [] as $f) {
+        require_once $f;
+    }
     foreach (glob($repoRoot.'/src/Http/Controllers/*.php') ?: [] as $f) {
         require_once $f;
     }
@@ -943,6 +1063,253 @@ namespace {
         && count($rCanaryRun['payload']['results'] ?? []) === 2
         && ($rCanaryRun['payload']['results'][1]['status'] ?? '') === 'aborted',
         'Bulk run() first-device canary aborts remaining devices after auth failure (1 proxy call)');
+
+    // ── 9. v0.28.0 Item 1: Bulk command policy bypass (CR, Ctrl-U, ;, &, ||, ?, BS, backtick, $()) ──
+    $GLOBALS['wssh_cfg']['webssh.command_policies'] = '{"operator":{"allow":"^show\\\\b"}}';
+    $bypassCmds = [
+        "show x\rreload",
+        "show x\x15reload",
+        'show x; reload',
+        'show x & reload',
+        'show x || reload',
+        "show ?????\x7f\x7f\x7f\x7f\x7freload",
+        'show `reload`',
+        'show $(reload)',
+    ];
+    $allBypassBlocked = true;
+    foreach ($bypassCmds as $badCmd) {
+        $rA = callCtrl(fn () => $bulkCtrl->run(new Request($operator, ['device_ids' => [10], 'command' => $badCmd, 'username' => 'ops', 'password' => 'pw']), $resolver, $vault, $jumps));
+        $rB = callCtrl(fn () => $bulkCtrl->startJob(new Request($operator, ['device_ids' => [10], 'command' => $badCmd, 'username' => 'ops', 'password' => 'pw']), $resolver, $vault, $jumps));
+        if ($rA['status'] !== 403 || $rB['status'] !== 403) {
+            $allBypassBlocked = false;
+            fwrite(STDERR, 'Bypass NOT blocked: '.json_encode($badCmd)." run={$rA['status']} job={$rB['status']}\n");
+        }
+    }
+    $GLOBALS['wssh_http_calls'] = [];
+    $GLOBALS['wssh_http_handler'] = static fn (string $m, string $u): HttpClientResponse => new HttpClientResponse(200, ['ok' => true, 'exit_code' => 0, 'stdout' => 'ok', 'stderr' => '', 'job_id' => 'j-ok', 'status' => 'running', 'total' => 1]);
+    $rPipeOk = callCtrl(fn () => $bulkCtrl->startJob(new Request($operator, ['device_ids' => [10], 'command' => 'show run | include x', 'username' => 'ops', 'password' => 'pw']), $resolver, $vault, $jumps));
+    $rShowOk = callCtrl(fn () => $bulkCtrl->startJob(new Request($operator, ['device_ids' => [10], 'command' => 'show version', 'username' => 'ops', 'password' => 'pw']), $resolver, $vault, $jumps));
+    $GLOBALS['wssh_cfg']['webssh.command_policies'] = '{"operator":{"deny":"\\\\breload\\\\b"}}';
+    $rDenyQ = callCtrl(fn () => $bulkCtrl->run(new Request($operator, ['device_ids' => [10], 'command' => 'relo?ad', 'username' => 'ops', 'password' => 'pw']), $resolver, $vault, $jumps));
+    $rDenyQJob = callCtrl(fn () => $bulkCtrl->startJob(new Request($operator, ['device_ids' => [10], 'command' => 'relo?ad', 'username' => 'ops', 'password' => 'pw']), $resolver, $vault, $jumps));
+    itOk($allBypassBlocked && $rPipeOk['status'] === 202 && $rShowOk['status'] === 202 && $rDenyQ['status'] === 403 && $rDenyQJob['status'] === 403,
+        'Item 1: Bulk run() and startJob() block control chars, ?, ;, &, ||, backtick, $() while allowing "show version" and single pipe');
+    $GLOBALS['wssh_cfg']['webssh.command_policies'] = '';
+
+    // ── 10. v0.28.0 Item 2: Cross-engine regex allowlist (reject \A, POSIX [:space:], possessive, atomic; accept README & RouterOS) ──
+    itOk(
+        \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::isValidCrossEngineRegex('\Areload') === false
+        && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::isValidCrossEngineRegex('^[[:space:]]*reload') === false
+        && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::isValidCrossEngineRegex('^a++') === false
+        && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::isValidCrossEngineRegex('(?>reload)') === false
+        && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::isValidCrossEngineRegex('(?<=show) x') === false
+        && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::isValidCrossEngineRegex('^(show|display|get|ping|traceroute)\b') === true
+        && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::isValidCrossEngineRegex('\b(reload|reboot|wr(?:i(?:te?)?)?\s+er(?:a(?:se?)?)?|conf(?:i(?:g(?:u(?:re?)?)?)?)?\s+t(?:erm(?:inal)?)?|write\s+erase|rm\s+-rf|delete\s+/force|format)\b') === true
+        && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::isValidCrossEngineRegex('^/(interface|ip) .*print') === true,
+        'Item 2: isValidCrossEngineRegex rejects \\A, POSIX classes, possessive/atomic/lookbehind and accepts README & RouterOS rules'
+    );
+
+    // ── 11. v0.28.0 Item 3: Global off switches win over WEBSSH_ABILITY_ROLES overrides; bulk.sensitive requires bulk; WebSshBulkMenu uses WebSshPolicy ──
+    $GLOBALS['wssh_cfg']['webssh.ability_roles'] = '{"bulk":"operator","bulk.sensitive":"operator","broadcast":"operator","share.rw":"operator","adhoc":"operator","break_glass":"operator"}';
+    $GLOBALS['wssh_cfg']['webssh.allow_bulk'] = false;
+    $GLOBALS['wssh_cfg']['webssh.allow_broadcast'] = false;
+    $GLOBALS['wssh_cfg']['webssh.allow_share_rw'] = false;
+    $GLOBALS['wssh_cfg']['webssh.allow_break_glass'] = false;
+    $adhocStore->save(['enabled' => false, 'allowed_cidrs' => '10.0.0.0/8', 'allowed_ports' => '22', 'allowed_roles' => 'admin,operator', 'require_reason' => false]);
+    $switchesWin = \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::allows($operator, 'bulk') === false
+        && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::allows($operator, 'bulk.sensitive') === false
+        && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::allows($operator, 'broadcast') === false
+        && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::allows($operator, 'share.rw') === false
+        && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::allows($operator, 'adhoc') === false
+        && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::allows($operator, 'break_glass') === false;
+    $GLOBALS['wssh_cfg']['webssh.allow_bulk'] = true;
+    $GLOBALS['wssh_cfg']['webssh.allow_broadcast'] = true;
+    $GLOBALS['wssh_cfg']['webssh.ability_roles'] = '{"bulk":"none","bulk.sensitive":"admin"}';
+    $sensRequiresBulk = \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::allows($admin, 'bulk.sensitive') === false;
+    $GLOBALS['wssh_auth_user'] = $admin;
+    $bulkMenu = new \LibreNMS\Plugins\WebSsh\Hooks\WebSshBulkMenu();
+    $menuObeysPolicy = $bulkMenu->authorize($admin) === false;
+    $GLOBALS['wssh_cfg']['webssh.ability_roles'] = '';
+    $GLOBALS['wssh_cfg']['webssh.allow_break_glass'] = true;
+    $adhocStore->save(['enabled' => true, 'allowed_cidrs' => '10.0.0.0/8', 'allowed_ports' => '22', 'allowed_roles' => 'admin,operator', 'require_reason' => false]);
+    itOk($switchesWin && $sensRequiresBulk && $menuObeysPolicy,
+        'Item 3: Global off switches defeat WEBSSH_ABILITY_ROLES overrides, bulk.sensitive requires bulk, WebSshBulkMenu honors WebSshPolicy');
+
+    // ── 12. v0.28.0 Item 4: Malformed WEBSSH_ABILITY_ROLES fails CLOSED (denies all abilities, logs error, shows warning on Settings) ──
+    $GLOBALS['wssh_logs'] = [];
+    $GLOBALS['wssh_cfg']['webssh.ability_roles'] = '{"bulk":"none",}';
+    $allDeniedOnMalformed = true;
+    foreach (array_keys(\LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::ABILITIES) as $ab) {
+        if (\LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::allows($admin, $ab) !== false) {
+            $allDeniedOnMalformed = false;
+        }
+    }
+    $malformedLogged = count(array_filter($GLOBALS['wssh_logs'], static fn (array $l): bool => $l['level'] === 'error')) > 0;
+    $settingsViewBad = $prefCtrl->index(new Request($admin), $prefs, $vault, $jumps, $templates);
+    $badStatus = $settingsViewBad['data']['abilityPolicyStatus'] ?? null;
+    $GLOBALS['wssh_cfg']['webssh.ability_roles'] = '{"bulk_typo":"admin"}';
+    $settingsViewUnk = $prefCtrl->index(new Request($admin), $prefs, $vault, $jumps, $templates);
+    $unkStatus = $settingsViewUnk['data']['abilityPolicyStatus'] ?? null;
+    $GLOBALS['wssh_cfg']['webssh.ability_roles'] = '';
+    $emptyKeepsDefaults = \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::allows($admin, 'connect') === true
+        && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::allows($admin, 'bulk') === true;
+    itOk($allDeniedOnMalformed && $malformedLogged && is_array($badStatus) && ($badStatus['valid'] ?? true) === false
+        && is_array($unkStatus) && in_array('bulk_typo', $unkStatus['unknown'] ?? [], true)
+        && $emptyKeepsDefaults,
+        'Item 4: Malformed WEBSSH_ABILITY_ROLES fails closed (denies all abilities, logs error, warns on Settings); unknown ability warns; empty keeps defaults');
+
+    // ── 13. v0.28.0 Item 7: Bulk break-glass notifies once per sensitive device after validation and forwards reason + break_glass ──
+    $GLOBALS['wssh_cfg']['webssh.require_second_person'] = true;
+    $GLOBALS['wssh_cfg']['webssh.allow_break_glass'] = true;
+    $sensitiveDev2 = new Device(21, 'core-rtr02', '10.20.1.2', 'ios', 0, '', [(object) ['id' => 5, 'name' => 'core-prod']]);
+    $GLOBALS['wssh_devices'][21] = $sensitiveDev2;
+    $GLOBALS['wssh_logs'] = [];
+    $GLOBALS['wssh_http_calls'] = [];
+    $GLOBALS['wssh_http_handler'] = static fn (string $m, string $u): HttpClientResponse => new HttpClientResponse(200, ['ok' => true, 'exit_code' => 0, 'stdout' => 'ok', 'stderr' => '', 'job_id' => 'j-bg', 'status' => 'running', 'total' => 2]);
+    $rBgJob = callCtrl(fn () => $bulkCtrl->startJob(new Request($admin, [
+        'device_ids' => [20, 21], 'command' => 'show version', 'username' => 'ops', 'password' => 'pw',
+        'break_glass' => true, 'break_glass_reason' => 'INC-777 outage',
+    ]), $resolver, $vault, $jumps));
+    $bgJobAlerts = count(array_filter($GLOBALS['wssh_logs'], static fn (array $l): bool => $l['level'] === 'critical' && str_contains($l['msg'], 'BREAK-GLASS')));
+    $bgJobPayload = $GLOBALS['wssh_http_calls'][0]['payload'] ?? [];
+
+    $GLOBALS['wssh_logs'] = [];
+    $GLOBALS['wssh_http_calls'] = [];
+    $rBgFailVal = callCtrl(fn () => $bulkCtrl->startJob(new Request($admin, [
+        'device_ids' => [20, 21], 'command' => 'show version', 'username' => 'ops', 'password' => '',
+        'break_glass' => true, 'break_glass_reason' => 'INC-779 outage',
+    ]), $resolver, $vault, $jumps));
+    $bgFailAlerts = count(array_filter($GLOBALS['wssh_logs'], static fn (array $l): bool => $l['level'] === 'critical' && str_contains($l['msg'], 'BREAK-GLASS')));
+
+    $GLOBALS['wssh_logs'] = [];
+    $GLOBALS['wssh_http_calls'] = [];
+    $rBgRun = callCtrl(fn () => $bulkCtrl->run(new Request($admin, [
+        'device_ids' => [20, 21], 'command' => 'show version', 'username' => 'ops', 'password' => 'pw',
+        'break_glass' => true, 'break_glass_reason' => 'INC-778 outage',
+    ]), $resolver, $vault, $jumps));
+    $bgRunAlerts = count(array_filter($GLOBALS['wssh_logs'], static fn (array $l): bool => $l['level'] === 'critical' && str_contains($l['msg'], 'BREAK-GLASS')));
+    $bgRunPayload = $GLOBALS['wssh_http_calls'][0]['payload'] ?? [];
+    $GLOBALS['wssh_cfg']['webssh.require_second_person'] = false;
+    itOk($rBgJob['status'] === 202 && $bgJobAlerts === 2 && ($bgJobPayload['break_glass'] ?? false) === true && str_contains((string) ($bgJobPayload['reason'] ?? ''), 'INC-777')
+        && $rBgFailVal['status'] === 422 && $bgFailAlerts === 0
+        && $rBgRun['status'] === 200 && $bgRunAlerts === 2 && ($bgRunPayload['break_glass'] ?? false) === true && str_contains((string) ($bgRunPayload['reason'] ?? ''), 'INC-778'),
+        'Item 7: Bulk startJob() and run() notify break-glass once per sensitive device after validation and forward reason + break_glass');
+
+    // ── 14. v0.28.0 Item 8: Quick Connect sensitive-device check fails CLOSED (503) on DB error, blocks WEBSSH_DEVICE_MAP & DNS matches, isSensitiveDevice fails closed ──
+    $GLOBALS['wssh_device_query_throw'] = true;
+    $GLOBALS['wssh_logs'] = [];
+    $rAdhocDbErr = callCtrl(fn () => $wsCtrl->adhocTicket(new Request($admin, ['host' => '10.10.1.50', 'port' => 22]), $adhocStore, $jumps, $vault));
+    $GLOBALS['wssh_device_query_throw'] = false;
+    $adhocErrLogged = count(array_filter($GLOBALS['wssh_logs'], static fn (array $l): bool => $l['level'] === 'error')) > 0;
+
+    $GLOBALS['wssh_cfg']['webssh.device_map'] = json_encode(['20' => ['host' => '10.50.9.9', 'port' => 22]]);
+    $rAdhocMapSens = callCtrl(fn () => $wsCtrl->adhocTicket(new Request($admin, ['host' => '10.50.9.9', 'port' => 22]), $adhocStore, $jumps, $vault));
+    $GLOBALS['wssh_cfg']['webssh.device_map'] = '{}';
+
+    $dnsSensDev = new Device(22, 'core-dns.corp.test', '', 'ios', 0, '', [(object) ['id' => 5, 'name' => 'core-prod']]);
+    $GLOBALS['wssh_devices'][22] = $dnsSensDev;
+    JumpHostStore::setDnsResolver(static fn (string $h): array => $h === 'core-dns.corp.test' ? ['10.50.8.8'] : []);
+    $rAdhocDnsSens = callCtrl(fn () => $wsCtrl->adhocTicket(new Request($admin, ['host' => '10.50.8.8', 'port' => 22]), $adhocStore, $jumps, $vault));
+    JumpHostStore::setDnsResolver(null);
+    unset($GLOBALS['wssh_devices'][22]);
+
+    $throwingDev = new class {
+        public int $device_id = 99;
+        public function __isset(string $name): bool { return $name === 'groups'; }
+        public function __get(string $name): mixed { throw new \RuntimeException('DB relation error'); }
+    };
+    $sensFailClosed = \LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore::isSensitiveDevice($throwingDev);
+    itOk($rAdhocDbErr['status'] === 503 && $adhocErrLogged
+        && $rAdhocMapSens['status'] === 403 && ! empty($rAdhocMapSens['payload']['sensitive_device'])
+        && $rAdhocDnsSens['status'] === 403 && ! empty($rAdhocDnsSens['payload']['sensitive_device'])
+        && $sensFailClosed === true,
+        'Item 8: Quick Connect refuses 503 on DB error, blocks WEBSSH_DEVICE_MAP & DNS sensitive matches (403), isSensitiveDevice fails closed');
+
+    // ── 15. v0.28.0 Item 9: Shared secret-redaction JSON fixture passes in PHP SnapshotStore::redactSecrets() ──
+    $redFixture = json_decode((string) file_get_contents($repoRoot.'/tests/fixtures/secret-redaction.json'), true);
+    $redPhpOk = is_array($redFixture) && count($redFixture) >= 10;
+    foreach ($redFixture as $tc) {
+        $got = \LibreNMS\Plugins\WebSsh\Services\SnapshotStore::redactSecrets((string) $tc['input']);
+        if ($got !== (string) $tc['expected']) {
+            $redPhpOk = false;
+            fwrite(STDERR, "PHP redact mismatch [{$tc['name']}]: got=".json_encode($got).' expected='.json_encode($tc['expected'])."\n");
+        }
+    }
+    itOk($redPhpOk, 'Item 9: SnapshotStore::redactSecrets matches all shared JSON fixture cases (RouterOS, Junos, Alcatel, Cisco)');
+
+    // ── 16. v0.28.0 Item 10: KeyVault transparently re-encrypts rotated keys & webssh:rekey-vault command rekeys all users ──
+    $origSec10 = $GLOBALS['wssh_cfg']['webssh.secret'];
+    $origPrev10 = $GLOBALS['wssh_cfg']['webssh.secret_previous'];
+    $secA = 'rotation-secret-A-0123456789abcdef01';
+    $secB = 'rotation-secret-B-fedcba987654321098';
+    $GLOBALS['wssh_users'] = [$admin->id => $admin, $operator->id => $operator];
+    $GLOBALS['wssh_cfg']['webssh.secret'] = $secA;
+    $GLOBALS['wssh_cfg']['webssh.secret_previous'] = '';
+    $sampleKeyPem = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmU=\n-----END OPENSSH PRIVATE KEY-----";
+    $storedK = $vault->store($operator, 'RotKey', $sampleKeyPem);
+    $storedKCmd = $vault->store($admin, 'CmdRotKey', $sampleKeyPem);
+    $GLOBALS['wssh_cfg']['webssh.secret'] = $secB;
+    $GLOBALS['wssh_cfg']['webssh.secret_previous'] = $secA;
+    $readRotated = $vault->retrievePlaintext($operator, $storedK['id']);
+    // Now run RekeyVaultCommand to re-encrypt admin's untouched key too.
+    $rekeyCmd = new \LibreNMS\Plugins\WebSsh\Console\RekeyVaultCommand();
+    $rekeyExit = $rekeyCmd->handle($vault);
+    $GLOBALS['wssh_cfg']['webssh.secret_previous'] = '';
+    $readAfterDropPrev = $vault->retrievePlaintext($operator, $storedK['id']);
+    $readCmdAfterDropPrev = $vault->retrievePlaintext($admin, $storedKCmd['id']);
+    $GLOBALS['wssh_cfg']['webssh.secret'] = $origSec10;
+    $GLOBALS['wssh_cfg']['webssh.secret_previous'] = $origPrev10;
+    itOk($readRotated === $sampleKeyPem && $readAfterDropPrev === $sampleKeyPem
+        && $rekeyExit === 0 && $readCmdAfterDropPrev === $sampleKeyPem
+        && count(array_filter($rekeyCmd->messages, static fn (string $m): bool => str_contains($m, 're-encrypted'))) === 1,
+        'Item 10: KeyVault re-encrypts keys on read after rotation and webssh:rekey-vault rekeys all users');
+
+    // ── 17. v0.28.0 Item 11: Personal jump host refuses unresolvable DNS and pins validated IP in ticket; admin jump host unchanged ──
+    $unresBlocked = false;
+    try {
+        JumpHostStore::assertUserJumpTargetSafe('unresolvable.invalid', 22, static fn (string $h): array => []);
+    } catch (\InvalidArgumentException) {
+        $unresBlocked = true;
+    }
+    $pinnedRes = JumpHostStore::assertUserJumpTargetSafe('bastion.corp.test', 22, static fn (string $h): array => ['10.88.1.5']);
+    $GLOBALS['wssh_cfg']['webssh.allow_user_jump_hosts'] = true;
+    $GLOBALS['wssh_cfg']['webssh.jump_hosts'] = json_encode(['corp' => ['name' => 'Admin Bastion', 'host' => 'admin-jump.corp.test', 'port' => 22, 'username' => 'ops']]);
+    JumpHostStore::setDnsResolver(static fn (string $h): array => $h === 'bastion.corp.test' ? ['10.88.1.5'] : []);
+    $hostJump = $jumps->store($operator, ['name' => 'Corp Bastion', 'host' => 'bastion.corp.test', 'port' => 22, 'username' => 'ops']);
+    $rPinnedTkt = callCtrl(fn () => $devCtrl->ticket($normalDev, new Request($operator, ['jump_id' => $hostJump['id']]), $resolver));
+    $rAdminJumpTkt = callCtrl(fn () => $devCtrl->ticket($normalDev, new Request($operator, ['jump_id' => 'global:corp']), $resolver));
+    JumpHostStore::setDnsResolver(null);
+    $GLOBALS['wssh_cfg']['webssh.allow_user_jump_hosts'] = false;
+    $GLOBALS['wssh_cfg']['webssh.jump_hosts'] = '{}';
+    $decodedPin = ($rPinnedTkt['status'] === 200 && ! empty($rPinnedTkt['payload']['ticket']))
+        ? \LibreNMS\Plugins\WebSsh\Services\TicketSigner::verify((string) $rPinnedTkt['payload']['ticket'], (string) $GLOBALS['wssh_cfg']['webssh.secret'])
+        : null;
+    $decodedAdminJump = ($rAdminJumpTkt['status'] === 200 && ! empty($rAdminJumpTkt['payload']['ticket']))
+        ? \LibreNMS\Plugins\WebSsh\Services\TicketSigner::verify((string) $rAdminJumpTkt['payload']['ticket'], (string) $GLOBALS['wssh_cfg']['webssh.secret'])
+        : null;
+    itOk($unresBlocked && $pinnedRes === '10.88.1.5'
+        && is_array($decodedPin)
+        && ($decodedPin['jump']['host'] ?? '') === '10.88.1.5'
+        && ($decodedPin['jump']['display_host'] ?? '') === 'bastion.corp.test'
+        && is_array($decodedAdminJump)
+        && ($decodedAdminJump['jump']['host'] ?? '') === 'admin-jump.corp.test',
+        'Item 11: Personal jump host refuses unresolvable DNS and pins validated IP in ticket while admin jump hosts remain unchanged');
+
+    // ── 18. v0.28.0 Item 12: AuditLogReader merges DB + newer JSONL rows without duplicates ──
+    $oldEvt = ['event' => 'session_end', 'session_id' => '11111111-1111-1111-1111-111111111111', 'uid' => 1, 'user' => 'netadmin', 'device_id' => 10, 'hostname' => 'sw1', 'host' => '10.0.0.1', 'port' => 22, 'started_at' => '2026-01-01T10:00:00Z', 'duration_s' => 10];
+    $newEvt = ['event' => 'session_end', 'session_id' => '22222222-2222-2222-2222-222222222222', 'uid' => 1, 'user' => 'netadmin', 'device_id' => 10, 'hostname' => 'sw1', 'host' => '10.0.0.1', 'port' => 22, 'started_at' => '2026-01-02T10:00:00Z', 'duration_s' => 20];
+    file_put_contents($auditDir.'/audit.jsonl', json_encode($oldEvt)."\n".json_encode($newEvt)."\n");
+    $GLOBALS['wssh_tables']['webssh_audit_events'] = true;
+    $GLOBALS['wssh_db_audit_rows'] = [$oldEvt];
+    \LibreNMS\Plugins\WebSsh\Services\AuditDbStore::resetCache();
+    $mergedAudit = (new AuditLogReader())->recent(null, 10, $admin, 'sessions');
+    $GLOBALS['wssh_tables']['webssh_audit_events'] = false;
+    $GLOBALS['wssh_db_audit_rows'] = [];
+    \LibreNMS\Plugins\WebSsh\Services\AuditDbStore::resetCache();
+    itOk(count($mergedAudit) === 2
+        && ($mergedAudit[0]['session_id'] ?? '') === '22222222-2222-2222-2222-222222222222'
+        && ($mergedAudit[1]['session_id'] ?? '') === '11111111-1111-1111-1111-111111111111',
+        'Item 12: AuditLogReader::recent() merges DB + newer JSONL events newest-first without duplicates');
 
     // Cleanup temp directory.
     foreach (glob($tmpBase.'/*/*') ?: [] as $f) { @unlink($f); }

@@ -703,7 +703,7 @@
 <script src="{{ route('webssh.asset', ['file' => 'xterm-addon-search.min.js']) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'webssh-common.js']) }}?v=0.16.0"></script>
 <script src="{{ route('webssh.asset', ['file' => 'webssh-core.js']) }}?v=0.19.0"></script>
-<script src="{{ route('webssh.asset', ['file' => 'webssh-terminal.js']) }}?v=0.27.0"></script>
+<script src="{{ route('webssh.asset', ['file' => 'webssh-terminal.js']) }}?v=0.28.0"></script>
 <script>
 (function () {
     'use strict';
@@ -859,7 +859,6 @@
     let copyOnSelect = serverSettings.copy_on_select !== false;
     let dangerGuard = serverSettings.danger_guard !== false;
     let currentTheme = THEME_PALETTES[serverSettings.theme] ? serverSettings.theme : 'tokyo-night';
-    const DANGER_CMD_RE = WSSH.DANGER_RE;
 
     let term = null;
     let fitAddon = null;
@@ -1602,10 +1601,20 @@
             }
             const text = await navigator.clipboard.readText();
             if (text) {
-                if (dangerGuard && DANGER_CMD_RE.test(text) && !window.confirm('SAFETY GUARD: Clipboard contains a potentially destructive command:\n\n' + text.slice(0, 240) + '\n\nPaste into ' + activeSession.hostname + '?')) {
+                if (!window.WebSshTerminal.confirmSafePaste(text, dangerGuard, activeSession)) {
                     return;
                 }
-                activeSession.ws.send(JSON.stringify({ type: 'input', data: text }));
+                window.WebSshTerminal.handleTerminalData(text, {
+                    session: activeSession,
+                    bufKey: 'lineBuf',
+                    dangerGuard,
+                    targetLabel: () => activeSession.hostname,
+                    sendData: (payload) => {
+                        if (activeSession && activeSession.ws && activeSession.ws.readyState === WebSocket.OPEN) {
+                            activeSession.ws.send(JSON.stringify({ type: 'input', data: payload }));
+                        }
+                    },
+                });
                 activeSession.term.focus();
             }
         } catch (e) {

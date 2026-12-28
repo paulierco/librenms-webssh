@@ -124,12 +124,19 @@ final class WebSshBulkController
         ]);
     }
 
-    public function run(
+    /**
+     * Shared validation and preparation for both synchronous run() and async startJob()
+     * so permission, policy, jump-host, sensitive-device, and break-glass logic never diverge.
+     *
+     * @return array<string, mixed>|JsonResponse
+     */
+    private function prepareBulkExecution(
         Request $request,
         TargetResolver $resolver,
         KeyVault $vault,
-        JumpHostStore $jumps
-    ): JsonResponse {
+        JumpHostStore $jumps,
+        bool $requireResolvableTarget
+    ): array|JsonResponse {
         $user = $request->user();
         abort_unless(
             WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($user, 'bulk'),
@@ -146,7 +153,7 @@ final class WebSshBulkController
         if ($command === '' || strlen($command) > 1024) {
             return response()->json(['error' => 'Enter a command to execute (1–1024 characters).'], 422);
         }
-        // Enforce role command policy guardrail in Bulk Runner too (fail-closed on invalid policy).
+        // Enforce role command policy guardrail in Bulk Runner (fail-closed on invalid policy).
         $cmdPolicy = WebSshPolicy::commandPolicyFor($user);
         $cmdVerdict = WebSshPolicy::evaluateCommand($command, $cmdPolicy);
         if (! $cmdVerdict['allowed']) {
@@ -189,7 +196,6 @@ final class WebSshBulkController
             }
             $sealedKey = KeyVault::sealForProxy($plain, $secret, $batchJti);
         }
-
         if ($password === '' && $privateKey === '' && $sealedKey === '') {
             return response()->json(['error' => 'Provide a password, saved key, or private key.'], 422);
         }
@@ -203,18 +209,20 @@ final class WebSshBulkController
             $jScope = ($jh['scope'] ?? 'user') === 'global' ? 'global' : 'user';
             if ($jScope === 'user') {
                 try {
-                    JumpHostStore::assertUserJumpTargetSafe($jh['host'], (int) $jh['port']);
+                    $pinnedIp = JumpHostStore::assertUserJumpTargetSafe($jh['host'], (int) $jh['port']);
                 } catch (\InvalidArgumentException $e) {
                     return response()->json(['error' => $e->getMessage()], 422);
                 }
+                $jumpClaim = ['host' => $pinnedIp, 'display_host' => $jh['host'], 'port' => $jh['port'], 'scope' => $jScope];
+            } else {
+                $jumpClaim = ['host' => $jh['host'], 'port' => $jh['port'], 'scope' => $jScope];
             }
-            $jumpClaim = ['host' => $jh['host'], 'port' => $jh['port'], 'scope' => $jScope];
         }
 
-        $proxyUrl = (string) config('webssh.proxy_internal_url', 'http://127.0.0.1:8765');
-        $internalToken = TicketSigner::internalToken();
-        $results = [];
+        $unresolvableResults = [];
         $jobs = [];
+        $targets = [];
+        $targetDevices = [];
         $sensitiveBlocked = [];
         $sensitiveDevs = [];
 
@@ -231,7 +239,7 @@ final class WebSshBulkController
             }
             $target = $resolver->resolve($dev);
             if ($target === null) {
-                $results[] = [
+                $unresolvableResults[] = [
                     'device_id' => (int) $dev->device_id,
                     'hostname' => (string) $dev->hostname,
                     'host' => '',
@@ -245,19 +253,32 @@ final class WebSshBulkController
                 continue;
             }
             $jobs[] = ['device' => $dev, 'target' => $target];
+            $targetDevices[] = $dev;
+            $targets[] = [
+                'device_id' => (int) $dev->device_id,
+                'hostname' => (string) $dev->hostname,
+                'os' => (string) ($dev->os ?? ''),
+                'host' => $target['host'],
+                'port' => $target['port'],
+                'legacy' => $legacy || ! empty($target['legacy']),
+                'initCommand' => $autoDisablePaging ? SessionInitProfiles::resolve($dev->os ?? null) : '',
+            ];
         }
+
         if ($sensitiveBlocked !== []) {
             return response()->json([
                 'error' => 'Sensitive-group device(s) require the bulk.sensitive permission: '.implode(', ', $sensitiveBlocked),
                 'sensitive_devices' => $sensitiveBlocked,
             ], 403);
         }
+
         $reason = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', (string) $request->input('reason', '')));
         if (strlen($reason) > 120) {
             $reason = substr($reason, 0, 120);
         }
         $allowTofu = WebSshPolicy::allows($user, 'trust_hostkey')
             && filter_var($request->input('allow_tofu', false), FILTER_VALIDATE_BOOLEAN);
+        $breakGlass = false;
 
         if ($sensitiveDevs !== []) {
             if (config('webssh.require_second_person', false)) {
@@ -269,10 +290,8 @@ final class WebSshBulkController
                         'sensitive_device' => true,
                     ], 422);
                 }
+                $breakGlass = true;
                 $reason = substr('[BULK BREAK-GLASS] '.$bgReason, 0, 120);
-                foreach ($sensitiveDevs as $sDev) {
-                    ChangeApprovalStore::notifyBreakGlass($sDev, $user, $reason);
-                }
             } else {
                 if (! ChangeApprovalStore::reasonMatchesPattern($reason)) {
                     return response()->json([
@@ -282,6 +301,74 @@ final class WebSshBulkController
                 }
             }
         }
+
+        if ($requireResolvableTarget && $targets === []) {
+            return response()->json(['error' => 'No accessible resolvable devices selected.'], 422);
+        }
+
+        // Notify once per sensitive device ONLY after ALL validation has passed.
+        if ($breakGlass) {
+            foreach ($sensitiveDevs as $sDev) {
+                ChangeApprovalStore::notifyBreakGlass($sDev, $user, $reason);
+            }
+        }
+
+        return [
+            'user' => $user,
+            'command' => $command,
+            'cmdPolicy' => $cmdPolicy,
+            'username' => $username,
+            'password' => $password,
+            'privateKey' => $privateKey,
+            'sealedKey' => $sealedKey,
+            'batchJti' => $batchJti,
+            'passphrase' => $passphrase,
+            'legacy' => $legacy,
+            'jumpClaim' => $jumpClaim,
+            'execMode' => $execMode,
+            'autoDisablePaging' => $autoDisablePaging,
+            'allowTofu' => $allowTofu,
+            'reason' => $reason,
+            'breakGlass' => $breakGlass,
+            'jobs' => $jobs,
+            'targets' => $targets,
+            'targetDevices' => $targetDevices,
+            'unresolvableResults' => $unresolvableResults,
+        ];
+    }
+
+    public function run(
+        Request $request,
+        TargetResolver $resolver,
+        KeyVault $vault,
+        JumpHostStore $jumps
+    ): JsonResponse {
+        $prep = $this->prepareBulkExecution($request, $resolver, $vault, $jumps, false);
+        if ($prep instanceof JsonResponse) {
+            return $prep;
+        }
+
+        $user = $prep['user'];
+        $command = $prep['command'];
+        $cmdPolicy = $prep['cmdPolicy'];
+        $username = $prep['username'];
+        $password = $prep['password'];
+        $privateKey = $prep['privateKey'];
+        $sealedKey = $prep['sealedKey'];
+        $batchJti = $prep['batchJti'];
+        $passphrase = $prep['passphrase'];
+        $legacy = $prep['legacy'];
+        $jumpClaim = $prep['jumpClaim'];
+        $execMode = $prep['execMode'];
+        $autoDisablePaging = $prep['autoDisablePaging'];
+        $allowTofu = $prep['allowTofu'];
+        $reason = $prep['reason'];
+        $breakGlass = $prep['breakGlass'];
+        $jobs = $prep['jobs'];
+        $results = $prep['unresolvableResults'];
+
+        $proxyUrl = (string) config('webssh.proxy_internal_url', 'http://127.0.0.1:8765');
+        $internalToken = TicketSigner::internalToken();
 
         // Run first device as a canary before parallel batches to prevent RADIUS/TACACS+ account lockouts.
         $concurrency = max(1, min(20, (int) config('webssh.bulk_concurrency', 10)));
@@ -338,6 +425,7 @@ final class WebSshBulkController
                 $cmdPolicy,
                 $allowTofu,
                 $reason,
+                $breakGlass,
                 $jumpClaim,
                 $execMode,
                 $autoDisablePaging,
@@ -370,6 +458,7 @@ final class WebSshBulkController
                             'cmd_policy' => $cmdPolicy,
                             'allowTofu' => $allowTofu,
                             'reason' => $reason,
+                            'break_glass' => $breakGlass,
                             'timeoutMs' => $proxyTimeoutMs,
                             'jump' => $jumpClaim,
                             'jumpAuth' => ['sameAsTarget' => true],
@@ -397,6 +486,7 @@ final class WebSshBulkController
                         'hostname' => (string) $dev->hostname,
                         'host' => $target['host'].':'.$target['port'],
                         'ok' => $ok,
+                        'status' => (string) ($json['status'] ?? ($ok ? 'ok' : 'error')),
                         'exit_code' => $exitCode,
                         'stdout' => (string) ($json['stdout'] ?? ''),
                         'stderr' => (string) ($json['stderr'] ?? ($resp->ok() ? '' : 'Proxy error HTTP '.$resp->status())),
@@ -410,6 +500,7 @@ final class WebSshBulkController
                         'hostname' => (string) $dev->hostname,
                         'host' => $target['host'].':'.$target['port'],
                         'ok' => false,
+                        'status' => 'error',
                         'exit_code' => null,
                         'stdout' => '',
                         'stderr' => 'Proxy unreachable: '.$errMsg,
@@ -458,149 +549,27 @@ final class WebSshBulkController
         KeyVault $vault,
         JumpHostStore $jumps
     ): JsonResponse {
-        $user = $request->user();
-        abort_unless(WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($user, 'bulk'), 403);
-
-        $rawIds = $request->input('device_ids', []);
-        if (! is_array($rawIds) || count($rawIds) === 0) {
-            return response()->json(['error' => 'Select at least one device.'], 422);
-        }
-        $deviceIds = array_slice(array_values(array_unique(array_map('intval', $rawIds))), 0, self::MAX_DEVICES);
-        $command = trim((string) $request->input('command', ''));
-        if ($command === '' || strlen($command) > 1024) {
-            return response()->json(['error' => 'Enter a command to execute (1–1024 characters).'], 422);
-        }
-        // Enforce role command policy guardrail in Bulk Runner too (fail-closed on invalid policy).
-        $cmdPolicy = WebSshPolicy::commandPolicyFor($user);
-        $cmdVerdict = WebSshPolicy::evaluateCommand($command, $cmdPolicy);
-        if (! $cmdVerdict['allowed']) {
-            return response()->json(['error' => 'Command blocked by role policy: '.($cmdVerdict['reason'] ?? 'not permitted')], 403);
-        }
-        $username = trim((string) $request->input('username', ''));
-        $password = (string) $request->input('password', '');
-        $privateKey = trim((string) $request->input('private_key', ''));
-        $savedKeyId = trim((string) $request->input('saved_key_id', ''));
-        $passphrase = (string) $request->input('passphrase', '');
-        $legacy = (bool) config('webssh.allow_legacy_crypto', false) && filter_var($request->input('legacy', false), FILTER_VALIDATE_BOOLEAN);
-        $jumpId = trim((string) $request->input('jump_id', ''));
-        $execMode = strtolower(trim((string) $request->input('exec_mode', 'auto')));
-        if (! in_array($execMode, ['auto', 'exec', 'shell'], true)) {
-            $execMode = 'auto';
-        }
-        $autoDisablePaging = $request->has('auto_disable_paging')
-            ? filter_var($request->input('auto_disable_paging'), FILTER_VALIDATE_BOOLEAN)
-            : true;
-        if ($username === '') {
-            return response()->json(['error' => 'SSH username is required.'], 422);
+        $prep = $this->prepareBulkExecution($request, $resolver, $vault, $jumps, true);
+        if ($prep instanceof JsonResponse) {
+            return $prep;
         }
 
-        $secret = (string) config('webssh.secret', '');
-        $batchJti = 'bulk-'.bin2hex(random_bytes(8));
-        $sealedKey = '';
-        if ($savedKeyId !== '') {
-            if (! config('webssh.allow_saved_keys', true)) {
-                return response()->json(['error' => 'Saved SSH keys are disabled.'], 403);
-            }
-            try {
-                $plain = $vault->retrievePlaintext($user, $savedKeyId);
-            } catch (RuntimeException $e) {
-                return response()->json(['error' => $e->getMessage()], 422);
-            }
-            if ($plain === null) {
-                return response()->json(['error' => 'Saved SSH key not found.'], 404);
-            }
-            $sealedKey = KeyVault::sealForProxy($plain, $secret, $batchJti);
-        }
-        if ($password === '' && $privateKey === '' && $sealedKey === '') {
-            return response()->json(['error' => 'Provide a password, saved key, or private key.'], 422);
-        }
-
-        $jumpClaim = null;
-        if ($jumpId !== '') {
-            $jh = $jumps->findForUser($user, $jumpId);
-            if ($jh === null) {
-                return response()->json(['error' => 'Selected jump host not found.'], 404);
-            }
-            $jScope = ($jh['scope'] ?? 'user') === 'global' ? 'global' : 'user';
-            if ($jScope === 'user') {
-                try {
-                    JumpHostStore::assertUserJumpTargetSafe($jh['host'], (int) $jh['port']);
-                } catch (\InvalidArgumentException $e) {
-                    return response()->json(['error' => $e->getMessage()], 422);
-                }
-            }
-            $jumpClaim = ['host' => $jh['host'], 'port' => $jh['port'], 'scope' => $jScope];
-        }
-
-        $targets = [];
-        $targetDevices = [];
-        $sensitiveBlocked = [];
-        $sensitiveDevs = [];
-        foreach (Device::query()->whereIn('device_id', $deviceIds)->where('disabled', 0)->orderBy('hostname')->get() as $dev) {
-            if (! Gate::allows('view', $dev)) {
-                continue;
-            }
-            if (ChangeApprovalStore::isSensitiveDevice($dev)) {
-                $sensitiveDevs[] = $dev;
-                if (! WebSshPolicy::allows($user, 'bulk.sensitive')) {
-                    $sensitiveBlocked[] = (string) $dev->hostname;
-                    continue;
-                }
-            }
-            $t = $resolver->resolve($dev);
-            if ($t === null) {
-                continue;
-            }
-            $targetDevices[] = $dev;
-            $targets[] = [
-                'device_id' => (int) $dev->device_id,
-                'hostname' => (string) $dev->hostname,
-                'os' => (string) ($dev->os ?? ''),
-                'host' => $t['host'],
-                'port' => $t['port'],
-                'legacy' => $legacy || ! empty($t['legacy']),
-                'initCommand' => $autoDisablePaging ? SessionInitProfiles::resolve($dev->os ?? null) : '',
-            ];
-        }
-        if ($sensitiveBlocked !== []) {
-            return response()->json([
-                'error' => 'Sensitive-group device(s) require the bulk.sensitive permission: '.implode(', ', $sensitiveBlocked),
-                'sensitive_devices' => $sensitiveBlocked,
-            ], 403);
-        }
-        $reason = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', (string) $request->input('reason', '')));
-        if (strlen($reason) > 120) {
-            $reason = substr($reason, 0, 120);
-        }
-        $allowTofu = WebSshPolicy::allows($user, 'trust_hostkey')
-            && filter_var($request->input('allow_tofu', false), FILTER_VALIDATE_BOOLEAN);
-
-        if ($sensitiveDevs !== []) {
-            if (config('webssh.require_second_person', false)) {
-                $wantBg = filter_var($request->input('break_glass', false), FILTER_VALIDATE_BOOLEAN);
-                $bgReason = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', (string) $request->input('break_glass_reason', '')));
-                if (! $wantBg || ! WebSshPolicy::allows($user, 'break_glass') || $bgReason === '') {
-                    return response()->json([
-                        'error' => 'Second-person approval (WEBSSH_REQUIRE_SECOND_PERSON) is active: sensitive-group devices cannot be targeted in Bulk Runner without an individual interactive approval.',
-                        'sensitive_device' => true,
-                    ], 422);
-                }
-                $reason = substr('[BULK BREAK-GLASS] '.$bgReason, 0, 120);
-                foreach ($sensitiveDevs as $sDev) {
-                    ChangeApprovalStore::notifyBreakGlass($sDev, $user, $reason);
-                }
-            } else {
-                if (! ChangeApprovalStore::reasonMatchesPattern($reason)) {
-                    return response()->json([
-                        'error' => 'Sensitive-group device(s) selected. Provide a reason matching '.config('webssh.sensitive_reason_pattern', '^CHG-\d+').'.',
-                        'sensitive_device' => true,
-                    ], 422);
-                }
-            }
-        }
-        if ($targets === []) {
-            return response()->json(['error' => 'No accessible resolvable devices selected.'], 422);
-        }
+        $user = $prep['user'];
+        $command = $prep['command'];
+        $cmdPolicy = $prep['cmdPolicy'];
+        $username = $prep['username'];
+        $password = $prep['password'];
+        $privateKey = $prep['privateKey'];
+        $sealedKey = $prep['sealedKey'];
+        $batchJti = $prep['batchJti'];
+        $passphrase = $prep['passphrase'];
+        $jumpClaim = $prep['jumpClaim'];
+        $execMode = $prep['execMode'];
+        $allowTofu = $prep['allowTofu'];
+        $reason = $prep['reason'];
+        $breakGlass = $prep['breakGlass'];
+        $targets = $prep['targets'];
+        $targetDevices = $prep['targetDevices'];
 
         $concurrency = max(1, min(20, (int) config('webssh.bulk_concurrency', 10)));
         $bulkTimeout = max(5, min(30, (int) config('webssh.bulk_timeout_seconds', 15)));
@@ -624,6 +593,7 @@ final class WebSshBulkController
                     'cmd_policy' => $cmdPolicy,
                     'allowTofu' => $allowTofu,
                     'reason' => $reason,
+                    'break_glass' => $breakGlass,
                     'mode' => $execMode,
                     'jump' => $jumpClaim,
                     'jumpAuth' => ['sameAsTarget' => true],

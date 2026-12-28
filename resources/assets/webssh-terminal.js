@@ -28,22 +28,56 @@
         } catch (_) {}
     }
 
-    function confirmSafePaste(text, dangerGuard) {
+    function stripTerminalEscapes(str) {
+        return String(str || '')
+            .replace(/\u001b\[20[01]~/g, '')
+            .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '')
+            .replace(/\u001bO[A-Za-z]/g, '')
+            .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, '');
+    }
+
+    function normalizePasteCompare(str) {
+        return stripTerminalEscapes(str).replace(/\r\n?/g, '\n');
+    }
+
+    function consumePasteConfirmation(session, cleanedText) {
+        if (!session || !session._pasteConfirmed) return false;
+        const rec = session._pasteConfirmed;
+        if (Date.now() - rec.at > 2000) {
+            session._pasteConfirmed = null;
+            return false;
+        }
+        if (rec.text === normalizePasteCompare(cleanedText)) {
+            session._pasteConfirmed = null;
+            return true;
+        }
+        return false;
+    }
+
+    function confirmSafePaste(text, dangerGuard, session) {
         const str = String(text || '');
         const lines = str.split(/\r?\n/);
         if (dangerGuard && getDangerRe().test(str)) {
-            return root.confirm(
+            const ok = root.confirm(
                 'WARNING: Pasted text contains a potentially destructive command (' + lines.length + ' lines).\n\nPreview:\n'
                 + lines.slice(0, 4).join('\n')
                 + '\n\nPaste anyway?'
             );
+            if (ok && session) {
+                session._pasteConfirmed = { text: normalizePasteCompare(str), at: Date.now() };
+            }
+            return ok;
         }
         if (lines.length > 5 || str.length > 500) {
-            return root.confirm(
+            const ok = root.confirm(
                 'Large multi-line paste (' + lines.length + ' lines, ' + str.length + ' chars).\n\nPreview:\n'
                 + lines.slice(0, 4).join('\n')
                 + '\n…\n\nPaste into terminal?'
             );
+            if (ok && session) {
+                session._pasteConfirmed = { text: normalizePasteCompare(str), at: Date.now() };
+            }
+            return ok;
         }
         return true;
     }
@@ -76,16 +110,30 @@
             session[bufKey] = String(session[bufKey] || '').slice(0, -1);
         } else if (data === '\x03' || data === '\x15') {
             session[bufKey] = '';
-        } else if (data.length === 1 && data >= ' ' && data <= '~') {
-            session[bufKey] = (String(session[bufKey] || '') + data).slice(-300);
-        } else if (data.includes('\n') || data.includes('\r')) {
-            if (dangerGuard && dangerRe.test(data)) {
-                const label = typeof opts.targetLabel === 'function' ? opts.targetLabel() : (opts.targetLabel || 'device');
-                if (!root.confirm('SAFETY GUARD: Pasted text contains a potentially destructive command. Send to ' + label + '?')) {
-                    return false;
+        } else {
+            const cleaned = stripTerminalEscapes(data);
+            const alreadyConfirmed = consumePasteConfirmation(session, cleaned);
+            if (cleaned.includes('\n') || cleaned.includes('\r')) {
+                const combined = String(session[bufKey] || '') + cleaned;
+                if (!alreadyConfirmed && dangerGuard && dangerRe.test(combined)) {
+                    const label = typeof opts.targetLabel === 'function' ? opts.targetLabel() : (opts.targetLabel || 'device');
+                    if (!root.confirm('SAFETY GUARD: Pasted text contains a potentially destructive command. Send to ' + label + '?')) {
+                        if (String(session[bufKey] || '').trim() && typeof sendData === 'function') {
+                            sendData('\x03');
+                        }
+                        session[bufKey] = '';
+                        return false;
+                    }
+                }
+                const trailing = cleaned.split(/[\r\n]/).pop() || '';
+                const trailingPrintable = trailing.replace(/[^\x20-\x7e]/g, '');
+                session[bufKey] = alreadyConfirmed ? '' : trailingPrintable.slice(-300);
+            } else if (!alreadyConfirmed) {
+                const printable = cleaned.replace(/[^\x20-\x7e]/g, '');
+                if (printable.length > 0) {
+                    session[bufKey] = (String(session[bufKey] || '') + printable).slice(-300);
                 }
             }
-            session[bufKey] = '';
         }
 
         if (typeof sendData === 'function') sendData(data);

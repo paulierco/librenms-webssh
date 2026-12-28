@@ -553,7 +553,7 @@
 <script src="{{ route('webssh.asset', ['file' => 'xterm-addon-search.min.js']) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'webssh-common.js']) }}?v=0.16.0"></script>
 <script src="{{ route('webssh.asset', ['file' => 'webssh-core.js']) }}?v=0.19.0"></script>
-<script src="{{ route('webssh.asset', ['file' => 'webssh-terminal.js']) }}?v=0.27.0"></script>
+<script src="{{ route('webssh.asset', ['file' => 'webssh-terminal.js']) }}?v=0.28.0"></script>
 <script>
 (function () {
     'use strict';
@@ -613,7 +613,7 @@
         try { localStorage.setItem('webssh_cmd_history', JSON.stringify(cmdHistory)); } catch {}
     }
     const playBellChime = () => window.WebSshTerminal.playBellChime();
-    const confirmSafePaste = (text) => window.WebSshTerminal.confirmSafePaste(text, dangerGuard);
+    const confirmSafePaste = (text, s) => window.WebSshTerminal.confirmSafePaste(text, dangerGuard, s);
     const themeKey = String(serverSettings.theme || 'iterm2-dark');
     const activeTheme = (themeKey === 'custom' && customThemeData) ? customThemeData : (THEME_PALETTES[themeKey] || THEME_PALETTES['iterm2-dark']);
 
@@ -2285,20 +2285,30 @@
         try {
             const text = await navigator.clipboard.readText();
             if (!text) return;
-            if (!confirmSafePaste(text)) return;
-            s.ws.send(JSON.stringify({ type: 'input', data: text }));
+            if (!confirmSafePaste(text, s)) return;
+            window.WebSshTerminal.handleTerminalData(text, {
+                session: s,
+                bufKey: 'cmdBuf',
+                dangerGuard,
+                targetLabel: () => (s.customLabel || s.device.hostname),
+                sendData: (payload) => {
+                    if (s.state === 'connected' && s.ws && s.ws.readyState === WebSocket.OPEN) {
+                        s.ws.send(JSON.stringify({ type: 'input', data: payload }));
+                    }
+                },
+            });
             s.term.focus();
         } catch (_) {
             showToast('Clipboard permission denied.');
         }
     });
 
-    // Guard direct browser paste into terminal viewport for large multi-line pastes
+    // Guard direct browser paste into terminal viewport for large multi-line or dangerous pastes
     viewportEl.addEventListener('paste', (e) => {
         const text = e.clipboardData ? e.clipboardData.getData('text') : '';
         if (!text) return;
         const lines = text.split(/\r?\n/);
-        if ((lines.length > 5 || text.length > 500 || (dangerGuard && DANGER_RE.test(text))) && !confirmSafePaste(text)) {
+        if ((lines.length > 5 || text.length > 500 || (dangerGuard && DANGER_RE.test(text))) && !confirmSafePaste(text, getActive())) {
             e.preventDefault();
             e.stopPropagation();
         }

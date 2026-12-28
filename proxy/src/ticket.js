@@ -15,7 +15,7 @@ export function signTicket(payload, secret) {
  * Unseal an AES-256-GCM key envelope created by PHP KeyVault::sealForProxy().
  * Bound strictly to the ticket's single-use jti via AAD.
  */
-export function unsealKey(sealedBlob, secret, jti) {
+export function unsealKey(sealedBlob, secret, jti, previousSecret = '') {
   if (typeof sealedBlob !== 'string' || typeof secret !== 'string' || secret.length < 32 || !jti) {
     throw new Error('Invalid sealed key envelope');
   }
@@ -29,11 +29,22 @@ export function unsealKey(sealedBlob, secret, jti) {
   if (iv.length !== 12 || tag.length !== 16 || ciphertext.length === 0) {
     throw new Error('Invalid sealed key parameters');
   }
-  const key = crypto.createHmac('sha256', secret).update('webssh-sealed-key-v1').digest();
-  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
-  decipher.setAAD(Buffer.from(String(jti), 'utf8'));
-  decipher.setAuthTag(tag);
-  return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+  const tryDecrypt = (sec) => {
+    const key = crypto.createHmac('sha256', sec).update('webssh-sealed-key-v1').digest();
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAAD(Buffer.from(String(jti), 'utf8'));
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+  };
+  try {
+    return tryDecrypt(secret);
+  } catch (err) {
+    const prev = typeof previousSecret === 'string' ? previousSecret : '';
+    if (prev.length >= 32 && prev !== secret) {
+      return tryDecrypt(prev);
+    }
+    throw err;
+  }
 }
 
 export class ReplayGuard {
@@ -213,6 +224,9 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
     }
     jump = {
       host: payload.jump.host,
+      display_host: typeof payload.jump.display_host === 'string' && payload.jump.display_host.trim()
+        ? payload.jump.display_host.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 253)
+        : undefined,
       port: jPort,
       scope: payload.jump.scope === 'global' ? 'global' : (payload.jump.scope === 'user' ? 'user' : ''),
     };

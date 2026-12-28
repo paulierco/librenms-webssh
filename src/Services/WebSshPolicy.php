@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace LibreNMS\Plugins\WebSsh\Services;
 
+use Illuminate\Support\Facades\Log;
+use Throwable;
+
 /**
  * Central capability policy for LibreNMS WebSSH (Issues #7 & #12).
  *
@@ -41,10 +44,35 @@ final class WebSshPolicy
             return false;
         }
 
-        $overrides = self::parseJsonMap((string) config('webssh.ability_roles', ''));
+        $parsed = self::inspectAbilityRoles();
+        if (! $parsed['valid']) {
+            return false;
+        }
+
+        // Global off switches ALWAYS take precedence over WEBSSH_ABILITY_ROLES overrides.
         if ($ability === 'break_glass' && ! (bool) config('webssh.allow_break_glass', false)) {
             return false;
         }
+        if (($ability === 'bulk' || $ability === 'bulk.sensitive') && ! (bool) config('webssh.allow_bulk', true)) {
+            return false;
+        }
+        if ($ability === 'bulk.sensitive' && ! self::allows($user, 'bulk')) {
+            return false;
+        }
+        if ($ability === 'broadcast' && ! (bool) config('webssh.allow_broadcast', true)) {
+            return false;
+        }
+        if ($ability === 'share.rw' && ! (bool) config('webssh.allow_share_rw', false)) {
+            return false;
+        }
+        if ($ability === 'adhoc') {
+            $adhocPol = (function_exists('app') ? app(AdhocPolicyStore::class) : new AdhocPolicyStore())->get();
+            if (empty($adhocPol['enabled'])) {
+                return false;
+            }
+        }
+
+        $overrides = $parsed['overrides'];
         if (array_key_exists($ability, $overrides)) {
             $spec = $overrides[$ability];
             if ($spec === false || $spec === 'none' || $spec === '') {
@@ -78,6 +106,47 @@ final class WebSshPolicy
     }
 
     /**
+     * Parse and validate WEBSSH_ABILITY_ROLES.
+     * Non-empty malformed values fail CLOSED (valid=false -> every ability denied).
+     *
+     * @return array{valid:bool,overrides:array<string,mixed>,error:?string,unknown:list<string>}
+     */
+    public static function inspectAbilityRoles(?string $raw = null): array
+    {
+        $val = $raw !== null ? $raw : (string) config('webssh.ability_roles', '');
+        $trimmed = trim($val);
+        if ($trimmed === '') {
+            return ['valid' => true, 'overrides' => [], 'error' => null, 'unknown' => []];
+        }
+        $decoded = json_decode($trimmed, true);
+        $isJsonObject = json_last_error() === JSON_ERROR_NONE
+            && is_array($decoded)
+            && str_starts_with($trimmed, '{')
+            && str_ends_with($trimmed, '}');
+        if (! $isJsonObject) {
+            $errMsg = 'WEBSSH_ABILITY_ROLES is not a valid JSON object; all WebSSH abilities are denied (fail-closed).';
+            try {
+                if (class_exists(Log::class)) {
+                    Log::error('[WebSSH] '.$errMsg, ['json_error' => json_last_error_msg()]);
+                }
+            } catch (Throwable) {
+            }
+
+            return ['valid' => false, 'overrides' => [], 'error' => $errMsg, 'unknown' => []];
+        }
+
+        $unknown = [];
+        foreach (array_keys($decoded) as $k) {
+            $keyStr = (string) $k;
+            if (! isset(self::ABILITIES[$keyStr])) {
+                $unknown[] = $keyStr;
+            }
+        }
+
+        return ['valid' => true, 'overrides' => $decoded, 'error' => null, 'unknown' => $unknown];
+    }
+
+    /**
      * Compact capability claim set embedded inside HMAC-signed SSH tickets
      * so librenms-webssh-proxy enforces abilities server-side too.
      *
@@ -102,10 +171,13 @@ final class WebSshPolicy
      */
     public static function matrixForUser(?object $user): array
     {
-        $overrides = self::parseJsonMap((string) config('webssh.ability_roles', ''));
+        $parsed = self::inspectAbilityRoles();
+        $overrides = $parsed['valid'] ? $parsed['overrides'] : [];
         $rows = [];
         foreach (self::ABILITIES as $ability => $label) {
-            if (array_key_exists($ability, $overrides)) {
+            if (! $parsed['valid']) {
+                $roles = 'invalid config (fail-closed)';
+            } elseif (array_key_exists($ability, $overrides)) {
                 $val = $overrides[$ability];
                 $roles = is_array($val) ? implode(', ', $val) : ((string) $val === '' ? 'disabled' : (string) $val);
             } else {
@@ -197,23 +269,129 @@ final class WebSshPolicy
         return null;
     }
 
-    /** Validate a regex using a ~ delimiter and reject PCRE-only inline flags like (?i) that fail in JS RegExp. */
+    /**
+     * Strictly validate a regex using an allowlist so PHP PCRE and JS RegExp have identical semantics.
+     * Permits ONLY escapes \b \B \d \D \s \S \w \W and escaped ASCII punctuation, and ONLY groups
+     * "(", "(?:", "(?=", "(?!". Rejects POSIX classes, possessive quantifiers, atomic groups, etc.
+     */
     public static function isValidCrossEngineRegex(string $pattern): bool
     {
-        if ($pattern === '' || strlen($pattern) > 256) {
+        $len = strlen($pattern);
+        if ($len === 0 || $len > 256) {
             return false;
         }
-        // Reject PCRE-only inline modifiers (?i), (?m), (?s), (?x), (?U), possessive quantifiers, and lookbehind quirks unsupported in JS.
-        if (preg_match('/\(\?[imsxUuJ-]+[:)]/', $pattern) === 1) {
+        $allowedEscapes = ['b', 'B', 'd', 'D', 's', 'S', 'w', 'W'];
+        $inClass = false;
+        $classFirst = false;
+        $prevWasQuantifier = false;
+
+        for ($i = 0; $i < $len; $i++) {
+            $ch = $pattern[$i];
+            $ord = ord($ch);
+            if ($ord < 0x20 || $ord === 0x7F) {
+                return false;
+            }
+
+            if ($inClass) {
+                if ($ch === '\\') {
+                    if ($i + 1 >= $len) {
+                        return false;
+                    }
+                    $next = $pattern[++$i];
+                    if (! in_array($next, $allowedEscapes, true) && ! self::isAsciiPunct($next)) {
+                        return false;
+                    }
+                    $classFirst = false;
+                    continue;
+                }
+                // Reject POSIX bracket expressions ([:space:], [.ch.], [=a=]) inside character classes.
+                if ($ch === '[' && $i + 1 < $len && in_array($pattern[$i + 1], [':', '.', '='], true)) {
+                    return false;
+                }
+                if ($ch === ']' && ! $classFirst) {
+                    $inClass = false;
+                    $prevWasQuantifier = false;
+                    continue;
+                }
+                $classFirst = false;
+                continue;
+            }
+
+            if ($ch === '\\') {
+                if ($i + 1 >= $len) {
+                    return false;
+                }
+                $next = $pattern[++$i];
+                if (! in_array($next, $allowedEscapes, true) && ! self::isAsciiPunct($next)) {
+                    return false;
+                }
+                $prevWasQuantifier = false;
+                continue;
+            }
+
+            if ($ch === '[') {
+                $inClass = true;
+                $classFirst = true;
+                if ($i + 1 < $len && $pattern[$i + 1] === '^') {
+                    $i++;
+                }
+                $prevWasQuantifier = false;
+                continue;
+            }
+
+            if ($ch === '(') {
+                if ($i + 1 < $len && $pattern[$i + 1] === '?') {
+                    if ($i + 2 >= $len) {
+                        return false;
+                    }
+                    $prefix = $pattern[$i + 1].$pattern[$i + 2];
+                    if (! in_array($prefix, ['?:', '?=', '?!'], true)) {
+                        return false;
+                    }
+                    $i += 2;
+                }
+                $prevWasQuantifier = false;
+                continue;
+            }
+
+            // Reject possessive quantifiers (*+, ++, ?+, {m,n}+).
+            if ($ch === '+' && $prevWasQuantifier) {
+                return false;
+            }
+
+            if ($ch === '*' || $ch === '+' || $ch === '?') {
+                $prevWasQuantifier = true;
+            } elseif ($ch === '}') {
+                $prevWasQuantifier = true;
+            } else {
+                $prevWasQuantifier = false;
+            }
+        }
+
+        if ($inClass) {
             return false;
         }
+
         $safe = str_replace('~', '\~', $pattern);
 
         return @preg_match('~'.$safe.'~i', '') !== false;
     }
 
+    private static function isAsciiPunct(string $ch): bool
+    {
+        if (strlen($ch) !== 1) {
+            return false;
+        }
+        $o = ord($ch);
+
+        return ($o >= 0x21 && $o <= 0x2F)
+            || ($o >= 0x3A && $o <= 0x40)
+            || ($o >= 0x5B && $o <= 0x60)
+            || ($o >= 0x7B && $o <= 0x7E);
+    }
+
     /**
-     * Evaluate a single command line (or multi-line block) against a resolved policy (used by Bulk Runner).
+     * Evaluate a command (or multi-line block) against a resolved policy (used by Bulk Runner).
      * Fails closed whenever the policy is flagged invalid.
      *
      * @param null|array{role:string,allow?:string,deny?:string,invalid?:bool,error?:string} $policy
@@ -227,41 +405,43 @@ final class WebSshPolicy
         if (! empty($policy['invalid'])) {
             return ['allowed' => false, 'reason' => (string) ($policy['error'] ?? 'Invalid command policy (fail-closed).')];
         }
-        $cmd = trim($command);
-        if ($cmd === '') {
+
+        $role = (string) ($policy['role'] ?? 'policy');
+        $norm = str_replace("\r\n", "\n", $command);
+
+        // Reject control characters (0x00-0x1F except \n, and 0x7F) before trimming.
+        if (preg_match('/[\x00-\x09\x0b-\x1f\x7f]/', $norm) === 1) {
+            return ['allowed' => false, 'reason' => 'control characters are not permitted under role "'.$role.'"'];
+        }
+        if (str_contains($norm, '?')) {
+            return ['allowed' => false, 'reason' => '"?" is not permitted under role "'.$role.'"'];
+        }
+        if (preg_match('/[;&`]|\|\||\$\(/', $norm) === 1) {
+            return ['allowed' => false, 'reason' => 'command chaining or substitution is not permitted under role "'.$role.'"'];
+        }
+
+        if (trim($norm) === '') {
             return ['allowed' => true];
         }
-        $role = (string) ($policy['role'] ?? 'policy');
+
         $hasAllow = isset($policy['allow']) && $policy['allow'] !== '';
         $hasDeny = isset($policy['deny']) && $policy['deny'] !== '';
 
-        if ($hasAllow && preg_match('/`|\$\(/', $cmd) === 1) {
-            return ['allowed' => false, 'reason' => 'command substitution is not permitted for role "'.$role.'"'];
-        }
-        if ($hasDeny) {
-            $safeDeny = str_replace('~', '\~', $policy['deny']);
-            $m = @preg_match('~'.$safeDeny.'~i', $cmd);
-            if ($m === false || $m === 1) {
-                return ['allowed' => false, 'reason' => 'matches deny rule for role "'.$role.'"'];
-            }
-        }
-
-        $segments = preg_split('/(?:\r?\n|;|&&|\|\|)/', $cmd) ?: [];
-        foreach ($segments as $rawSeg) {
-            $seg = trim($rawSeg);
-            if ($seg === '') {
+        foreach (explode("\n", $norm) as $rawLine) {
+            $line = trim($rawLine);
+            if ($line === '') {
                 continue;
             }
             if ($hasDeny) {
                 $safeDeny = str_replace('~', '\~', $policy['deny']);
-                $m = @preg_match('~'.$safeDeny.'~i', $seg);
+                $m = @preg_match('~'.$safeDeny.'~i', $line);
                 if ($m === false || $m === 1) {
                     return ['allowed' => false, 'reason' => 'matches deny rule for role "'.$role.'"'];
                 }
             }
             if ($hasAllow) {
                 $safeAllow = str_replace('~', '\~', $policy['allow']);
-                $m = @preg_match('~'.$safeAllow.'~i', $seg);
+                $m = @preg_match('~'.$safeAllow.'~i', $line);
                 if ($m !== 1) {
                     return ['allowed' => false, 'reason' => 'not permitted by allow rule for role "'.$role.'"'];
                 }
@@ -297,17 +477,5 @@ final class WebSshPolicy
         }
 
         return false;
-    }
-
-    /** @return array<string, mixed> */
-    private static function parseJsonMap(string $raw): array
-    {
-        $trimmed = trim($raw);
-        if ($trimmed === '') {
-            return [];
-        }
-        $decoded = json_decode($trimmed, true);
-
-        return is_array($decoded) ? $decoded : [];
     }
 }

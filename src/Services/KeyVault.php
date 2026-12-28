@@ -248,7 +248,7 @@ final class KeyVault
         ];
     }
 
-    /** Decrypt a user's saved key by ID (strictly bound to that user's ID). */
+    /** Decrypt a user's saved key by ID (strictly bound to that user's ID). Re-encrypts transparently onto current vaultSecret() after secret rotation. */
     public function retrievePlaintext(User $user, string $id): ?string
     {
         if (! config('webssh.allow_saved_keys', true) || ! preg_match('/\A[a-f0-9]{12,24}\z/', $id)) {
@@ -259,18 +259,25 @@ final class KeyVault
             return null;
         }
         $uid = (string) ($user->user_id ?? $user->id ?? 0);
+        $currentSecret = self::vaultSecret();
         $candidates = array_values(array_unique(array_filter([
-            self::vaultSecret(),
+            $currentSecret,
             (string) config('webssh.secret', ''),
             (string) config('webssh.secret_previous', ''),
         ], static fn (string $s): bool => strlen($s) >= 32)));
         $aad = 'uid:'.$uid.':key:'.$id;
-        foreach ($stored as $item) {
+        foreach ($stored as $idx => $item) {
             if (is_array($item) && ($item['id'] ?? '') === $id && is_string($item['blob'] ?? null)) {
                 $lastErr = null;
                 foreach ($candidates as $secret) {
                     try {
-                        return self::decryptBlob($item['blob'], $secret, 'webssh-key-vault-v1', $aad);
+                        $plain = self::decryptBlob($item['blob'], $secret, 'webssh-key-vault-v1', $aad);
+                        if ($secret !== $currentSecret && strlen($currentSecret) >= 32) {
+                            $stored[$idx]['blob'] = self::encryptBlob($plain, $currentSecret, 'webssh-key-vault-v1', $aad);
+                            UserPref::setPref($user, self::PREF_KEY, array_values($stored));
+                        }
+
+                        return $plain;
                     } catch (RuntimeException $e) {
                         $lastErr = $e;
                     }
@@ -280,6 +287,72 @@ final class KeyVault
         }
 
         return null;
+    }
+
+    /**
+     * Re-encrypt all saved SSH keys for a single user onto the current vaultSecret().
+     *
+     * @return array{rekeyed:int,already_current:int,failed:int}
+     */
+    public function rekeyUser(User $user): array
+    {
+        $stored = UserPref::getPref($user, self::PREF_KEY);
+        if (! is_array($stored) || $stored === []) {
+            return ['rekeyed' => 0, 'already_current' => 0, 'failed' => 0];
+        }
+        $currentSecret = self::vaultSecret();
+        if (strlen($currentSecret) < 32) {
+            throw new RuntimeException('WEBSSH_VAULT_KEY or WEBSSH_SECRET must be at least 32 characters to re-encrypt saved keys.');
+        }
+        $fallbacks = array_values(array_unique(array_filter([
+            (string) config('webssh.secret', ''),
+            (string) config('webssh.secret_previous', ''),
+        ], static fn (string $s): bool => strlen($s) >= 32 && $s !== $currentSecret)));
+
+        $uid = (string) ($user->user_id ?? $user->id ?? 0);
+        $rekeyed = 0;
+        $alreadyCurrent = 0;
+        $failed = 0;
+        $changed = false;
+
+        foreach ($stored as $idx => $item) {
+            if (! is_array($item) || empty($item['id']) || ! is_string($item['blob'] ?? null)) {
+                continue;
+            }
+            $aad = 'uid:'.$uid.':key:'.(string) $item['id'];
+            try {
+                self::decryptBlob($item['blob'], $currentSecret, 'webssh-key-vault-v1', $aad);
+                $alreadyCurrent++;
+                continue;
+            } catch (RuntimeException) {
+            }
+
+            $recovered = null;
+            foreach ($fallbacks as $sec) {
+                try {
+                    $recovered = self::decryptBlob($item['blob'], $sec, 'webssh-key-vault-v1', $aad);
+                    break;
+                } catch (RuntimeException) {
+                }
+            }
+            if ($recovered !== null) {
+                $stored[$idx]['blob'] = self::encryptBlob($recovered, $currentSecret, 'webssh-key-vault-v1', $aad);
+                $rekeyed++;
+                $changed = true;
+            } else {
+                $failed++;
+            }
+        }
+
+        if ($changed) {
+            UserPref::setPref($user, self::PREF_KEY, array_values($stored));
+        }
+
+        return [
+            'rekeyed' => $rekeyed,
+            'already_current' => $alreadyCurrent,
+            'failed' => $failed,
+        ];
     }
 
     public function delete(User $user, string $id): bool

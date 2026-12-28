@@ -10,6 +10,7 @@ use App\Models\Link;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Log;
 use InvalidArgumentException;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\AdhocPolicyStore;
@@ -460,22 +461,71 @@ final class WebSshWorkspaceController
             return response()->json(['error' => $e->getMessage()], 422);
         }
 
-        // Block bypassing sensitive-device change approvals via Ad-hoc Quick Connect.
-        try {
-            $binIp = @inet_pton($validated['ip']);
-            $q = Device::query()->where('hostname', $validated['host'])->orWhere('hostname', $validated['ip']);
-            if ($binIp !== false) {
-                $q->orWhere('ip', $binIp);
-            }
-            foreach ($q->limit(5)->get() as $matchedDev) {
-                if (ChangeApprovalStore::isSensitiveDevice($matchedDev)) {
-                    return response()->json([
-                        'error' => 'Target matches sensitive LibreNMS device "'.((string) $matchedDev->hostname).'". Connect via its device page so sensitive-group approval controls apply.',
-                        'sensitive_device' => true,
-                    ], 403);
+        // Block bypassing sensitive-device change approvals via Ad-hoc Quick Connect (fail-closed on lookup errors).
+        if (trim((string) config('webssh.sensitive_groups', '')) !== '') {
+            try {
+                $targetBin = @inet_pton($validated['ip']);
+                $resolver = app(TargetResolver::class);
+                $allDevices = Device::query()->get();
+                foreach ($allDevices as $dev) {
+                    if (! ChangeApprovalStore::isSensitiveDevice($dev)) {
+                        continue;
+                    }
+                    $candidateHosts = [];
+                    $resolvedTarget = $resolver->resolve($dev);
+                    if (is_array($resolvedTarget) && ! empty($resolvedTarget['host'])) {
+                        $candidateHosts[] = (string) $resolvedTarget['host'];
+                    }
+                    if (! empty($dev->hostname)) {
+                        $candidateHosts[] = (string) $dev->hostname;
+                    }
+                    if (is_string($dev->ip ?? null) && $dev->ip !== '') {
+                        if (filter_var($dev->ip, FILTER_VALIDATE_IP) !== false) {
+                            $candidateHosts[] = $dev->ip;
+                        } elseif (strlen($dev->ip) === 4 || strlen($dev->ip) === 16) {
+                            $decodedIp = @inet_ntop($dev->ip);
+                            if (is_string($decodedIp)) {
+                                $candidateHosts[] = $decodedIp;
+                            }
+                        }
+                    }
+
+                    foreach (array_unique($candidateHosts) as $cand) {
+                        if (strcasecmp($cand, $validated['host']) === 0 || strcasecmp($cand, $validated['ip']) === 0) {
+                            return response()->json([
+                                'error' => 'Target matches sensitive LibreNMS device "'.((string) $dev->hostname).'". Connect via its device page so sensitive-group approval controls apply.',
+                                'sensitive_device' => true,
+                            ], 403);
+                        }
+                        $candIps = filter_var($cand, FILTER_VALIDATE_IP) !== false
+                            ? [$cand]
+                            : JumpHostStore::resolveHostIps($cand);
+                        foreach ($candIps as $cIp) {
+                            $cBin = @inet_pton($cIp);
+                            if ($cIp === $validated['ip'] || ($targetBin !== false && $cBin !== false && $targetBin === $cBin)) {
+                                return response()->json([
+                                    'error' => 'Target matches sensitive LibreNMS device "'.((string) $dev->hostname).'". Connect via its device page so sensitive-group approval controls apply.',
+                                    'sensitive_device' => true,
+                                ], 403);
+                            }
+                        }
+                    }
                 }
+            } catch (Throwable $e) {
+                try {
+                    if (class_exists(Log::class)) {
+                        Log::error('[WebSSH] Ad-hoc sensitive-device verification failed; refusing connection (fail-closed).', [
+                            'target' => $validated['ip'],
+                            'error' => $e->getMessage(),
+                        ]);
+                    }
+                } catch (Throwable) {
+                }
+
+                return response()->json([
+                    'error' => 'Unable to verify sensitive-device policy; ad-hoc connection refused (fail-closed).',
+                ], 503);
             }
-        } catch (Throwable) {
         }
 
         $reason = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', (string) $request->input('reason', '')));
@@ -498,12 +548,14 @@ final class WebSshWorkspaceController
             $jScope = ($resolvedJump['scope'] ?? 'user') === 'global' ? 'global' : 'user';
             if ($jScope === 'user') {
                 try {
-                    JumpHostStore::assertUserJumpTargetSafe($resolvedJump['host'], (int) $resolvedJump['port']);
+                    $pinnedIp = JumpHostStore::assertUserJumpTargetSafe($resolvedJump['host'], (int) $resolvedJump['port']);
                 } catch (InvalidArgumentException $e) {
                     return response()->json(['error' => $e->getMessage()], 422);
                 }
+                $jumpClaim = ['host' => $pinnedIp, 'display_host' => $resolvedJump['host'], 'port' => $resolvedJump['port'], 'scope' => $jScope];
+            } else {
+                $jumpClaim = ['host' => $resolvedJump['host'], 'port' => $resolvedJump['port'], 'scope' => $jScope];
             }
-            $jumpClaim = ['host' => $resolvedJump['host'], 'port' => $resolvedJump['port'], 'scope' => $jScope];
         }
 
         $plainKey = null;

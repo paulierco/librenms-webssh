@@ -144,16 +144,19 @@ export function evaluateCommandPolicy(line, compiled) {
   if (compiled.invalid) {
     return { allowed: false, reason: compiled.error || 'invalid command policy (fail-closed)' };
   }
-  const cmd = String(line || '').trim();
-  if (!cmd) return { allowed: true };
-  if (compiled.allowRe && /`|\$\(/.test(cmd)) {
-    return { allowed: false, reason: `command substitution is not permitted for role "${compiled.role || 'policy'}"` };
+  const normalized = String(line || '').replace(/\r\n/g, '\n');
+  if (!normalized.trim()) return { allowed: true };
+  if (/[\x00-\x09\x0b-\x1f\x7f]/.test(normalized)) {
+    return { allowed: false, reason: `control characters are not permitted for role "${compiled.role || 'policy'}"` };
   }
-  if (compiled.denyRe && compiled.denyRe.test(cmd)) {
-    return { allowed: false, reason: `matches deny rule for role "${compiled.role || 'policy'}"` };
+  if (normalized.includes('?')) {
+    return { allowed: false, reason: `inline help character "?" is not permitted for role "${compiled.role || 'policy'}"` };
   }
-  const segments = cmd.split(/(?:\r?\n|;|&&|\|\|)/).map((s) => s.trim()).filter(Boolean);
-  for (const seg of segments) {
+  if (/[;&`]|\|\||\$\(/.test(normalized)) {
+    return { allowed: false, reason: `command chaining or substitution is not permitted for role "${compiled.role || 'policy'}"` };
+  }
+  const lines = normalized.split('\n').map((s) => s.trim()).filter(Boolean);
+  for (const seg of lines) {
     if (compiled.denyRe && compiled.denyRe.test(seg)) {
       return { allowed: false, reason: `matches deny rule for role "${compiled.role || 'policy'}"` };
     }
@@ -162,6 +165,35 @@ export function evaluateCommandPolicy(line, compiled) {
     }
   }
   return { allowed: true };
+}
+
+const SHELL_CLI_ERROR_LINE_RE = /^(?:%\s*(?:Invalid input|Incomplete command|Ambiguous command|Unrecognized command|Unknown command)|ERROR:|Syntax error\b|Unknown command\b|bad command name\b|expected end of command\b|[\w./-]+:\s+(?:command )?not found\b|(?:bash|sh|ash|zsh):\s+.*(?:not found|Permission denied)\b|command not found\b|Permission denied\b)/i;
+
+/**
+ * Shared CLI error detector for Bulk shell mode (used by both normal settle and close paths).
+ * Inspects only the first few non-empty lines after the echoed command, anchored to line start,
+ * so healthy output (e.g. `show log` containing "Permission denied") is not misclassified.
+ */
+export function detectShellCliError(output, command = '') {
+  const clean = String(output || '')
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/\r/g, '');
+  const lines = clean.split('\n').map((l) => l.trim()).filter(Boolean);
+  if (lines.length === 0) return false;
+  const cmdTrim = String(command || '').trim();
+  let startIdx = 0;
+  if (cmdTrim) {
+    const first = lines[0];
+    if (first === cmdTrim) {
+      startIdx = 1;
+    } else if (first.endsWith(cmdTrim)) {
+      const prefix = first.slice(0, first.length - cmdTrim.length);
+      if (/[#>$%]\s*$/.test(prefix)) {
+        startIdx = 1;
+      }
+    }
+  }
+  return lines.slice(startIdx, startIdx + 4).some((l) => SHELL_CLI_ERROR_LINE_RE.test(l));
 }
 
 const SHELL_PROMPT_LINE_RE = /^[A-Za-z0-9_.()/:@\[\]~ -]{1,80}[#>$%]\s*$/;
@@ -278,6 +310,8 @@ export function attachSshBridge(ws, ticket, options) {
 
   let ssh = null;
   let jumpSsh = null;
+  let tcpSock = null;
+  let tcpTimer = null;
   let stream = null;
   let sftpClient = null;
   let authenticated = false;
@@ -445,12 +479,14 @@ export function attachSshBridge(ws, ticket, options) {
     if (backpressureTimer) clearInterval(backpressureTimer);
     if (pendingKiTimer) clearTimeout(pendingKiTimer);
     if (initTimer) clearTimeout(initTimer);
+    if (tcpTimer) { clearTimeout(tcpTimer); tcpTimer = null; }
     pendingKiFinish = null;
     watcherDropCounts.clear();
+    try { tcpSock?.destroy(); } catch {}
     try { sftpClient?.end(); } catch {}
     try { stream?.end(); } catch {}
-    try { ssh?.end(); } catch {}
-    try { jumpSsh?.end(); } catch {}
+    try { ssh?.end(); ssh?.destroy?.(); } catch {}
+    try { jumpSsh?.end(); jumpSsh?.destroy?.(); } catch {}
     try { transcript.close(); } catch {}
     try {
       for (const w of watchers.keys()) {
@@ -659,7 +695,7 @@ export function attachSshBridge(ws, ticket, options) {
       const passphrase = typeof msg.passphrase === 'string' ? msg.passphrase : undefined;
       if (!password && sealedPassword) {
         try {
-          password = unsealKey(sealedPassword, options.secret, ticket.jti);
+          password = unsealKey(sealedPassword, options.secret, ticket.jti, options.secretPrevious);
         } catch {
           sendJson(ws, { type: 'error', message: 'Brokered SSH password could not be decrypted for this session.' });
           return;
@@ -667,7 +703,7 @@ export function attachSshBridge(ws, ticket, options) {
       }
       if (!privateKey && sealedKey) {
         try {
-          privateKey = unsealKey(sealedKey, options.secret, ticket.jti);
+          privateKey = unsealKey(sealedKey, options.secret, ticket.jti, options.secretPrevious);
         } catch {
           sendJson(ws, { type: 'error', message: 'Saved SSH key could not be decrypted for this session.' });
           return;
@@ -908,16 +944,18 @@ export function attachSshBridge(ws, ticket, options) {
         const dnsStart = Date.now();
         const isIp = net.isIP(ticket.host) !== 0;
         const afterDns = (resolvedIp) => {
+          if (closed) return;
           emitDiag('dns', 'DNS resolution', 'ok', Date.now() - dnsStart, isIp ? `${ticket.host} (direct IP)` : `${ticket.host} → ${resolvedIp}`);
           phaseStep = 'tcp';
           phaseLabel = `TCP connection to port ${ticket.port}`;
           phaseStartedMs = Date.now();
-          const tcpSock = net.createConnection({ host: resolvedIp, port: ticket.port });
-          const tcpTimer = setTimeout(() => {
-            tcpSock.destroy(new Error(`TCP connection to ${ticket.host}:${ticket.port} timed out (ETIMEDOUT)`));
+          tcpSock = net.createConnection({ host: resolvedIp, port: ticket.port });
+          tcpTimer = setTimeout(() => {
+            tcpSock?.destroy(new Error(`TCP connection to ${ticket.host}:${ticket.port} timed out (ETIMEDOUT)`));
           }, connectTimeoutMs);
           tcpSock.once('connect', () => {
-            clearTimeout(tcpTimer);
+            if (tcpTimer) { clearTimeout(tcpTimer); tcpTimer = null; }
+            if (closed) { try { tcpSock?.destroy(); } catch {} return; }
             emitDiag('tcp', `TCP connection to port ${ticket.port}`, 'ok', Date.now() - phaseStartedMs, `${resolvedIp}:${ticket.port}`);
             phaseStep = 'handshake';
             phaseLabel = 'SSH algorithm negotiation';
@@ -936,7 +974,7 @@ export function attachSshBridge(ws, ticket, options) {
             }
           });
           tcpSock.once('error', (err) => {
-            clearTimeout(tcpTimer);
+            if (tcpTimer) { clearTimeout(tcpTimer); tcpTimer = null; }
             status = 'ssh_error';
             const hint = classifySshError(err.message);
             emitDiag('tcp', `TCP connection to port ${ticket.port}`, 'error', Date.now() - phaseStartedMs, err.message, hint);
@@ -986,7 +1024,7 @@ export function attachSshBridge(ws, ticket, options) {
 
         if (!jKey && jSealed) {
           try {
-            jKey = unsealKey(jSealed, options.secret, ticket.jti);
+            jKey = unsealKey(jSealed, options.secret, ticket.jti, options.secretPrevious);
           } catch {
             status = 'jump_error';
             sendJson(ws, { type: 'error', message: 'Saved jump host SSH key could not be decrypted.' });
@@ -1550,6 +1588,8 @@ export function execSshCommand(params, options = {}) {
     let ssh = null;
     let jumpSsh = null;
     let timer = null;
+    let shellSettleTimer = null;
+    let shellExitTimer = null;
     let stdout = '';
     let stderr = '';
     let truncated = false;
@@ -1559,9 +1599,11 @@ export function execSshCommand(params, options = {}) {
     const finish = (result) => {
       if (settled) return;
       settled = true;
-      if (timer) clearTimeout(timer);
-      try { ssh?.end(); } catch {}
-      try { jumpSsh?.end(); } catch {}
+      if (timer) { clearTimeout(timer); timer = null; }
+      if (shellSettleTimer) { clearTimeout(shellSettleTimer); shellSettleTimer = null; }
+      if (shellExitTimer) { clearTimeout(shellExitTimer); shellExitTimer = null; }
+      try { ssh?.end(); ssh?.destroy?.(); } catch {}
+      try { jumpSsh?.end(); jumpSsh?.destroy?.(); } catch {}
       resolve({ ...result, truncated, duration_ms: Date.now() - started });
     };
 
@@ -1607,7 +1649,7 @@ export function execSshCommand(params, options = {}) {
     const passphrase = params.passphrase ? String(params.passphrase) : undefined;
     if (!privateKey && params.sealedKey && params.jti) {
       try {
-        privateKey = unsealKey(String(params.sealedKey), options.secret, String(params.jti));
+        privateKey = unsealKey(String(params.sealedKey), options.secret, String(params.jti), options.secretPrevious);
       } catch {
         finish({ ok: false, exit_code: null, stdout: '', stderr: 'Failed to decrypt saved SSH key.' });
         return;
@@ -1653,7 +1695,6 @@ export function execSshCommand(params, options = {}) {
         }
         const dec = new StringDecoder('utf8');
         let phase = 'banner'; // banner -> init -> cmd -> done
-        let settleTimer = null;
         let pagerAdvances = 0;
         let buf = '';
         let bannerText = '';
@@ -1670,6 +1711,24 @@ export function execSshCommand(params, options = {}) {
           }
         };
 
+        const finishShellResult = () => {
+          const cleaned = stdout
+            .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+            .replace(/\r/g, '')
+            .replace(/--\s*more\s*--|---\(more(?:\s+\d+%)?\)---|->\s*more\s*<-|press any key to continue/gi, '')
+            .trim();
+          const cliError = detectShellCliError(cleaned, bulkCmd);
+          finish({
+            ok: !cliError,
+            status: cliError ? 'error' : 'unknown',
+            exit_code: null,
+            stdout: cleaned,
+            stderr: cliError ? (stderr || 'Device CLI reported a command error.') : stderr,
+            exec_mode: 'shell',
+            init_command: bulkInitCmd,
+          });
+        };
+
         const advancePhase = () => {
           if (settled) return;
           if (phase === 'banner') {
@@ -1678,12 +1737,12 @@ export function execSshCommand(params, options = {}) {
               phase = 'init';
               bannerText = '';
               sh.write(`${bulkInitCmd}\n`);
-              settleTimer = setTimeout(advancePhase, 700);
+              shellSettleTimer = setTimeout(advancePhase, 700);
             } else {
               phase = 'cmd';
               stdout = '';
               sh.write(`${bulkCmd}\n`);
-              settleTimer = setTimeout(advancePhase, idleNoPromptMs);
+              shellSettleTimer = setTimeout(advancePhase, idleNoPromptMs);
             }
           } else if (phase === 'init') {
             const p2 = extractShellPrompt(bannerText);
@@ -1691,27 +1750,11 @@ export function execSshCommand(params, options = {}) {
             phase = 'cmd';
             stdout = '';
             sh.write(`${bulkCmd}\n`);
-            settleTimer = setTimeout(advancePhase, idleNoPromptMs);
+            shellSettleTimer = setTimeout(advancePhase, idleNoPromptMs);
           } else if (phase === 'cmd') {
             phase = 'done';
             try { sh.write('exit\n'); } catch {}
-            setTimeout(() => {
-              const cleaned = stdout
-                .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
-                .replace(/\r/g, '')
-                .replace(/--\s*more\s*--|---\(more(?:\s+\d+%)?\)---|->\s*more\s*<-|press any key to continue/gi, '')
-                .trim();
-              const cliError = /(?:%\s*(?:Invalid input|Incomplete command|Ambiguous command|Unrecognized command|Unknown command)|^\s*(?:ERROR:|Syntax error|Unknown command|bad command name)|command not found|Permission denied)/im.test(cleaned);
-              finish({
-                ok: !cliError,
-                status: cliError ? 'error' : 'unknown',
-                exit_code: null,
-                stdout: cleaned,
-                stderr: cliError ? (stderr || 'Device CLI reported a command error.') : stderr,
-                exec_mode: 'shell',
-                init_command: bulkInitCmd,
-              });
-            }, 150);
+            shellExitTimer = setTimeout(finishShellResult, 150);
           }
         };
 
@@ -1729,12 +1772,12 @@ export function execSshCommand(params, options = {}) {
               pagerAdvances += 1;
               buf = '';
               sh.write(' ');
-              if (settleTimer) clearTimeout(settleTimer);
-              settleTimer = setTimeout(advancePhase, idleNoPromptMs);
+              if (shellSettleTimer) clearTimeout(shellSettleTimer);
+              shellSettleTimer = setTimeout(advancePhase, idleNoPromptMs);
               return;
             }
           }
-          if (settleTimer) clearTimeout(settleTimer);
+          if (shellSettleTimer) clearTimeout(shellSettleTimer);
           let delay = 450;
           if (phase === 'cmd') {
             const tailPrompt = extractShellPrompt(buf);
@@ -1747,19 +1790,20 @@ export function execSshCommand(params, options = {}) {
             );
             delay = promptReturned ? idlePromptMs : idleNoPromptMs;
           }
-          settleTimer = setTimeout(advancePhase, delay);
+          shellSettleTimer = setTimeout(advancePhase, delay);
         });
 
         sh.on('close', () => {
-          if (settleTimer) clearTimeout(settleTimer);
+          if (shellSettleTimer) { clearTimeout(shellSettleTimer); shellSettleTimer = null; }
+          if (shellExitTimer) { clearTimeout(shellExitTimer); shellExitTimer = null; }
           const tail = dec.end();
           if (phase === 'cmd' && tail) appendOut(tail);
-          const cleaned = stdout
-            .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
-            .replace(/\r/g, '')
-            .replace(/--\s*more\s*--|---\(more(?:\s+\d+%)?\)---|->\s*more\s*<-|press any key to continue/gi, '')
-            .trim();
           if (phase !== 'done') {
+            const cleaned = stdout
+              .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+              .replace(/\r/g, '')
+              .replace(/--\s*more\s*--|---\(more(?:\s+\d+%)?\)---|->\s*more\s*<-|press any key to continue/gi, '')
+              .trim();
             finish({
               ok: false,
               status: 'disconnected',
@@ -1771,22 +1815,25 @@ export function execSshCommand(params, options = {}) {
             });
             return;
           }
-          const cliError = /(?:%\s*(?:Invalid input|Incomplete command|Ambiguous command)|^\s*(?:ERROR:|Syntax error|Unknown command)|command not found|Permission denied)/im.test(cleaned);
-          finish({
-            ok: !cliError,
-            status: cliError ? 'error' : 'unknown',
-            exit_code: null,
-            stdout: cleaned,
-            stderr: cliError ? (stderr || 'Device CLI reported a command error.') : stderr,
-            exec_mode: 'shell',
-            init_command: bulkInitCmd,
-          });
+          finishShellResult();
         });
 
         // Kick off if device emits no banner at all.
-        settleTimer = setTimeout(advancePhase, 800);
+        shellSettleTimer = setTimeout(advancePhase, 800);
       });
     };
+
+    let sshDisconnected = false;
+    ssh.on('end', () => { sshDisconnected = true; });
+    ssh.on('close', () => {
+      sshDisconnected = true;
+      const closeFallback = setTimeout(() => {
+        if (!settled) {
+          finish({ ok: false, status: 'disconnected', exit_code: null, stdout, stderr: stderr || 'SSH connection closed before command completed.', exec_mode: execMode });
+        }
+      }, 0);
+      closeFallback.unref?.();
+    });
 
     ssh.on('keyboard-interactive', (_n, _i, _l, prompts, done) => {
       if (password && isSimplePasswordPrompt(prompts)) {
@@ -1813,6 +1860,12 @@ export function execSshCommand(params, options = {}) {
         }
         const outDec = new StringDecoder('utf8');
         const errDec = new StringDecoder('utf8');
+        let exitCodeSeen = null;
+        let exitSignalSeen = null;
+        ch.on('exit', (code, signalName) => {
+          if (typeof code === 'number') exitCodeSeen = code;
+          else if (signalName) exitSignalSeen = String(signalName);
+        });
         ch.on('data', (chunk) => {
           const text = outDec.write(chunk);
           if (stdout.length + text.length > MAX_OUT) {
@@ -1831,7 +1884,7 @@ export function execSshCommand(params, options = {}) {
             stderr += text;
           }
         });
-        ch.on('close', (code) => {
+        ch.on('close', (code, signalName) => {
           stdout += outDec.end();
           stderr += errDec.end();
           if (execMode === 'auto' && PAGER_RE.test(stdout) && isReadOnlyCommand(bulkCmd)) {
@@ -1840,8 +1893,49 @@ export function execSshCommand(params, options = {}) {
             runViaShell();
             return;
           }
-          const exitCode = typeof code === 'number' ? code : 0;
-          finish({ ok: exitCode === 0, exit_code: exitCode, stdout, stderr, exec_mode: 'exec' });
+          const finalCode = typeof code === 'number' ? code : exitCodeSeen;
+          const finalSignal = signalName ? String(signalName) : exitSignalSeen;
+          if (typeof finalCode === 'number') {
+            finish({
+              ok: finalCode === 0,
+              status: finalCode === 0 ? 'ok' : 'error',
+              exit_code: finalCode,
+              stdout,
+              stderr,
+              exec_mode: 'exec',
+            });
+            return;
+          }
+          if (finalSignal) {
+            finish({
+              ok: false,
+              status: 'signal',
+              exit_code: null,
+              stdout,
+              stderr: stderr || `Remote command terminated by signal ${finalSignal}.`,
+              exec_mode: 'exec',
+            });
+            return;
+          }
+          if (sshDisconnected || Boolean(ssh?._sock?.destroyed)) {
+            finish({
+              ok: false,
+              status: 'disconnected',
+              exit_code: null,
+              stdout,
+              stderr: stderr || 'SSH connection closed before command completed.',
+              exec_mode: 'exec',
+            });
+            return;
+          }
+          finish({
+            ok: true,
+            status: 'unknown',
+            exit_code: null,
+            stdout,
+            stderr,
+            exec_mode: 'exec',
+          });
         });
       });
     });
@@ -1863,7 +1957,7 @@ export function execSshCommand(params, options = {}) {
       }
       if (!jKey && jAuth.sealedKey && params.jti) {
         try {
-          jKey = unsealKey(String(jAuth.sealedKey), options.secret, String(params.jti));
+          jKey = unsealKey(String(jAuth.sealedKey), options.secret, String(params.jti), options.secretPrevious);
         } catch {
           finish({ ok: false, exit_code: null, stdout: '', stderr: 'Failed to decrypt saved jump key.' });
           return;
@@ -1938,7 +2032,7 @@ export async function scanHostKeys(params, options = {}) {
       if (done) return;
       done = true;
       clearTimeout(t);
-      try { client.end(); } catch {}
+      try { client.end(); client.destroy?.(); } catch {}
       resolve(captured);
     };
     const client = new SshClient();
@@ -1979,10 +2073,11 @@ export async function scanHostKeys(params, options = {}) {
       throw new Error('Jump host credentials are required to scan through a jump host.');
     }
     const jumpClient = new SshClient();
+    let jumpHostKeyErr = null;
     await new Promise((resolve, reject) => {
-      const jt = setTimeout(() => { try { jumpClient.end(); } catch {} reject(new Error('Jump host connection timed out.')); }, timeoutMs);
+      const jt = setTimeout(() => { try { jumpClient.end(); jumpClient.destroy?.(); } catch {} reject(new Error('Jump host connection timed out.')); }, timeoutMs);
       jumpClient.once('ready', () => { clearTimeout(jt); resolve(); });
-      jumpClient.once('error', (err) => { clearTimeout(jt); reject(new Error(`Jump host error: ${err.message}`)); });
+      jumpClient.once('error', (err) => { clearTimeout(jt); reject(new Error(`Jump host error: ${jumpHostKeyErr || err.message}`)); });
       const jCfg = {
         host: String(params.jump.host),
         port: Math.max(1, Math.min(65535, Number(params.jump.port || 22))),
@@ -1991,8 +2086,13 @@ export async function scanHostKeys(params, options = {}) {
         tryKeyboard: !jKey,
         hostVerifier: (keyMaterial) => {
           if (!options.hostKeys) return true;
-          const r = options.hostKeys.verify(params.jump.host, Number(params.jump.port || 22), keyMaterial, false, 'jump');
-          return r.status !== 'error' && r.status !== 'changed';
+          const strict = Boolean(options.strictHostKey);
+          const r = options.hostKeys.verify(params.jump.host, Number(params.jump.port || 22), keyMaterial, false, 'jump', strict);
+          if (r.status === 'unknown' || r.status === 'changed' || r.status === 'error') {
+            jumpHostKeyErr = r.error || `Jump host key rejected (${r.status}) for ${params.jump.host}:${Number(params.jump.port || 22)}`;
+            return false;
+          }
+          return true;
         },
       };
       if (jKey) jCfg.privateKey = jKey;
@@ -2010,7 +2110,7 @@ export async function scanHostKeys(params, options = {}) {
         if (fp && !fingerprints.includes(fp)) fingerprints.push(fp);
       }
     } finally {
-      try { jumpClient.end(); } catch {}
+      try { jumpClient.end(); jumpClient.destroy?.(); } catch {}
     }
   } else {
     for (const group of keyGroups) {

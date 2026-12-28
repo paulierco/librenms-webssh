@@ -50,7 +50,7 @@ export function createProxyServer(options = {}) {
   const hostKeys = options.hostKeys ?? new HostKeyStore({ auditDir });
   const metrics = options.metrics ?? createMetrics();
   const bulkJobs = options.bulkJobs ?? createBulkJobManager({
-    execFn: (params) => execSshCommand(params, { secret, allowLegacyCrypto, hostKeys, strictHostKey, metrics }),
+    execFn: (params) => execSshCommand(params, { secret, secretPrevious, allowLegacyCrypto, hostKeys, strictHostKey, metrics }),
     audit,
     metrics,
     maxConcurrent: maxConcurrentBulk,
@@ -144,7 +144,7 @@ export function createProxyServer(options = {}) {
         activeBulkCount += 1;
         metrics.incBulk();
         try {
-          const result = await execSshCommand(body, { secret, allowLegacyCrypto, hostKeys, strictHostKey, metrics });
+          const result = await execSshCommand(body, { secret, secretPrevious, allowLegacyCrypto, hostKeys, strictHostKey, metrics });
           audit.record({
             event: 'bulk_exec',
             uid: Number(body.uid || 0),
@@ -156,6 +156,7 @@ export function createProxyServer(options = {}) {
             port: Number(body.port || 22),
             jump_host: body.jump && body.jump.host ? `${body.jump.host}:${Number(body.jump.port || 22)}` : null,
             reason: body.reason ? String(body.reason).slice(0, 120) : null,
+            break_glass: Boolean(body.break_glass),
             command: String(body.command || ''),
             exec_mode: result.exec_mode || String(body.mode || 'exec'),
             ok: Boolean(result.ok),
@@ -180,6 +181,7 @@ export function createProxyServer(options = {}) {
             host: String(body.host || ''),
             port: Number(body.port || 22),
             reason: body.reason ? String(body.reason).slice(0, 120) : null,
+            break_glass: Boolean(body.break_glass),
             command: String(body.command || ''),
             ok: false,
             error: err instanceof Error ? err.message : 'Internal exec error',
@@ -290,7 +292,7 @@ export function createProxyServer(options = {}) {
             jump: body.jump || null,
             jumpAuth: body.jumpAuth || null,
             legacy: Boolean(body.legacy),
-          }, { hostKeys, allowLegacyCrypto });
+          }, { hostKeys, allowLegacyCrypto, strictHostKey });
           if (!fps.length) {
             res.writeHead(422, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ error: `No SSH host keys retrieved from ${host}:${port}.` }));
@@ -360,9 +362,30 @@ export function createProxyServer(options = {}) {
   });
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
-  httpServer.on('close', () => {
+  const teardownServer = () => {
+    for (const sess of Array.from(activeSessions.values())) {
+      try { sess.kill('Proxy shutting down.'); } catch {}
+    }
+    for (const client of wss.clients) {
+      try { client.terminate(); } catch {}
+    }
     try { wss.close(); } catch {}
-  });
+    if (audit?.pruneTimer) {
+      clearInterval(audit.pruneTimer);
+      audit.pruneTimer = null;
+    }
+  };
+  const origClose = httpServer.close.bind(httpServer);
+  let serverClosing = false;
+  httpServer.close = (cb) => {
+    if (!serverClosing) {
+      serverClosing = true;
+      teardownServer();
+      try { httpServer.closeAllConnections?.(); } catch {}
+    }
+    return origClose(cb);
+  };
+  httpServer.on('close', teardownServer);
 
   httpServer.on('upgrade', (req, socket, head) => {
     let url;
@@ -439,6 +462,7 @@ export function createProxyServer(options = {}) {
       }
       attachSshBridge(ws, ticket, {
         secret,
+        secretPrevious,
         idleTimeoutSeconds,
         maxSessionSeconds,
         maxCollabsPerSession,

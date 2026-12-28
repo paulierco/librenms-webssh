@@ -10,5 +10,5 @@
     missingok
     notifempty
     copytruncate
-    create 0640 librenms librenms
+    create 0640 librenms-webssh librenms-webssh
 }

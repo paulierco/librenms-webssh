@@ -51,6 +51,7 @@ final class WebSshPreferencesController
             'templates' => $templates->listTemplates(),
             'adhocPolicy' => app(AdhocPolicyStore::class)->get(),
             'permissionMatrix' => WebSshPolicy::matrixForUser($user),
+            'abilityPolicyStatus' => WebSshPolicy::inspectAbilityRoles(),
             'commandPolicy' => WebSshPolicy::commandPolicyFor($user),
             'isAdmin' => AccessGuard::isAdmin($user),
             'auditEnabled' => (bool) config('webssh.audit_enabled', true),

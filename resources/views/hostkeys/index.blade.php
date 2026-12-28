@@ -66,12 +66,13 @@
                             @php
                                 $hkStatus = (string) ($row['status'] ?? '');
                                 $isPending = $hkStatus === 'pending' && !empty($row['pending_fingerprint']);
-                                $isTofu = ! $isPending && ($hkStatus === 'tofu' || empty($row['approved_by']));
+                                $isRejected = ! $isPending && ($hkStatus === 'rejected' || empty($row['fingerprint']));
+                                $isTofu = ! $isPending && ! $isRejected && ($hkStatus === 'tofu' || empty($row['approved_by']));
                             @endphp
                             <tr data-hk-row="{{ $row['key'] }}">
                                 <td>
-                                    <span class="label {{ $isPending ? 'label-warning' : ($isTofu ? 'label-info' : 'label-success') }}">
-                                        {{ $isPending ? 'Pending approval' : ($isTofu ? 'TOFU (first contact)' : 'Verified') }}
+                                    <span class="label {{ $isPending ? 'label-warning' : ($isRejected ? 'label-danger' : ($isTofu ? 'label-info' : 'label-success')) }}">
+                                        {{ $isPending ? 'Pending approval' : ($isRejected ? 'Rejected' : ($isTofu ? 'TOFU (first contact)' : 'Verified')) }}
                                     </span>
                                 </td>
                                 <td><code>{{ ($row['host'] ?? '').':'.($row['port'] ?? 22) }}</code></td>
@@ -95,7 +96,7 @@
                                         <span class="text-muted">—</span>
                                     @endif
                                 </td>
-                                <td>{{ $row['approved_by'] ?? 'TOFU' }}</td>
+                                <td>{{ $isRejected ? '—' : ($row['approved_by'] ?? 'TOFU') }}</td>
                                 <td class="text-nowrap">{{ isset($row['last_seen']) ? str_replace(['T', 'Z'], [' ', ''], substr((string) $row['last_seen'], 0, 19)) : '—' }}</td>
                                 <td class="text-right text-nowrap">
                                     @if($isPending)

@@ -387,6 +387,15 @@
             {{-- Read-only Effective Permissions Matrix (Issue #7) --}}
             <div class="wssh-settings-card" id="wssh-policy-matrix-card">
                 <h4>My effective permissions</h4>
+                @if(isset($abilityPolicyStatus) && empty($abilityPolicyStatus['valid']))
+                    <div class="alert alert-danger" id="wssh-ability-roles-error" style="padding:8px 12px;margin-bottom:10px;font-size:12px">
+                        <strong>Configuration error:</strong> {{ $abilityPolicyStatus['error'] ?? 'WEBSSH_ABILITY_ROLES is malformed; all abilities are denied (fail-closed).' }}
+                    </div>
+                @elseif(!empty($abilityPolicyStatus['unknown']))
+                    <div class="alert alert-warning" id="wssh-ability-roles-warning" style="padding:8px 12px;margin-bottom:10px;font-size:12px">
+                        <strong>Warning:</strong> Unknown ability name(s) in <code>WEBSSH_ABILITY_ROLES</code>: <code>{{ implode(', ', $abilityPolicyStatus['unknown']) }}</code>.
+                    </div>
+                @endif
                 <p class="text-muted" style="font-size:12px;margin-bottom:10px">
                     Resolved server-side from <code>WebSshPolicy</code> (configure overrides with <code>WEBSSH_ABILITY_ROLES</code> and per-role command rules with <code>WEBSSH_COMMAND_POLICIES</code>).
                     @if(!empty($commandPolicy))

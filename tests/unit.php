@@ -328,7 +328,7 @@ ok(($verifiedWatch['mode'] ?? '') === 'watch' && ($verifiedWatch['watch_session_
     'TicketSigner::issueWatchTicket signs and verifies admin watch ticket');
 $bulkBlade = (string) file_get_contents(__DIR__.'/../resources/views/bulk/index.blade.php');
 ok(str_contains($blade, 'wssh-device-search') && str_contains($blade, 'wssh-broadcast')
-    && str_contains($blade, 'DANGER_CMD_RE') && str_contains($settingsBlade, 'wssh-iterm-form')
+    && str_contains($blade, 'handleTerminalData') && str_contains($settingsBlade, 'wssh-iterm-form')
     && str_contains($auditBlade, 'wssh-watch-modal') && str_contains($auditBlade, 'Export CSV')
     && str_contains($bulkBlade, 'wssh-bulk-form'),
     'v0.8.0 UI controls present (multi-device search, broadcast, danger guard, iTerm2 importer, live watch, CSV export, bulk runner)');

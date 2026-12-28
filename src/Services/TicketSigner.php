@@ -56,6 +56,10 @@ final class TicketSigner
             if ($jScope === 'global' || $jScope === 'user') {
                 $jClaim['scope'] = $jScope;
             }
+            $jDisplay = trim((string) ($claims['jump']['display_host'] ?? ''));
+            if ($jDisplay !== '' && TargetResolver::validHost($jDisplay)) {
+                $jClaim['display_host'] = $jDisplay;
+            }
             $payload['jump'] = $jClaim;
         }
 

@@ -101,14 +101,26 @@ final class SnapshotStore
         return $record;
     }
 
-    /** Redact common network device secret patterns before saving snapshots. */
+    /** Best-effort redaction of common network device secret patterns before saving snapshots. */
     public static function redactSecrets(string $text): string
     {
         $patterns = [
+            // Cisco / IOS / NX-OS / Arista
             '/(\bsnmp-server\s+community\s+)(\S+)/i' => '$1[REDACTED]',
             '/(\b(?:enable|line|tacacs-server|radius-server|ntp|crypto\s+isakmp|aaa)\b[^\n]*?\b(?:secret|password|key|pre-shared-key|shared-secret)\s+(?:\d+\s+)?)(\S+)/i' => '$1[REDACTED]',
             '/(\busername\s+\S+[^\n]*?\b(?:secret|password)\s+(?:\d+\s+)?)(\S+)/i' => '$1[REDACTED]',
-            '/(\bset\s+(?:password|psksecret|secret)\s+(?:ENC\s+)?)(\S+)/i' => '$1[REDACTED]',
+            // Junos (set system root-authentication encrypted-password "...", set ... secret/password)
+            '/(\bset\s+[^\n]*?\b(?:encrypted-password|plain-text-password|authentication-key|pre-shared-key|psksecret|password|secret)\s+(?:ENC\s+)?)(")([^"\n]*)(")/i' => '$1$2[REDACTED]$4',
+            '/(\bset\s+[^\n]*?\b(?:encrypted-password|plain-text-password|authentication-key|pre-shared-key|psksecret|password|secret)\s+(?:ENC\s+)?)([^\s"\n]+)/i' => '$1[REDACTED]',
+            // RouterOS (/ppp secret, /interface wireguard, /snmp community)
+            '/(\b(?:password|secret|private-key|preshared-key|authentication-password|encryption-password)\s*=\s*)(")([^"\n]*)(")/i' => '$1$2[REDACTED]$4',
+            '/(\b(?:password|secret|private-key|preshared-key|authentication-password|encryption-password)\s*=\s*)([^\s"\n]+)/i' => '$1[REDACTED]',
+            '/(\/snmp\s+community\s+(?:add|set)\b[^\n]*?\bname=)(")([^"\n]*)(")/i' => '$1$2[REDACTED]$4',
+            '/(\/snmp\s+community\s+(?:add|set)\b[^\n]*?\bname=)([^\s"\n]+)/i' => '$1[REDACTED]',
+            // Alcatel-Lucent OmniSwitch (snmp community map <comm> ..., user <name> password <pw>)
+            '/(\bsnmp\s+community\s+map\s+)(\S+)/i' => '$1[REDACTED]',
+            '/(\buser\s+\S+\s+password\s+)(\S+)/i' => '$1[REDACTED]',
+            // Generic key/secret/token pairs
             '/(\b(?:pre-shared-key|shared-secret|wpa-psk|passphrase)\s*[:= ]\s*(?:0|7|ascii|hex)?\s*)(\S+)/i' => '$1[REDACTED]',
             '/(Authorization:\s*Bearer\s+)(\S+)/i' => '$1[REDACTED]',
         ];

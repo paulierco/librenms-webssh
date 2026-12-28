@@ -98,16 +98,23 @@ final class WebSshDeviceController
             $jScope = ($resolvedJump['scope'] ?? 'user') === 'global' ? 'global' : 'user';
             if ($jScope === 'user') {
                 try {
-                    JumpHostStore::assertUserJumpTargetSafe($resolvedJump['host'], (int) $resolvedJump['port']);
+                    $pinnedIp = JumpHostStore::assertUserJumpTargetSafe($resolvedJump['host'], (int) $resolvedJump['port']);
                 } catch (\InvalidArgumentException $e) {
                     return response()->json(['error' => $e->getMessage()], 422);
                 }
+                $jumpClaim = [
+                    'host' => $pinnedIp,
+                    'display_host' => $resolvedJump['host'],
+                    'port' => $resolvedJump['port'],
+                    'scope' => $jScope,
+                ];
+            } else {
+                $jumpClaim = [
+                    'host' => $resolvedJump['host'],
+                    'port' => $resolvedJump['port'],
+                    'scope' => $jScope,
+                ];
             }
-            $jumpClaim = [
-                'host' => $resolvedJump['host'],
-                'port' => $resolvedJump['port'],
-                'scope' => $jScope,
-            ];
         }
 
         // Server-side device-notes acknowledgement enforcement (Issue #19).

@@ -13,7 +13,27 @@ import { createProxyServer } from '../src/server.js';
 import { classifySshError, compileCommandPolicy, evaluateCommandPolicy, filterPolicyInput, isReadOnlyCommand, isSimplePasswordPrompt, scanHostKeys } from '../src/ssh-bridge.js';
 import { ReplayGuard, signTicket, unsealKey, verifyTicket } from '../src/ticket.js';
 
-const { Server: SshServer } = ssh2;
+const { Server: RawSshServer } = ssh2;
+
+/** Wrap ssh2.Server so close() destroys accepted sockets and never leaks open handles. */
+function SshServer(options, onClient) {
+  const srv = new RawSshServer(options, onClient);
+  const sockets = new Set();
+  srv._srv?.on('connection', (sock) => {
+    sockets.add(sock);
+    sock.on('close', () => sockets.delete(sock));
+  });
+  const origClose = srv.close.bind(srv);
+  srv.close = (cb) => {
+    for (const sock of sockets) {
+      try { sock.destroy(); } catch {}
+    }
+    sockets.clear();
+    return origClose(cb);
+  };
+  return srv;
+}
+
 const SECRET = 'a'.repeat(40);
 
 test('ticket signing, verification, expiry, and single-use replay guard', () => {
@@ -232,6 +252,7 @@ test('2-hop ProxyJump SSH tunnel forwards through jump server to target switch',
   const targetPort = targetSsh.address().port;
 
   // Jump / bastion SSH server supporting tcpip (direct-tcpip / forwardOut).
+  const jumpUpstreams = new Set();
   const jumpSsh = new SshServer({ hostKeys: [hostKey] }, (client) => {
     client.on('authentication', (ctx) => {
       if (ctx.method === 'password' && ctx.username === 'bastion' && ctx.password === 'bpass') return ctx.accept();
@@ -242,7 +263,11 @@ test('2-hop ProxyJump SSH tunnel forwards through jump server to target switch',
         const upstream = net.connect(info.destPort, info.destIP, () => {
           const ch = accept();
           ch.pipe(upstream).pipe(ch);
+          ch.on('close', () => { try { upstream.destroy(); } catch {} });
         });
+        jumpUpstreams.add(upstream);
+        upstream.on('close', () => jumpUpstreams.delete(upstream));
+        upstream.on('error', () => {});
       });
     });
   });
@@ -256,6 +281,7 @@ test('2-hop ProxyJump SSH tunnel forwards through jump server to target switch',
   const proxyPort = httpServer.address().port;
 
   t.after(() => {
+    for (const u of jumpUpstreams) { try { u.destroy(); } catch {} }
     httpServer.closeAllConnections?.(); httpServer.close();
     jumpSsh.close();
     targetSsh.close();
@@ -513,8 +539,8 @@ test('watch ticket verifies cleanly and attaches read-only watcher to live sessi
   assert.equal(watchReady.session_id, ready.session_id);
   assert.equal(ownerNotice.count, 1);
   assert.deepEqual(ownerNotice.users, ['admin']);
-  watchWs.close();
-  clientWs.close();
+  watchWs.terminate();
+  clientWs.terminate();
 });
 
 test('HostKeyStore detects corrupted known_hosts.json and scopes overlapping IPs by jump host', () => {
@@ -827,7 +853,9 @@ test('collaborative session sharing requires explicit owner approval and support
   assert.equal(isReadOnlyCommand('reload'), false);
   assert.equal(isReadOnlyCommand('show version; reboot'), false);
 
-  ownerWs.close();
+  staleWs.terminate();
+  collabWs.terminate();
+  ownerWs.terminate();
 });
 
 test('WS protocol contract (bidirectional via protocol.js): proxy and Blade views match', async () => {
@@ -1994,4 +2022,315 @@ test('v0.26.0: rejected WS malformed frame survival, command chaining, bulk stri
   const txCast = fs.readFileSync(path.join(tmpDir, 'transcripts', `${ownerSid}.cast`), 'utf8');
   assert.ok(!txLog.includes('SuperSecretEnablePass99!'), 'non-echoed RW collaborator password must never appear in .log');
   assert.ok(!txCast.includes('SuperSecretEnablePass99!'), 'non-echoed RW collaborator password must never appear in .cast');
+});
+
+test('v0.28.0 Item 1: proxy evaluateCommandPolicy blocks control chars, ?, separators, and evaluates per line', () => {
+  const allowPol = compileCommandPolicy({ role: 'ro', allow: '^show\\b' });
+  const denyPol = compileCommandPolicy({ role: 'op', deny: '\\breload\\b' });
+  for (const bad of [
+    'show x\rreload',
+    'show x\x15reload',
+    'show x; reload',
+    'show x & reload',
+    'show x || reload',
+    'show ?????\x7f\x7f\x7f\x7f\x7freload',
+    'show `id`',
+    'show $(id)',
+    'show version\r\nreload',
+  ]) {
+    assert.equal(evaluateCommandPolicy(bad, allowPol).allowed, false, `expected blocked: ${JSON.stringify(bad)}`);
+  }
+  assert.equal(evaluateCommandPolicy('relo?ad', denyPol).allowed, false);
+  assert.equal(evaluateCommandPolicy('show version', allowPol).allowed, true);
+  assert.equal(evaluateCommandPolicy('show run | include x', allowPol).allowed, true);
+  assert.equal(evaluateCommandPolicy('show version\r\nshow clock', allowPol).allowed, true);
+});
+
+test('v0.28.0 Item 5: scanHostKeys enforces strictHostKey and never sends jump password to unknown jump host', async (t) => {
+  const { privateKey: hk } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  const jumpPasswordsSeen = [];
+  const fakeJump = new SshServer({ hostKeys: [hk] }, (client) => {
+    client.on('error', () => {});
+    client.on('authentication', (ctx) => {
+      if (ctx.method === 'password') {
+        jumpPasswordsSeen.push(ctx.password);
+        return ctx.accept();
+      }
+      ctx.reject(['password']);
+    });
+  });
+  await new Promise((r) => fakeJump.listen(0, '127.0.0.1', r));
+  const jumpPort = fakeJump.address().port;
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-i5-'));
+  const hkStore = new HostKeyStore({ auditDir: tmpDir });
+  const { httpServer } = createProxyServer({
+    secret: SECRET, auditDir: tmpDir, recordTranscripts: false, hostKeys: hkStore, strictHostKey: true,
+  });
+  await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
+  const proxyPort = httpServer.address().port;
+  t.after(() => {
+    httpServer.close();
+    fakeJump.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const scanResp = await fetch(`http://127.0.0.1:${proxyPort}/internal/hostkeys/scan`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-WebSSH-Internal-Token': SECRET },
+    body: JSON.stringify({
+      host: '127.0.0.1', port: 22,
+      jump: { host: '127.0.0.1', port: jumpPort },
+      jumpAuth: { username: 'bastion', password: 'NEVER_LEAK_JUMP_PW' },
+    }),
+  });
+  assert.equal(scanResp.ok, false, 'scan through unknown jump host must fail in strict mode');
+  assert.deepEqual(jumpPasswordsSeen, [], 'unknown jump host must receive NO password in strict mode');
+});
+
+test('v0.28.0 Item 6: execSshCommand distinguishes disconnected, signal, and normal close without exit status', async (t) => {
+  const { execSshCommand } = await import('../src/ssh-bridge.js');
+  const { privateKey: hk } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  const fakeSsh = new SshServer({ hostKeys: [hk] }, (client) => {
+    client.on('error', () => {});
+    client.on('authentication', (ctx) => ctx.accept());
+    client.on('ready', () => {
+      client.on('session', (accept) => {
+        const sess = accept();
+        sess.on('exec', (acceptExec, _rej, info) => {
+          const ch = acceptExec();
+          if (info.command === 'drop-mid') {
+            ch.write('partial');
+            setTimeout(() => { client.end(); }, 30);
+          } else if (info.command === 'sig-kill') {
+            ch.write('dying');
+            ch.exit('KILL');
+            ch.end();
+          } else if (info.command === 'no-exit-code') {
+            ch.write('normal-output');
+            ch.eof();
+            ch.close();
+          }
+        });
+      });
+    });
+  });
+  await new Promise((r) => fakeSsh.listen(0, '127.0.0.1', r));
+  const sshPort = fakeSsh.address().port;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-i6-'));
+  const hkStore = new HostKeyStore({ auditDir: tmpDir });
+  const fps = await scanHostKeys({ host: '127.0.0.1', port: sshPort, timeoutMs: 3000 }, {});
+  hkStore.seedFingerprints('127.0.0.1', sshPort, fps, '', 'admin');
+  t.after(() => {
+    fakeSsh.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const dropRes = await execSshCommand({ host: '127.0.0.1', port: sshPort, username: 'ops', password: 'pw', command: 'drop-mid', mode: 'exec' }, { secret: SECRET, hostKeys: hkStore, strictHostKey: true });
+  assert.equal(dropRes.ok, false);
+  assert.equal(dropRes.status, 'disconnected');
+  assert.equal(dropRes.exit_code, null);
+
+  const sigRes = await execSshCommand({ host: '127.0.0.1', port: sshPort, username: 'ops', password: 'pw', command: 'sig-kill', mode: 'exec' }, { secret: SECRET, hostKeys: hkStore, strictHostKey: true });
+  assert.equal(sigRes.ok, false);
+  assert.equal(sigRes.status, 'signal');
+  assert.equal(sigRes.exit_code, null);
+
+  const noExitRes = await execSshCommand({ host: '127.0.0.1', port: sshPort, username: 'ops', password: 'pw', command: 'no-exit-code', mode: 'exec' }, { secret: SECRET, hostKeys: hkStore, strictHostKey: true });
+  assert.equal(noExitRes.ok, true);
+  assert.equal(noExitRes.status, 'unknown');
+  assert.equal(noExitRes.exit_code, null);
+});
+
+test('v0.28.0 Item 7: bulk /internal/exec and bulk-jobs.js record reason and break_glass in audit log', async (t) => {
+  const { privateKey: hk } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  const fakeSsh = new SshServer({ hostKeys: [hk] }, (client) => {
+    client.on('error', () => {});
+    client.on('authentication', (ctx) => ctx.accept());
+    client.on('ready', () => {
+      client.on('session', (accept) => {
+        const sess = accept();
+        sess.on('exec', (acceptExec) => {
+          const ch = acceptExec();
+          ch.write('ok\n');
+          ch.exit(0);
+          ch.end();
+        });
+      });
+    });
+  });
+  await new Promise((r) => fakeSsh.listen(0, '127.0.0.1', r));
+  const sshPort = fakeSsh.address().port;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-i7-'));
+  const hkStore = new HostKeyStore({ auditDir: tmpDir });
+  const fps = await scanHostKeys({ host: '127.0.0.1', port: sshPort, timeoutMs: 3000 }, {});
+  hkStore.seedFingerprints('127.0.0.1', sshPort, fps, '', 'admin');
+  const { httpServer } = createProxyServer({ secret: SECRET, auditDir: tmpDir, recordTranscripts: false, hostKeys: hkStore, strictHostKey: true });
+  await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
+  const proxyPort = httpServer.address().port;
+  t.after(() => {
+    httpServer.close();
+    fakeSsh.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  await fetch(`http://127.0.0.1:${proxyPort}/internal/exec`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-WebSSH-Secret': SECRET },
+    body: JSON.stringify({
+      host: '127.0.0.1', port: sshPort, username: 'ops', password: 'pw', command: 'show version', mode: 'exec',
+      actor: 'admin', uid: 1, device_id: 20, hostname: 'core01', reason: '[BULK BREAK-GLASS] INC-9', break_glass: true,
+    }),
+  });
+  const bgAudit = new AuditLogger({ auditDir: tmpDir, recordTranscripts: false });
+  const bgMgr = createBulkJobManager({
+    execFn: async () => ({ ok: true, status: 'ok', exit_code: 0, stdout: 'ok', stderr: '', duration_ms: 5 }),
+    audit: bgAudit,
+  });
+  const bgJob = bgMgr.start({
+    uid: 1, actor: 'admin', username: 'ops', command: 'show ver', reason: '[BULK BREAK-GLASS] INC-10', break_glass: true,
+    targets: [{ device_id: 20, hostname: 'core01', host: '10.0.0.1', port: 22 }],
+  });
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(bgMgr.get(bgJob.job_id).status, 'done');
+  const auditRows = fs.readFileSync(path.join(tmpDir, 'audit.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.ok(auditRows.some((r) => r.event === 'bulk_exec' && r.reason === '[BULK BREAK-GLASS] INC-9' && r.break_glass === true));
+  assert.ok(auditRows.some((r) => r.event === 'bulk_exec' && r.reason === '[BULK BREAK-GLASS] INC-10' && r.break_glass === true));
+});
+
+test('v0.28.0 Item 9: line-buffered secret redaction scrubs chunk-split secrets and matches shared fixture', async (t) => {
+  const fixture = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, '../../tests/fixtures/secret-redaction.json'), 'utf8'));
+  for (const tc of fixture) {
+    assert.equal(redactSecrets(tc.input), tc.expected, `Node redact mismatch [${tc.name}]`);
+  }
+  const redDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-i9-'));
+  t.after(() => fs.rmSync(redDir, { recursive: true, force: true }));
+  const redAudit = new AuditLogger({ auditDir: redDir, recordTranscripts: true, redactSecrets: true });
+  const sid = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const tx = redAudit.createTranscript(sid, {
+    user: 'ops', hostname: 'rtr1', host: '10.0.0.1', port: 22, started_at: new Date().toISOString(),
+  });
+  tx.write('\x1b[32msnmp-server community s3c');
+  tx.write('ret RO\x1b[0m\n');
+  tx.write('/ppp secret add name=bob password=unflushed_pw');
+  tx.close();
+  await new Promise((r) => setTimeout(r, 80));
+  const redLog = fs.readFileSync(path.join(redDir, 'transcripts', `${sid}.log`), 'utf8');
+  const redCast = fs.readFileSync(path.join(redDir, 'transcripts', `${sid}.cast`), 'utf8');
+  assert.ok(!redLog.includes('s3c') && !redLog.includes('ret RO') && redLog.includes('snmp-server community [REDACTED] RO'));
+  assert.ok(!redLog.includes('unflushed_pw') && redLog.includes('password=[REDACTED]'));
+  assert.ok(!redCast.includes('s3c') && !redCast.includes('unflushed_pw') && redCast.includes('[REDACTED]'));
+});
+
+test('v0.28.0 Item 10: unsealKey falls back to WEBSSH_SECRET_PREVIOUS', () => {
+  const prevSec = 'prev-secret-0123456789abcdef01234567';
+  const curSec = 'curr-secret-fedcba987654321098765432';
+  const jti = 'jti-unseal-prev-1';
+  const derivedPrev = crypto.createHmac('sha256', prevSec).update('webssh-sealed-key-v1').digest();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', derivedPrev, iv);
+  cipher.setAAD(Buffer.from(jti, 'utf8'));
+  const ct = Buffer.concat([cipher.update('rotated-private-key', 'utf8'), cipher.final()]);
+  const sealedPrev = `${iv.toString('base64url')}.${cipher.getAuthTag().toString('base64url')}.${ct.toString('base64url')}`;
+  assert.equal(unsealKey(sealedPrev, curSec, jti, prevSec), 'rotated-private-key');
+});
+
+test('v0.28.0 Item 14: detectShellCliError catches RouterOS errors and avoids show log false positives', async () => {
+  const { detectShellCliError } = await import('../src/ssh-bridge.js');
+  assert.equal(detectShellCliError('bad command name x (line 1 column 1)', 'x'), true);
+  assert.equal(detectShellCliError('[admin@MT] > x\nbad command name x (line 1 column 1)', 'x'), true);
+  assert.equal(detectShellCliError('show foo\nexpected end of command (line 1 column 6)', 'show foo'), true);
+  assert.equal(detectShellCliError('bad\nsyntax error (line 1 column 1)', 'bad'), true);
+  assert.equal(detectShellCliError('show log\nDec 28 10:00:01 sw1 sshd: Permission denied for user bob\nDec 28 10:00:02 sw1 link up', 'show log'), false);
+  const manyLogLines = ['show log', 'line1', 'line2', 'line3', 'line4', 'line5', 'line6', 'Permission denied'].join('\n');
+  assert.equal(detectShellCliError(manyLogLines, 'show log'), false);
+});
+
+test('v0.28.0 Item 15: webssh-terminal.js buffers pasted text without newline and avoids double prompts in Workspace', async () => {
+  const vm = await import('node:vm');
+  const termSrc = fs.readFileSync(path.resolve(import.meta.dirname, '../../resources/assets/webssh-terminal.js'), 'utf8');
+  let promptCount = 0;
+  let confirmAns = false;
+  const ctx = {
+    window: {},
+    document: { addEventListener() {} },
+    confirm: () => { promptCount += 1; return confirmAns; },
+  };
+  ctx.window.confirm = ctx.confirm;
+  vm.runInNewContext(termSrc, ctx);
+  const T = ctx.window.WebSshTerminal;
+
+  // Paste "reload" without newline then Enter prompts once and sends Ctrl-C on cancel.
+  const sent = [];
+  const s1 = { cmdBuf: '' };
+  T.handleTerminalData('reload', { session: s1, dangerGuard: true, targetLabel: 'sw1', sendData: (d) => sent.push(d) });
+  T.handleTerminalData('\r', { session: s1, dangerGuard: true, targetLabel: 'sw1', sendData: (d) => sent.push(d) });
+  assert.equal(promptCount, 1);
+  assert.equal(sent[sent.length - 1], '\x03');
+
+  // Bracketed paste without newline + arrow escape ignored.
+  promptCount = 0;
+  const s2 = { cmdBuf: '' };
+  T.handleTerminalData('\x1b[200~relo\x1b[Aad\x1b[201~', { session: s2, dangerGuard: true, targetLabel: 'sw1', sendData: () => {} });
+  T.handleTerminalData('\r', { session: s2, dangerGuard: true, targetLabel: 'sw1', sendData: () => {} });
+  assert.equal(promptCount, 1);
+
+  // Workspace paste dedup across CRLF/LF/CR normalization: confirming once never prompts twice.
+  promptCount = 0;
+  confirmAns = true;
+  const s3 = { cmdBuf: '' };
+  assert.equal(T.confirmSafePaste('reload\r\n', true, s3), true);
+  T.handleTerminalData('\x1b[200~reload\r\x1b[201~', { session: s3, dangerGuard: true, targetLabel: 'sw1', sendData: () => {} });
+  assert.equal(promptCount, 1);
+});
+
+test('v0.28.0 Item 16: HostKeyStore.rejectPending marks rejected unknown key as rejected and strict mode still refuses it', (t) => {
+  const hkDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-i16-'));
+  t.after(() => fs.rmSync(hkDir, { recursive: true, force: true }));
+  const hk = new HostKeyStore({ auditDir: hkDir });
+  assert.equal(hk.verify('10.9.9.9', 22, Buffer.from('unknown-key'), false, '', true).status, 'unknown');
+  const rej = hk.rejectPending('10.9.9.9:22', 'secadmin');
+  assert.equal(rej.status, 'rejected');
+  assert.equal(rej.fingerprint, '');
+  const listed = hk.listAll().find((k) => k.key === '10.9.9.9:22');
+  assert.equal(listed.status, 'rejected');
+  assert.equal(hk.verify('10.9.9.9', 22, Buffer.from('unknown-key'), false, '', true).status, 'unknown');
+});
+
+test('v0.28.0 Item 17: proxy server close() tears down live WebSockets and sessions without lingering handles', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-i17-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const { httpServer, activeSessions } = createProxyServer({ secret: SECRET, auditDir: tmpDir, recordTranscripts: false });
+  await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
+  const proxyPort = httpServer.address().port;
+
+  // Open a live WS session (which arms the 30s authTimer) and do NOT close the client WS manually.
+  const tok = signTicket({
+    typ: 'ssh', jti: 'jti-item17-clean-1', uid: 1, user: 'admin', device_id: 1,
+    hostname: 'sw1', host: '127.0.0.1', port: 22,
+    iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 30,
+  }, SECRET);
+  const ws = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(tok)}`);
+  ws.on('error', () => {});
+  await new Promise((resolve) => {
+    ws.on('message', (raw) => {
+      if (JSON.parse(raw.toString('utf8')).type === 'ready') resolve();
+    });
+  });
+  assert.equal(activeSessions.size, 1);
+
+  // Closing httpServer must synchronously terminate sessions/WS clients and invoke the close callback promptly.
+  const closedPromptly = await Promise.race([
+    new Promise((resolve) => { httpServer.close(() => resolve(true)); }),
+    new Promise((resolve) => { setTimeout(() => resolve(false), 1500).unref(); }),
+  ]);
+  ws.terminate();
+  assert.equal(closedPromptly, true, 'httpServer.close() must complete promptly even with open WS sessions');
+  assert.equal(activeSessions.size, 0, 'all active sessions and their timers must be cleared on server close');
 });

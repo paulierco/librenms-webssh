@@ -35,12 +35,16 @@ namespace App\Models {
         public int $level = 0;
         public function hasRole(string $role): bool { return false; }
         public function isAdmin(): bool { return false; }
+        /** @return mixed */
+        public static function query() { return null; }
     }
 
     class UserPref
     {
         public static function getPref(mixed $user, string $pref, mixed $default = null): mixed { return $default; }
         public static function setPref(mixed $user, string $pref, mixed $value): void {}
+        /** @return mixed */
+        public static function query() { return null; }
     }
 
     class DeviceGroup
@@ -146,6 +150,7 @@ namespace Illuminate\Support\Facades {
     class Log
     {
         public static function critical(string $message, array $context = []): void {}
+        public static function error(string $message, array $context = []): void {}
         public static function warning(string $message, array $context = []): void {}
         public static function info(string $message, array $context = []): void {}
     }

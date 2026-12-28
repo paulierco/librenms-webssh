@@ -269,8 +269,8 @@
 
     function buildRowHtml(r) {
         const badge = r.ok
-            ? (r.status === 'unknown' ? '<span class="label label-info" title="Interactive shell mode has no numeric exit code">OK (shell)</span>' : '<span class="label label-success">OK</span>')
-            : '<span class="label label-danger">' + (r.status === 'disconnected' ? 'Disconnected' : 'Failed') + '</span>';
+            ? (r.status === 'unknown' ? '<span class="label label-default" title="Interactive shell mode has no numeric exit code">Completed (unverified)</span>' : '<span class="label label-success">OK</span>')
+            : '<span class="label label-danger">' + (r.status === 'disconnected' ? 'Disconnected' : (r.status === 'signal' ? 'Terminated' : 'Failed')) + '</span>';
         const truncBadge = r.truncated ? ' <span class="label label-warning">Truncated</span>' : '';
         const snapBtn = (activeJobId && r.ok && r.stdout)
             ? `<button type="button" class="btn btn-default btn-xs" data-bulk-snap="${esc(r.device_id)}" style="margin-left:8px"><i class="fa fa-camera"></i> Save snapshot</button>`

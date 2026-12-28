@@ -191,7 +191,7 @@ export class HostKeyStore {
         fingerprints: Array.isArray(e.fingerprints) && e.fingerprints.length ? e.fingerprints : (e.fingerprint ? [e.fingerprint] : []),
         previous_fingerprint: e.previous_fingerprint || null,
         pending_fingerprint: e.pending_fingerprint || null,
-        status: e.status || (e.pending_fingerprint ? 'pending' : 'verified'),
+        status: e.status || (e.pending_fingerprint ? 'pending' : (e.fingerprint ? 'verified' : 'rejected')),
         approved_by: e.approved_by || null,
         first_seen: e.first_seen || null,
         last_seen: e.last_seen || null,
@@ -231,7 +231,7 @@ export class HostKeyStore {
     return this.listAll().find((r) => r.key === key) || null;
   }
 
-  /** Reject a pending host key change, preserving the previously trusted fingerprint. */
+  /** Reject a pending host key change, preserving the previously trusted fingerprint (or marking rejected when none exists). */
   rejectPending(key, rejectedBy = 'admin') {
     const existing = this.entries[key];
     if (!existing) return null;
@@ -241,7 +241,7 @@ export class HostKeyStore {
     history.push({ action: 'rejected', fingerprint: rejectedFp, by: String(rejectedBy), at: now });
     delete existing.pending_fingerprint;
     delete existing.pending_seen_at;
-    existing.status = 'verified';
+    existing.status = existing.fingerprint ? 'verified' : 'rejected';
     existing.history = history;
     this.save();
     return this.listAll().find((r) => r.key === key) || null;

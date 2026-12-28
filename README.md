@@ -34,7 +34,7 @@ A native LibreNMS device-tab SSH & SFTP terminal plugin (`xterm.js`) paired with
 - **Live Active Sessions, Admin Force-Disconnect & Read-Only Watch:**
   - Opening a device's **SSH** tab shows a live banner if another engineer is currently connected to that device.
   - Admins can **Watch live (Read-only)** or **Disconnect** any active session from the device banner or **Overview → Plugins → WebSSH — Session History**—and the connected user sees a live **`👁 Watched by: <user>`** badge whenever someone is watching.
-- **Audit Log, Eventlog, Transcripts & CSV Export:** Logs session starts into LibreNMS's native device **Eventlog** (with optional **Reason / Ticket** tags like `CHG-1245`), records append-only JSONL audit logs + ANSI-stripped transcripts with inline search modal, supports **Export CSV**, and automatically prunes old transcripts via `WEBSSH_AUDIT_RETENTION_DAYS`.
+- **Audit Log, Eventlog, Transcripts & CSV Export:** Logs session starts into LibreNMS's native device **Eventlog** (with optional **Reason / Ticket** tags like `CHG-1245`), records append-only JSONL audit logs + ANSI-stripped transcripts with inline search modal and best-effort secret redaction (`WEBSSH_REDACT_SECRETS=true`, pattern-based—restrict transcript access for sensitive devices), supports **Export CSV**, and automatically prunes old transcripts via `WEBSSH_AUDIT_RETENTION_DAYS`.
 
 ## Security Model
 
@@ -50,7 +50,7 @@ Run as the `librenms` user from `/opt/librenms` (`"no-api": true` uses plain git
 
 ```bash
 composer config --global repositories.librenms-webssh '{"type":"vcs","url":"https://github.com/paulierco/librenms-webssh.git","no-api":true}'
-./lnms plugin:add community/librenms-webssh 0.27.0 && php artisan config:clear && php artisan view:clear && php artisan route:clear
+./lnms plugin:add community/librenms-webssh 0.28.0 && php artisan config:clear && php artisan view:clear && php artisan route:clear
 ```
 
 Enable **webssh** in LibreNMS **Plugins → Plugin Admin**.
@@ -71,6 +71,9 @@ WEBSSH_ALLOWED_ROLES=admin
 # WEBSSH_VAULT_KEY=<separate-32+-char-key-for-saved-ssh-keys>
 # WEBSSH_INTERNAL_TOKEN=<separate-32+-char-token-for-internal-api-and-metrics>
 # WEBSSH_SECRET_PREVIOUS=<previous-hmac-secret-during-rotation>
+#   Before removing WEBSSH_SECRET_PREVIOUS after rotating secrets, run:
+#     php artisan webssh:rekey-vault
+#   to re-encrypt all saved user SSH keys onto the current vault secret.
 # WEBSSH_ALLOWED_USERS=netops,paul
 # WEBSSH_DEFAULT_PORT=22
 # WEBSSH_ALLOWED_PORTS=22
@@ -94,7 +97,7 @@ WEBSSH_ALLOWED_ROLES=admin
 # WEBSSH_ALLOW_SAVED_KEYS=true
 # WEBSSH_ALLOW_USER_JUMP_HOSTS=false
 # WEBSSH_JUMP_ALLOWED_CIDRS=10.10.0.0/16
-# WEBSSH_REDACT_SECRETS=true
+# WEBSSH_REDACT_SECRETS=true   # best-effort line-buffered secret scrubbing for transcripts & snapshots
 # WEBSSH_SHARED_SNAPSHOTS=false
 # WEBSSH_JUMP_HOSTS='{"dc1":{"name":"DC1 Bastion","host":"10.0.0.1","port":22,"username":"netops"}}'
 # WEBSSH_EVENTLOG_ENABLED=true
@@ -129,7 +132,7 @@ cd /opt/librenms/vendor/community/librenms-webssh/proxy
 npm ci --omit=dev
 ```
 
-Create a dedicated unprivileged proxy user (`librenms-webssh`) so a compromised PHP process cannot read proxy secrets or alter audit logs, then create `/etc/librenms-webssh-proxy.env` (`chmod 600`, owned by `librenms-webssh:librenms-webssh`):
+Create a dedicated unprivileged proxy user (`librenms-webssh`) to isolate the proxy process and protect `/var/log/librenms-webssh` (audit logs, transcripts, and `known_hosts.json`) from tampering by the web application. *(Note: PHP still holds `WEBSSH_SECRET` in `/opt/librenms/.env` to sign tickets, so user separation protects the audit log and proxy process rather than hiding that shared secret.)* Then create `/etc/librenms-webssh-proxy.env` (`chmod 600`, owned by `librenms-webssh:librenms-webssh`):
 
 ```bash
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin librenms-webssh
@@ -167,6 +170,37 @@ sudo cp /opt/librenms/vendor/community/librenms-webssh/deploy/librenms-webssh-pr
 sudo systemctl daemon-reload
 sudo systemctl enable --now librenms-webssh-proxy
 ```
+
+### Upgrading from 0.23 or earlier
+Releases `0.24.0`+ run `librenms-webssh-proxy` under the dedicated `librenms-webssh` user instead of `librenms`. If your existing install has `/var/log/librenms-webssh` or `known_hosts.json` owned by `librenms:librenms`, the proxy may fail to read or update `known_hosts.json` and refuse all connections. Follow these steps when upgrading:
+
+```bash
+# 1. Stop the existing proxy service
+sudo systemctl stop librenms-webssh-proxy
+
+# 2. Create the dedicated service user/group and allow PHP (librenms) read access via group membership
+sudo useradd --system --no-create-home --shell /usr/sbin/nologin librenms-webssh
+sudo usermod -aG librenms-webssh librenms
+
+# 3. Transfer ownership of audit logs, transcripts, and known_hosts.json
+sudo chown -R librenms-webssh:librenms-webssh /var/log/librenms-webssh
+sudo chmod 750 /var/log/librenms-webssh
+
+# 4. Fix ownership and permissions of the proxy environment file
+sudo chown librenms-webssh:librenms-webssh /etc/librenms-webssh-proxy.env
+sudo chmod 600 /etc/librenms-webssh-proxy.env
+
+# 5. Install the updated systemd unit and logrotate config, reload, and start the proxy
+sudo cp /opt/librenms/vendor/community/librenms-webssh/deploy/librenms-webssh-proxy.service /etc/systemd/system/
+sudo cp /opt/librenms/vendor/community/librenms-webssh/deploy/logrotate-webssh /etc/logrotate.d/librenms-webssh
+sudo systemctl daemon-reload
+sudo systemctl start librenms-webssh-proxy
+
+# 6. Restart PHP-FPM so the librenms user picks up the new librenms-webssh group membership
+sudo systemctl restart php8.2-fpm   # adjust PHP version (e.g. php8.3-fpm / php8.4-fpm) as installed
+```
+
+*(If you also rotate `WEBSSH_SECRET` using `WEBSSH_SECRET_PREVIOUS`, run `php artisan webssh:rekey-vault` from `/opt/librenms` before removing `WEBSSH_SECRET_PREVIOUS` so all saved user SSH keys are re-encrypted with the current key.)*
 
 ### 4. Add the WebSocket proxy location to Nginx (or Apache)
 Place the `location = /plugin/webssh/ws` block inside your active LibreNMS `server { ... }` block (if using HTTPS/Certbot, put it in the `listen 443 ssl` block, not the port-80 redirect block). See `deploy/nginx-snippet.conf` (or `deploy/apache-snippet.conf`):

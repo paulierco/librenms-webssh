@@ -17,6 +17,60 @@ final class JumpHostStore
     public const PREF_KEY = 'webssh.jumps';
     public const MAX_USER_JUMPS = 10;
 
+    /** @var (callable(string):list<string>)|null */
+    private static $dnsResolverOverride = null;
+
+    /** @param (callable(string):list<string>)|null $resolver */
+    public static function setDnsResolver(?callable $resolver): void
+    {
+        self::$dnsResolverOverride = $resolver;
+    }
+
+    /**
+     * Resolve a hostname to IPv4/IPv6 addresses (honoring optional test resolver override).
+     *
+     * @param (callable(string):list<string>)|null $dnsResolver
+     * @return list<string>
+     */
+    public static function resolveHostIps(string $host, ?callable $dnsResolver = null): array
+    {
+        if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
+            return [$host];
+        }
+        $resolver = $dnsResolver ?? self::$dnsResolverOverride;
+        if ($resolver !== null) {
+            return array_values(array_filter(
+                (array) $resolver($host),
+                static fn ($ip): bool => is_string($ip) && filter_var($ip, FILTER_VALIDATE_IP) !== false
+            ));
+        }
+
+        $ips = [];
+        if (function_exists('dns_get_record')) {
+            $recs = @dns_get_record($host, DNS_A | DNS_AAAA);
+            if (is_array($recs)) {
+                foreach ($recs as $rec) {
+                    if (! empty($rec['ip']) && is_string($rec['ip'])) {
+                        $ips[] = $rec['ip'];
+                    } elseif (! empty($rec['ipv6']) && is_string($rec['ipv6'])) {
+                        $ips[] = $rec['ipv6'];
+                    }
+                }
+            }
+        }
+        if ($ips === []) {
+            $resolved = @gethostbynamel($host);
+            if (is_array($resolved)) {
+                $ips = $resolved;
+            }
+        }
+
+        return array_values(array_unique(array_filter(
+            $ips,
+            static fn ($ip): bool => is_string($ip) && filter_var($ip, FILTER_VALIDATE_IP) !== false
+        )));
+    }
+
     /** @return array{id:string,name:string,host:string,port:int,username:string,saved_key_id:string,auto_subnets:string,scope:string} */
     public static function validate(array $input, string $scope = 'user'): array
     {
@@ -80,11 +134,12 @@ final class JumpHostStore
 
     /**
      * Guard user-defined jump hosts against SSRF (loopback/link-local/cloud metadata),
-     * unauthorized ports, and optional WEBSSH_JUMP_ALLOWED_CIDRS allowlist.
+     * unauthorized ports, DNS rebinding, and optional WEBSSH_JUMP_ALLOWED_CIDRS allowlist.
+     * Refuses unresolvable hosts and returns the validated pinned IP to embed in the ticket.
      *
      * @param callable(string):list<string>|null $dnsResolver Optional resolver override for unit tests.
      */
-    public static function assertUserJumpTargetSafe(string $host, int $port, ?callable $dnsResolver = null): void
+    public static function assertUserJumpTargetSafe(string $host, int $port, ?callable $dnsResolver = null): string
     {
         // Enforce WEBSSH_ALLOWED_PORTS for user-defined jump hosts.
         $allowedPortsRaw = function_exists('config') ? (string) config('webssh.allowed_ports', '22') : '22';
@@ -93,40 +148,17 @@ final class JumpHostStore
             throw new InvalidArgumentException("Jump host TCP port {$port} is not permitted by WEBSSH_ALLOWED_PORTS.");
         }
 
-        $ips = [];
-        if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
-            $ips = [$host];
-        } elseif ($dnsResolver !== null) {
-            $ips = array_values(array_filter((array) $dnsResolver($host), static fn ($ip): bool => is_string($ip) && filter_var($ip, FILTER_VALIDATE_IP) !== false));
-        } else {
-            if (strtolower($host) === 'localhost' || str_ends_with(strtolower($host), '.localhost')) {
-                throw new InvalidArgumentException('Loopback jump host addresses are blocked.');
-            }
-            if (function_exists('dns_get_record')) {
-                $recs = @dns_get_record($host, DNS_A | DNS_AAAA);
-                if (is_array($recs)) {
-                    foreach ($recs as $rec) {
-                        if (! empty($rec['ip']) && is_string($rec['ip'])) {
-                            $ips[] = $rec['ip'];
-                        } elseif (! empty($rec['ipv6']) && is_string($rec['ipv6'])) {
-                            $ips[] = $rec['ipv6'];
-                        }
-                    }
-                }
-            }
-            if ($ips === []) {
-                $resolved = @gethostbynamel($host);
-                if (is_array($resolved)) {
-                    $ips = $resolved;
-                }
-            }
+        if (strtolower($host) === 'localhost' || str_ends_with(strtolower($host), '.localhost')) {
+            throw new InvalidArgumentException('Loopback jump host addresses are blocked.');
+        }
+
+        $ips = self::resolveHostIps($host, $dnsResolver);
+        if ($ips === []) {
+            throw new InvalidArgumentException("Jump host '{$host}' could not be resolved to an IP address.");
         }
 
         $cidrsRaw = function_exists('config') ? trim((string) config('webssh.jump_allowed_cidrs', '')) : '';
         $cidrs = $cidrsRaw !== '' ? array_values(array_filter(preg_split('/[\s,;]+/', $cidrsRaw) ?: [])) : [];
-        if ($cidrs !== [] && $ips === []) {
-            throw new InvalidArgumentException("Jump host '{$host}' could not be resolved against WEBSSH_JUMP_ALLOWED_CIDRS.");
-        }
 
         foreach ($ips as $ip) {
             if (AdhocPolicyStore::isHardBlockedIp($ip)) {
@@ -145,6 +177,8 @@ final class JumpHostStore
                 }
             }
         }
+
+        return $ips[0];
     }
 
     public static function validCidr(string $cidr): bool

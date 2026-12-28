@@ -8,10 +8,22 @@ export function stripAnsi(text) {
 }
 
 const SECRET_PATTERNS = [
+  // Cisco / IOS / NX-OS / Arista
   [/(\bsnmp-server\s+community\s+)(\S+)/gi, '$1[REDACTED]'],
   [/(\b(?:enable|line|tacacs-server|radius-server|ntp|crypto\s+isakmp|aaa)\b[^\n]*?\b(?:secret|password|key|pre-shared-key|shared-secret)\s+(?:\d+\s+)?)(\S+)/gi, '$1[REDACTED]'],
   [/(\busername\s+\S+[^\n]*?\b(?:secret|password)\s+(?:\d+\s+)?)(\S+)/gi, '$1[REDACTED]'],
-  [/(\bset\s+(?:password|psksecret|secret)\s+(?:ENC\s+)?)(\S+)/gi, '$1[REDACTED]'],
+  // Junos (set system root-authentication encrypted-password "...", set ... secret/password)
+  [/(\bset\s+[^\n]*?\b(?:encrypted-password|plain-text-password|authentication-key|pre-shared-key|psksecret|password|secret)\s+(?:ENC\s+)?)(")([^"\n]*)(")/gi, '$1$2[REDACTED]$4'],
+  [/(\bset\s+[^\n]*?\b(?:encrypted-password|plain-text-password|authentication-key|pre-shared-key|psksecret|password|secret)\s+(?:ENC\s+)?)([^\s"\n]+)/gi, '$1[REDACTED]'],
+  // RouterOS (/ppp secret, /interface wireguard, /snmp community)
+  [/(\b(?:password|secret|private-key|preshared-key|authentication-password|encryption-password)\s*=\s*)(")([^"\n]*)(")/gi, '$1$2[REDACTED]$4'],
+  [/(\b(?:password|secret|private-key|preshared-key|authentication-password|encryption-password)\s*=\s*)([^\s"\n]+)/gi, '$1[REDACTED]'],
+  [/(\/snmp\s+community\s+(?:add|set)\b[^\n]*?\bname=)(")([^"\n]*)(")/gi, '$1$2[REDACTED]$4'],
+  [/(\/snmp\s+community\s+(?:add|set)\b[^\n]*?\bname=)([^\s"\n]+)/gi, '$1[REDACTED]'],
+  // Alcatel-Lucent OmniSwitch
+  [/(\bsnmp\s+community\s+map\s+)(\S+)/gi, '$1[REDACTED]'],
+  [/(\buser\s+\S+\s+password\s+)(\S+)/gi, '$1[REDACTED]'],
+  // Generic key/secret/token pairs
   [/(\b(?:pre-shared-key|shared-secret|wpa-psk|passphrase)\s*[:= ]\s*(?:0|7|ascii|hex)?\s*)(\S+)/gi, '$1[REDACTED]'],
   [/(Authorization:\s*Bearer\s+)(\S+)/gi, '$1[REDACTED]'],
 ];
@@ -140,36 +152,66 @@ export class AuditLogger {
 
     const maxBytes = this.maxTranscriptBytes;
     const doRedact = this.redactSecrets;
+    const MAX_LINE_BUF = 64 * 1024;
+    let rawLineBuf = '';
+
+    const emitLine = (rawLine) => {
+      if (!rawLine) return;
+      const stripped = stripAnsi(rawLine);
+      const redactedPlain = doRedact ? redactSecrets(stripped) : stripped;
+      if (stream && !truncated) {
+        const bytes = Buffer.byteLength(redactedPlain);
+        if (written + bytes > maxBytes) {
+          stream.write('\n[transcript truncated at size limit]\n');
+          truncated = true;
+        } else {
+          written += bytes;
+          stream.write(redactedPlain);
+        }
+      }
+      if (castStream && !castTruncated) {
+        const elapsed = Math.max(0, (Date.now() - startedMs) / 1000);
+        // Match against ANSI-stripped line; if it contains a secret, write the redacted plain line to .cast.
+        const payload = (doRedact && redactedPlain !== stripped) ? redactedPlain : rawLine;
+        const line = JSON.stringify([Number(elapsed.toFixed(4)), 'o', payload]) + '\n';
+        const bytes = Buffer.byteLength(line);
+        if (castWritten + bytes > maxBytes) {
+          castTruncated = true;
+        } else {
+          castWritten += bytes;
+          castStream.write(line);
+        }
+      }
+    };
+
+    const flushPending = () => {
+      if (rawLineBuf) {
+        const tail = rawLineBuf;
+        rawLineBuf = '';
+        emitLine(tail);
+      }
+    };
+
     return {
       recorded: true,
       hasCast: Boolean(castStream),
       write(chunk) {
-        if (stream && !truncated) {
-          const stripped = stripAnsi(chunk);
-          const clean = doRedact ? redactSecrets(stripped) : stripped;
-          const bytes = Buffer.byteLength(clean);
-          if (written + bytes > maxBytes) {
-            stream.write('\n[transcript truncated at size limit]\n');
-            truncated = true;
-          } else {
-            written += bytes;
-            stream.write(clean);
-          }
+        const str = String(chunk ?? '');
+        if (!str) return;
+        rawLineBuf += str;
+        let nlIdx = rawLineBuf.indexOf('\n');
+        while (nlIdx !== -1) {
+          const line = rawLineBuf.slice(0, nlIdx + 1);
+          rawLineBuf = rawLineBuf.slice(nlIdx + 1);
+          emitLine(line);
+          nlIdx = rawLineBuf.indexOf('\n');
         }
-        if (castStream && !castTruncated) {
-          const elapsed = Math.max(0, (Date.now() - startedMs) / 1000);
-          const payload = doRedact ? redactSecrets(String(chunk)) : String(chunk);
-          const line = JSON.stringify([Number(elapsed.toFixed(4)), 'o', payload]) + '\n';
-          const bytes = Buffer.byteLength(line);
-          if (castWritten + bytes > maxBytes) {
-            castTruncated = true;
-          } else {
-            castWritten += bytes;
-            castStream.write(line);
-          }
+        if (rawLineBuf.length > MAX_LINE_BUF) {
+          flushPending();
         }
       },
       close() {
+        flushPending();
         if (stream) {
           stream.end();
           stream = null;
