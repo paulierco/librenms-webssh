@@ -1,22 +1,26 @@
 @extends('layouts.librenmsv1')
 
 @section('content')
-<div class="container-fluid" style="max-width:1350px;margin:22px auto">
+@include('webssh::partials.styles')
+<div class="container-fluid wssh-wrap wssh-page" style="max-width:1350px">
     {{-- Live Active SSH Sessions panel --}}
-    <div class="panel panel-default" id="wssh-active-panel">
-        <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-            <strong><i class="fa fa-circle text-success"></i> Active SSH Sessions (<span id="wssh-active-count">0</span>)</strong>
+    <div class="wssh-card" id="wssh-active-panel">
+        <div class="wssh-head">
+            <h3><span class="wssh-live-dot" id="wssh-active-dot" aria-hidden="true"></span>Active SSH Sessions (<span id="wssh-active-count">0</span>)</h3>
             <button type="button" id="wssh-active-refresh" class="btn btn-default btn-xs"><i class="fa fa-refresh"></i> Refresh</button>
         </div>
-        <div class="panel-body" id="wssh-active-body" style="padding:10px 14px">
+        <div id="wssh-active-body">
             <span class="text-muted" style="font-size:12px">Loading active sessions…</span>
         </div>
     </div>
 
-    <div class="panel panel-default">
-        <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-            <strong>WebSSH — Session History &amp; Audit Log</strong>
-            <div style="display:flex;align-items:center;gap:8px">
+    <div class="wssh-card">
+        <div class="wssh-head">
+            <div>
+                <h3><i class="fa fa-history wssh-head-icon" aria-hidden="true"></i>WebSSH — Session History</h3>
+                <div class="wssh-sub">Who connected, when, and what happened</div>
+            </div>
+            <div class="wssh-head-actions">
                 <span class="label {{ !empty($isAdmin) ? 'label-info' : 'label-default' }}">
                     {{ !empty($isAdmin) ? 'Admin view · All users' : 'Your sessions only' }}
                 </span>
@@ -27,7 +31,7 @@
                 <a href="{{ route('webssh.settings.index') }}" class="btn btn-default btn-xs"><i class="fa fa-sliders"></i> My Settings</a>
             </div>
         </div>
-        <div class="panel-body">
+        <div>
             @php
                 $evtFilter = $eventFilter ?? 'sessions';
                 $csvParams = array_filter(['q' => $search, 'event' => $evtFilter !== 'sessions' ? $evtFilter : '']);
@@ -58,7 +62,7 @@
                 <a href="{{ route('webssh.history.csv', $csvParams) }}" class="btn btn-default"><i class="fa fa-file-excel-o"></i> Export CSV</a>
             </form>
             <div class="table-responsive">
-                <table class="table table-striped table-hover">
+                <table class="wssh-table">
                     <thead>
                         <tr>
                             <th>Timestamp (UTC)</th>
@@ -115,9 +119,14 @@
                                     str_starts_with($evtName, 'collab_') => [str_replace('collab_', 'Collab ', $evtName), 'label-default'],
                                     default => ['Session', 'label-default'],
                                 };
+                                $rowTone = match (true) {
+                                    $statusInfo[1] === 'label-danger' || $evtBadge[1] === 'label-danger' => 'err',
+                                    $statusInfo[1] === 'label-warning' => 'warn',
+                                    default => '',
+                                };
                                 $tsRaw = (string) ($row['started_at'] ?? $row['at'] ?? '');
                             @endphp
-                            <tr>
+                            <tr data-wssh-tone="{{ $rowTone }}">
                                 <td class="text-nowrap">{{ $tsRaw !== '' ? str_replace(['T', 'Z'], [' ', ''], substr($tsRaw, 0, 19)) : '—' }}</td>
                                 <td class="text-nowrap"><span class="label {{ $evtBadge[1] }}">{{ $evtBadge[0] }}</span></td>
                                 <td>{{ $row['user'] ?? '—' }}</td>
@@ -175,7 +184,13 @@
                                 </td>
                             </tr>
                         @empty
-                            <tr><td colspan="10" class="text-muted">No recorded WebSSH audit entries found.</td></tr>
+                            <tr><td colspan="10"><div class="wssh-empty">
+                    <div class="wssh-empty-icon"><i class="fa fa-history" aria-hidden="true"></i></div>
+                    <div>
+                        <div class="wssh-empty-title">No matching sessions</div>
+                        <div class="wssh-empty-body">New sessions appear here. If you set a filter, try resetting it.</div>
+                    </div>
+                </div></td></tr>
                         @endforelse
                     </tbody>
                 </table>
@@ -237,6 +252,7 @@
             const data = await resp.json();
             const list = Array.isArray(data.sessions) ? data.sessions : [];
             if (countEl) countEl.textContent = String(list.length);
+            document.getElementById('wssh-active-dot')?.classList.toggle('is-live', list.length > 0);
             if (!list.length) {
                 bodyEl.innerHTML = '<span class="text-muted" style="font-size:12px">No active SSH sessions right now.</span>';
                 return;
@@ -261,7 +277,7 @@
                     <td class="text-right text-nowrap">${act}</td>
                 </tr>`;
             }).join('');
-            bodyEl.innerHTML = `<div class="table-responsive"><table class="table table-condensed table-hover" style="margin:0;font-size:12px">
+            bodyEl.innerHTML = `<div class="table-responsive"><table class="wssh-table">
                 <thead><tr><th>LibreNMS user</th><th>SSH user</th><th>Device</th><th>Target</th><th>Elapsed</th><th class="text-right">Action</th></tr></thead>
                 <tbody>${rows}</tbody>
             </table></div>`;
