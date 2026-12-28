@@ -1,0 +1,173 @@
+/**
+ * Shared terminal input, danger-guard, host-key badge, bell, and toolbar overflow
+ * module shared by both the LibreNMS Device SSH tab and Network SSH Workspace (v0.25.0).
+ * Loaded locally via webssh.asset route — zero external CDN dependencies.
+ */
+(function (root) {
+    'use strict';
+
+    function getDangerRe() {
+        return (root.WebSshCommon && root.WebSshCommon.DANGER_RE)
+            || /\b(?:reload|reboot|shutdown|poweroff|halt|write\s+erase|erase\s+startup|format\b|delete\s+(?:\/force|flash:|bootflash:)|rm\s+-rf|mkfs\b|dd\s+if=|request\s+system\s+(?:reboot|halt|zeroize)|\/system\s+(?:reboot|shutdown|reset-configuration))\b/i;
+    }
+
+    function playBellChime() {
+        try {
+            const Ctx = root.AudioContext || root.webkitAudioContext;
+            if (!Ctx) return;
+            const ctx = new Ctx();
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.value = 660;
+            gain.gain.value = 0.04;
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start();
+            osc.stop(ctx.currentTime + 0.12);
+        } catch (_) {}
+    }
+
+    function confirmSafePaste(text, dangerGuard) {
+        const str = String(text || '');
+        const lines = str.split(/\r?\n/);
+        if (dangerGuard && getDangerRe().test(str)) {
+            return root.confirm(
+                'WARNING: Pasted text contains a potentially destructive command (' + lines.length + ' lines).\n\nPreview:\n'
+                + lines.slice(0, 4).join('\n')
+                + '\n\nPaste anyway?'
+            );
+        }
+        if (lines.length > 5 || str.length > 500) {
+            return root.confirm(
+                'Large multi-line paste (' + lines.length + ' lines, ' + str.length + ' chars).\n\nPreview:\n'
+                + lines.slice(0, 4).join('\n')
+                + '\n…\n\nPaste into terminal?'
+            );
+        }
+        return true;
+    }
+
+    /**
+     * Unified terminal input handler shared by Device tab and Workspace.
+     * Cancelling a danger-guard prompt ALWAYS sends Ctrl-C (\x03) to clear the remote line.
+     */
+    function handleTerminalData(data, opts) {
+        const bufKey = opts.bufKey || 'cmdBuf';
+        const session = opts.session;
+        const dangerGuard = Boolean(opts.dangerGuard);
+        const sendData = opts.sendData;
+        const dangerRe = getDangerRe();
+
+        if (data === '\r' || data === '\n') {
+            const typed = String(session[bufKey] || '').trim();
+            session[bufKey] = '';
+            if (dangerGuard && typed && dangerRe.test(typed)) {
+                const label = typeof opts.targetLabel === 'function' ? opts.targetLabel() : (opts.targetLabel || 'device');
+                if (!root.confirm('SAFETY GUARD: Potentially destructive command detected:\n\n' + typed + '\n\nSend to ' + label + '?')) {
+                    if (typeof sendData === 'function') sendData('\x03');
+                    return false;
+                }
+            }
+            if (typed && typeof opts.onCommand === 'function') {
+                opts.onCommand(typed);
+            }
+        } else if (data === '\x7f' || data === '\b') {
+            session[bufKey] = String(session[bufKey] || '').slice(0, -1);
+        } else if (data === '\x03' || data === '\x15') {
+            session[bufKey] = '';
+        } else if (data.length === 1 && data >= ' ' && data <= '~') {
+            session[bufKey] = (String(session[bufKey] || '') + data).slice(-300);
+        } else if (data.includes('\n') || data.includes('\r')) {
+            if (dangerGuard && dangerRe.test(data)) {
+                const label = typeof opts.targetLabel === 'function' ? opts.targetLabel() : (opts.targetLabel || 'device');
+                if (!root.confirm('SAFETY GUARD: Pasted text contains a potentially destructive command. Send to ' + label + '?')) {
+                    return false;
+                }
+            }
+            session[bufKey] = '';
+        }
+
+        if (typeof sendData === 'function') sendData(data);
+        return true;
+    }
+
+    /**
+     * Format a compact host-key badge (Verified / First use / Changed / Error)
+     * keeping the full SHA256 fingerprint cleanly in the hover tooltip.
+     */
+    function formatHostKeyBadge(status, fingerprint, errorMsg) {
+        const fp = String(fingerprint || '');
+        if (status === 'error') {
+            return {
+                text: '⚠ Host key error',
+                title: errorMsg || 'SSH host key verification error',
+                cls: 'label label-danger',
+            };
+        }
+        if (status === 'unknown') {
+            return {
+                text: '⚠ Unverified key',
+                title: errorMsg || ('Unknown SSH host key: ' + fp),
+                cls: 'label label-warning',
+            };
+        }
+        if (status === 'changed') {
+            return {
+                text: '⚠ Key changed',
+                title: 'SSH host key changed: ' + fp,
+                cls: 'label label-danger',
+            };
+        }
+        if (status === 'tofu') {
+            return {
+                text: '✓ First use',
+                title: 'Trusted on first use (click to copy): ' + fp,
+                cls: 'label label-info',
+            };
+        }
+        return {
+            text: '✓ Verified',
+            title: 'Verified SSH host key (click to copy): ' + fp,
+            cls: 'label label-success',
+        };
+    }
+
+    /** Wire a compact toolbar overflow dropdown menu with outside-click & Escape closing. */
+    function initOverflowMenu(toggleBtn, menuEl) {
+        if (!toggleBtn || !menuEl) return;
+        const close = () => {
+            menuEl.hidden = true;
+            toggleBtn.setAttribute('aria-expanded', 'false');
+        };
+        toggleBtn.setAttribute('aria-haspopup', 'true');
+        toggleBtn.setAttribute('aria-expanded', 'false');
+        toggleBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const next = menuEl.hidden;
+            menuEl.hidden = !next;
+            toggleBtn.setAttribute('aria-expanded', next ? 'true' : 'false');
+        });
+        menuEl.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const btn = e.target.closest ? e.target.closest('button') : null;
+            if (btn && !btn.hasAttribute('data-keep-menu-open')) {
+                close();
+            }
+        });
+        document.addEventListener('click', (e) => {
+            if (!menuEl.hidden && !menuEl.contains(e.target) && e.target !== toggleBtn) close();
+        });
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && !menuEl.hidden) close();
+        });
+    }
+
+    root.WebSshTerminal = {
+        playBellChime: playBellChime,
+        confirmSafePaste: confirmSafePaste,
+        handleTerminalData: handleTerminalData,
+        formatHostKeyBadge: formatHostKeyBadge,
+        initOverflowMenu: initOverflowMenu,
+    };
+})(window);

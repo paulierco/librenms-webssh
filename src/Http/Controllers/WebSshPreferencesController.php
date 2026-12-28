@@ -169,7 +169,7 @@ final class WebSshPreferencesController
     {
         abort_unless(
             WebSshServiceProvider::isEnabled()
-            && config('webssh.allow_user_jump_hosts', true)
+            && config('webssh.allow_user_jump_hosts', false)
             && AccessGuard::canUse($request->user()),
             403
         );

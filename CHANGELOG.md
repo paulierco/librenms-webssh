@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.25.0
+
+### Structural Refactor, UI Cleanup & Controller Integration Tests
+- **Shared Terminal Module (`resources/assets/webssh-terminal.js`):**
+  - Extracted unified terminal input / danger-guard handling (`handleTerminalData`, guaranteeing `\x03` Ctrl-C on cancel across both single and broadcast sessions), `confirmSafePaste`, `playBellChime`, `formatHostKeyBadge`, and `initOverflowMenu` into a shared locally bundled asset allowlisted in `WebSshAssetController`.
+  - Refactored both `device/tabs/webssh.blade.php` and `workspace/index.blade.php` onto `window.WebSshTerminal` so danger-guard, host-key badge, and toolbar behavior stay in lockstep.
+- **Decluttered Terminal Toolbar & Compact Host-Key Badge:**
+  - Kept high-frequency controls visible in the terminal bar (Quick commands / Playbooks, Search, Files, Share, `⋯` More, Disconnect) and grouped secondary controls (Font A−/A+, Copy-on-select, Paste, Snapshot/Diff/History/Bookmark/Timestamps, Clear, Download log, Fullscreen/Popout) into a compact `⋯` overflow menu.
+  - Replaced noisy inline host-key hashes with a compact `🔒 Verified` / `🔒 First use` / `⚠ Key changed` / `⚠ Unverified key` badge that shows the full `SHA256:...` fingerprint on hover and copies it on click.
+- **Real Controller & Policy Integration Test Suite (`tests/integration.php`):**
+  - Added standalone controller-execution integration tests invoking `WebSshDeviceController`, `WebSshBulkController`, `WebSshWorkspaceController`, `WebSshShareController`, `WebSshAuditController`, `WebSshPreferencesController`, `WebSshHostKeyController`, `WebSshApprovalController`, and `WebSshTab` across roles (`admin`, `operator`, denied-ability overrides).
+  - Verified live HTTP status codes for `WEBSSH_ABILITY_ROLES` denials (`403`), Bulk command guardrails & fail-closed invalid regex (`403`/`422`), `require_notes_ack` (`422` → `200`), second-person approval lifecycle (`202` → dedup → approve → reason-mismatch `202` → matching `200` → single-use replay `202`), broker ability & personal-jump block (`403`), ad-hoc sensitive-device block (`403`), host-key approval fingerprint check (`422`), and CSV formula escaping.
+  - Wired `tests/integration.php` into `composer.json` and `.github/workflows/ci.yml`.
+
 ## v0.24.0
 
 > **Safer defaults & deployment notes:**

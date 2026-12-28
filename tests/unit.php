@@ -1053,11 +1053,14 @@ $expectedFp = 'SHA256:'.rtrim(base64_encode(hash('sha256', $pubBlob, true)), '='
 ok($keyMeta['encrypted'] === true && $keyMeta['fingerprint'] === $expectedFp,
     'v0.24.0 KeyVault::inspectKey detects OpenSSH bcrypt encryption and computes real SHA256 fingerprint');
 
-// Verify WebSshPolicy enforcement wired across controllers, Workspace Ctrl-C cancel, 80-char bulk label, LICENSE & SECURITY.md.
+// Verify WebSshPolicy enforcement wired across controllers, shared Ctrl-C cancel module, 80-char bulk label, LICENSE & SECURITY.md.
 $bulkCtrlSrc = (string) file_get_contents($repoRoot.'/src/Http/Controllers/WebSshBulkController.php');
 $shareCtrlSrc = (string) file_get_contents($repoRoot.'/src/Http/Controllers/WebSshShareController.php');
 $auditCtrlSrc = (string) file_get_contents($repoRoot.'/src/Http/Controllers/WebSshAuditController.php');
 $prefCtrlSrc = (string) file_get_contents($repoRoot.'/src/Http/Controllers/WebSshPreferencesController.php');
+$termJsSrc = (string) file_get_contents($repoRoot.'/resources/assets/webssh-terminal.js');
+$tabBladeSrc = (string) file_get_contents($repoRoot.'/resources/views/device/tabs/webssh.blade.php');
+$assetCtrlSrc = (string) file_get_contents($repoRoot.'/src/Http/Controllers/WebSshAssetController.php');
 ok(str_contains($bulkCtrlSrc, "WebSshPolicy::allows(\$user, 'bulk')")
     && str_contains($bulkCtrlSrc, 'WebSshPolicy::evaluateCommand')
     && str_contains($bulkCtrlSrc, 'require_second_person')
@@ -1066,9 +1069,27 @@ ok(str_contains($bulkCtrlSrc, "WebSshPolicy::allows(\$user, 'bulk')")
     && str_contains($auditCtrlSrc, "WebSshPolicy::allows(\$request->user(), 'kill')")
     && str_contains($auditCtrlSrc, "WebSshPolicy::allows(\$user, 'watch')")
     && str_contains($prefCtrlSrc, "WebSshPolicy::allows(\$request->user(), 'templates.manage')")
-    && str_contains($wsBlade, "data: '\\x03'")
+    && str_contains($termJsSrc, "sendData('\\x03')")
     && is_file($repoRoot.'/LICENSE')
     && is_file($repoRoot.'/SECURITY.md'),
-    'v0.24.0 policy enforcement, Workspace Ctrl-C cancel, 80-char snapshot label, LICENSE, and SECURITY.md present');
+    'v0.24.0 policy enforcement, shared Ctrl-C cancel, 80-char snapshot label, LICENSE, and SECURITY.md present');
+
+// 35. v0.25.0 shared terminal module, toolbar overflow menu, compact host-key badge, and integration test harness
+ok(str_contains($assetCtrlSrc, "'webssh-terminal.js'")
+    && str_contains($termJsSrc, 'formatHostKeyBadge')
+    && str_contains($termJsSrc, 'initOverflowMenu')
+    && str_contains($termJsSrc, 'handleTerminalData')
+    && str_contains($tabBladeSrc, 'webssh-terminal.js')
+    && str_contains($tabBladeSrc, 'id="wssh-more-toggle"')
+    && str_contains($tabBladeSrc, 'id="wssh-more-menu"')
+    && str_contains($tabBladeSrc, 'WebSshTerminal.handleTerminalData')
+    && str_contains($tabBladeSrc, 'WebSshTerminal.formatHostKeyBadge')
+    && str_contains($wsBlade, 'webssh-terminal.js')
+    && str_contains($wsBlade, 'id="wssh-ws-more-btn"')
+    && str_contains($wsBlade, 'id="wssh-ws-more-menu"')
+    && str_contains($wsBlade, 'WebSshTerminal.handleTerminalData')
+    && str_contains($wsBlade, 'WebSshTerminal.formatHostKeyBadge')
+    && is_file($repoRoot.'/tests/integration.php'),
+    'v0.25.0 shared webssh-terminal.js module, overflow menus, compact host-key badge, and tests/integration.php present');
 
 echo "All librenms-webssh PHP unit tests passed.\n";

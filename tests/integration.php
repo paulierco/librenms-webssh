@@ -1,0 +1,922 @@
+<?php
+
+declare(strict_types=1);
+
+/**
+ * Standalone controller, route, and role-matrix integration tests for librenms-webssh (v0.25.0).
+ *
+ * Exercises real PHP controllers directly against realistic LibreNMS / Laravel request,
+ * Gate, Http, Device, and User stubs — catching missing policy checks, governance bypasses,
+ * approval-binding regressions, and controller wiring errors that unit/grep tests miss.
+ *
+ * Run: php -d zend.assertions=1 -d assert.exception=1 tests/integration.php
+ */
+
+namespace Illuminate\Support {
+    class ServiceProvider
+    {
+        protected mixed $app = null;
+        protected function mergeConfigFrom(string $path, string $key): void {}
+        protected function loadViewsFrom(string $path, string $namespace): void {}
+        protected function loadRoutesFrom(string $path): void {}
+        protected function loadMigrationsFrom(string $path): void {}
+        /** @param list<string> $commands */
+        protected function commands(array $commands): void {}
+    }
+}
+
+namespace Illuminate\Http {
+    class Request
+    {
+        private ?object $userObj;
+        /** @var array<string, mixed> */
+        private array $inputs;
+        /** @var array<string, mixed> */
+        private array $queries;
+        /** @var array<string, string> */
+        private array $headers;
+
+        /**
+         * @param array<string, mixed> $inputs
+         * @param array<string, mixed> $queries
+         * @param array<string, string> $headers
+         */
+        public function __construct(?object $user = null, array $inputs = [], array $queries = [], array $headers = [])
+        {
+            $this->userObj = $user;
+            $this->inputs = $inputs;
+            $this->queries = $queries;
+            $this->headers = $headers;
+        }
+
+        public function user(): ?object
+        {
+            return $this->userObj;
+        }
+
+        public function input(?string $key = null, mixed $default = null): mixed
+        {
+            if ($key === null) {
+                return $this->inputs;
+            }
+
+            return array_key_exists($key, $this->inputs) ? $this->inputs[$key] : $default;
+        }
+
+        public function has(string $key): bool
+        {
+            return array_key_exists($key, $this->inputs);
+        }
+
+        /**
+         * @param list<string> $keys
+         * @return array<string, mixed>
+         */
+        public function only(array $keys): array
+        {
+            $out = [];
+            foreach ($keys as $k) {
+                if (array_key_exists($k, $this->inputs)) {
+                    $out[$k] = $this->inputs[$k];
+                }
+            }
+
+            return $out;
+        }
+
+        public function query(?string $key = null, mixed $default = null): mixed
+        {
+            if ($key === null) {
+                return $this->queries;
+            }
+
+            return array_key_exists($key, $this->queries) ? $this->queries[$key] : $default;
+        }
+
+        public function header(string $key, ?string $default = null): ?string
+        {
+            foreach ($this->headers as $k => $v) {
+                if (strcasecmp($k, $key) === 0) {
+                    return $v;
+                }
+            }
+
+            return $default;
+        }
+
+        public function json(): object
+        {
+            $data = $this->inputs;
+
+            return new class($data) {
+                /** @param array<string, mixed> $data */
+                public function __construct(private readonly array $data) {}
+                /** @return array<string, mixed> */
+                public function all(): array { return $this->data; }
+            };
+        }
+    }
+
+    class Response
+    {
+        /** @param array<string, string> $headers */
+        public function __construct(
+            public readonly string $content = '',
+            public readonly int $status = 200,
+            public readonly array $headers = []
+        ) {}
+
+        public function getStatusCode(): int { return $this->status; }
+        public function getContent(): string { return $this->content; }
+    }
+
+    class JsonResponse extends Response
+    {
+        /** @param array<string, mixed> $payload */
+        public function __construct(
+            public readonly array $payload = [],
+            int $status = 200,
+            array $headers = []
+        ) {
+            parent::__construct((string) json_encode($payload), $status, $headers);
+        }
+    }
+}
+
+namespace Illuminate\Http\Client {
+    class Response
+    {
+        /** @param array<string, mixed> $body */
+        public function __construct(
+            private readonly int $statusCode = 200,
+            private readonly array $body = []
+        ) {}
+
+        public function status(): int { return $this->statusCode; }
+        public function ok(): bool { return $this->statusCode === 200; }
+        public function successful(): bool { return $this->statusCode >= 200 && $this->statusCode < 300; }
+
+        public function json(?string $key = null, mixed $default = null): mixed
+        {
+            if ($key === null) {
+                return $this->body;
+            }
+
+            return array_key_exists($key, $this->body) ? $this->body[$key] : $default;
+        }
+    }
+
+    class PendingRequest
+    {
+        /** @var array<string, string> */
+        private array $headers = [];
+        private string $poolKey = '';
+
+        public function timeout(int $seconds): self { return $this; }
+        public function as(string $key): self { $this->poolKey = $key; return $this; }
+        /** @param array<string, string> $headers */
+        public function withHeaders(array $headers): self { $this->headers = array_merge($this->headers, $headers); return $this; }
+
+        public function get(string $url): Response
+        {
+            return $this->dispatch('GET', $url, []);
+        }
+
+        /** @param array<string, mixed> $payload */
+        public function post(string $url, array $payload = []): Response
+        {
+            return $this->dispatch('POST', $url, $payload);
+        }
+
+        /** @param array<string, mixed> $payload */
+        private function dispatch(string $method, string $url, array $payload): Response
+        {
+            $GLOBALS['wssh_http_calls'][] = ['method' => $method, 'url' => $url, 'payload' => $payload, 'headers' => $this->headers];
+            $handler = $GLOBALS['wssh_http_handler'] ?? null;
+            if (is_callable($handler)) {
+                $res = $handler($method, $url, $payload, $this->headers);
+                if ($res instanceof Response) {
+                    return $res;
+                }
+            }
+
+            return new Response(200, ['ok' => true]);
+        }
+
+        public function poolKey(): string { return $this->poolKey; }
+    }
+
+    class Pool
+    {
+        /** @var array<string, Response> */
+        public array $results = [];
+
+        public function as(string $key): object
+        {
+            $pool = $this;
+
+            return new class($pool, $key) {
+                /** @var array<string, string> */
+                private array $headers = [];
+
+                public function __construct(private readonly Pool $pool, private readonly string $key) {}
+                public function timeout(int $seconds): self { return $this; }
+                /** @param array<string, string> $headers */
+                public function withHeaders(array $headers): self { $this->headers = array_merge($this->headers, $headers); return $this; }
+                /** @param array<string, mixed> $payload */
+                public function post(string $url, array $payload = []): Response
+                {
+                    $req = (new PendingRequest())->withHeaders($this->headers);
+                    $resp = $req->post($url, $payload);
+                    $this->pool->results[$this->key] = $resp;
+
+                    return $resp;
+                }
+            };
+        }
+    }
+}
+
+namespace Illuminate\Support\Facades {
+    use Illuminate\Http\Client\PendingRequest;
+    use Illuminate\Http\Client\Pool;
+    use Illuminate\Http\Client\Response;
+
+    class Gate
+    {
+        public static function allows(string $ability, mixed $model = null): bool
+        {
+            $cb = $GLOBALS['wssh_gate'] ?? null;
+            if (is_callable($cb)) {
+                return (bool) $cb($ability, $model);
+            }
+
+            return true;
+        }
+
+        public static function authorize(string $ability, mixed $model = null): void
+        {
+            if (! self::allows($ability, $model)) {
+                throw new \TestHttpException(403, 'Gate denied: '.$ability);
+            }
+        }
+    }
+
+    class Http
+    {
+        public static function timeout(int $seconds): PendingRequest
+        {
+            return (new PendingRequest())->timeout($seconds);
+        }
+
+        /** @return array<string, Response> */
+        public static function pool(callable $callback): array
+        {
+            $pool = new Pool();
+            $callback($pool);
+
+            return $pool->results;
+        }
+    }
+
+    class Log
+    {
+        public static function critical(string $msg, array $ctx = []): void
+        {
+            $GLOBALS['wssh_logs'][] = ['level' => 'critical', 'msg' => $msg, 'ctx' => $ctx];
+        }
+    }
+
+    class Mail
+    {
+        public static function raw(string $text, callable $cb): void {}
+    }
+
+    class Schema
+    {
+        public static function hasTable(string $table): bool { return false; }
+        public static function hasColumn(string $table, string $column): bool { return false; }
+    }
+
+    class DB
+    {
+        public static function table(string $table): object
+        {
+            return new class {
+                public function where(mixed ...$args): self { return $this; }
+                public function value(string $col): mixed { return null; }
+                public function count(): int { return 0; }
+            };
+        }
+    }
+}
+
+namespace LibreNMS\Interfaces\UI {
+    use App\Models\Device;
+    use Illuminate\Http\Request;
+
+    interface DeviceTab
+    {
+        public function visible(Device $device): bool;
+        public function slug(): string;
+        public function icon(): string;
+        public function name(): string;
+        /** @return array<string, mixed> */
+        public function data(Device $device, Request $request): array;
+    }
+}
+
+namespace App\Models {
+    class User
+    {
+        public int $user_id;
+        public int $id;
+        public string $username;
+        private bool $adminFlag;
+        private bool $globalReadFlag;
+        /** @var list<string> */
+        private array $roles;
+
+        /** @param list<string> $roles */
+        public function __construct(int $id, string $username, bool $isAdmin = false, array $roles = [], bool $globalRead = false)
+        {
+            $this->user_id = $id;
+            $this->id = $id;
+            $this->username = $username;
+            $this->adminFlag = $isAdmin;
+            $this->roles = $roles;
+            $this->globalReadFlag = $globalRead;
+        }
+
+        public function isAdmin(): bool { return $this->adminFlag; }
+        public function hasGlobalRead(): bool { return $this->globalReadFlag; }
+        public function hasRole(string $role): bool { return in_array($role, $this->roles, true); }
+    }
+
+    class UserPref
+    {
+        /** @var array<string, mixed> */
+        public static array $store = [];
+
+        public static function getPref(object $user, string $pref, mixed $default = null): mixed
+        {
+            $k = ((int) ($user->user_id ?? $user->id ?? 0)).':'.$pref;
+
+            return array_key_exists($k, self::$store) ? self::$store[$k] : $default;
+        }
+
+        public static function setPref(object $user, string $pref, mixed $val): void
+        {
+            $k = ((int) ($user->user_id ?? $user->id ?? 0)).':'.$pref;
+            self::$store[$k] = $val;
+        }
+    }
+
+    class Eventlog
+    {
+        /** @var list<string> */
+        public static array $entries = [];
+
+        public static function log(string $message, mixed $device = null, string $type = 'system'): void
+        {
+            self::$entries[] = $message;
+        }
+    }
+
+    class Device
+    {
+        public int $device_id;
+        public string $hostname;
+        public string $ip;
+        public string $os;
+        public int $disabled;
+        public int $status;
+        public string $notes;
+        /** @var list<object> */
+        public array $groups;
+        /** @var array<string, mixed> */
+        private array $attribs;
+
+        /**
+         * @param list<object> $groups
+         * @param array<string, mixed> $attribs
+         */
+        public function __construct(
+            int $id,
+            string $hostname,
+            string $ip,
+            string $os = 'ios',
+            int $disabled = 0,
+            string $notes = '',
+            array $groups = [],
+            array $attribs = []
+        ) {
+            $this->device_id = $id;
+            $this->hostname = $hostname;
+            $this->ip = $ip;
+            $this->os = $os;
+            $this->disabled = $disabled;
+            $this->status = 1;
+            $this->notes = $notes;
+            $this->groups = $groups;
+            $this->attribs = $attribs;
+        }
+
+        public function getAttrib(string $key): mixed
+        {
+            return $this->attribs[$key] ?? null;
+        }
+
+        public static function query(): object
+        {
+            $devices = array_values($GLOBALS['wssh_devices'] ?? []);
+
+            return new class($devices) {
+                /** @var list<Device> */
+                private array $rows;
+                /** @var list<array{col:string,val:mixed}> */
+                private array $orConds = [];
+
+                /** @param list<Device> $rows */
+                public function __construct(array $rows) { $this->rows = $rows; }
+
+                /** @param list<int> $ids */
+                public function whereIn(string $col, array $ids): self
+                {
+                    $this->rows = array_values(array_filter($this->rows, static fn (Device $d): bool => in_array($d->{$col} ?? null, $ids, true)));
+
+                    return $this;
+                }
+
+                public function where(string $col, mixed $val): self
+                {
+                    if ($col === 'hostname') {
+                        $this->orConds[] = ['col' => 'hostname', 'val' => $val];
+
+                        return $this;
+                    }
+                    $this->rows = array_values(array_filter($this->rows, static fn (Device $d): bool => ($d->{$col} ?? null) === $val));
+
+                    return $this;
+                }
+
+                public function orWhere(string $col, mixed $val): self
+                {
+                    $this->orConds[] = ['col' => $col, 'val' => $val];
+
+                    return $this;
+                }
+
+                public function orderBy(string $col): self { return $this; }
+                public function limit(int $n): self { return $this; }
+                public function select(array $cols): self { return $this; }
+                public function with(string $rel): self { return $this; }
+
+                public function find(int $id): ?Device
+                {
+                    foreach ($this->rows as $d) {
+                        if ($d->device_id === $id) {
+                            return $d;
+                        }
+                    }
+
+                    return null;
+                }
+
+                /** @return list<Device> */
+                public function get(): array
+                {
+                    if ($this->orConds === []) {
+                        return $this->rows;
+                    }
+                    $conds = $this->orConds;
+
+                    return array_values(array_filter($this->rows, static function (Device $d) use ($conds): bool {
+                        foreach ($conds as $c) {
+                            if ($c['col'] === 'hostname' && $d->hostname === $c['val']) {
+                                return true;
+                            }
+                            if ($c['col'] === 'ip') {
+                                $bin = @inet_pton($d->ip);
+                                if ($d->ip === $c['val'] || ($bin !== false && $bin === $c['val'])) {
+                                    return true;
+                                }
+                            }
+                        }
+
+                        return false;
+                    }));
+                }
+            };
+        }
+    }
+}
+
+namespace {
+    use App\Models\Device;
+    use App\Models\User;
+    use App\Models\UserPref;
+    use Illuminate\Http\Client\Response as HttpClientResponse;
+    use Illuminate\Http\JsonResponse;
+    use Illuminate\Http\Request;
+    use Illuminate\Http\Response;
+    use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshApprovalController;
+    use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshAuditController;
+    use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshBulkController;
+    use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshDeviceController;
+    use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshHostKeyController;
+    use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshPreferencesController;
+    use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshShareController;
+    use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshWorkspaceController;
+    use LibreNMS\Plugins\WebSsh\Services\AdhocPolicyStore;
+    use LibreNMS\Plugins\WebSsh\Services\AuditLogReader;
+    use LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore;
+    use LibreNMS\Plugins\WebSsh\Services\CredentialBroker;
+    use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
+    use LibreNMS\Plugins\WebSsh\Services\KeyVault;
+    use LibreNMS\Plugins\WebSsh\Services\SettingsTemplates;
+    use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
+    use LibreNMS\Plugins\WebSsh\Services\UserPreferences;
+    use LibreNMS\Plugins\WebSsh\Tabs\WebSshTab;
+
+    final class TestHttpException extends RuntimeException
+    {
+        public function __construct(public readonly int $status, string $message = '')
+        {
+            parent::__construct($message !== '' ? $message : 'HTTP '.$status, $status);
+        }
+    }
+
+    $tmpBase = sys_get_temp_dir().'/webssh-int-'.bin2hex(random_bytes(4));
+    mkdir($tmpBase, 0700, true);
+    $auditDir = $tmpBase.'/audit';
+    mkdir($auditDir, 0700, true);
+
+    $GLOBALS['wssh_cfg'] = [
+        'webssh.secret' => 'integration-test-secret-0123456789abcdef',
+        'webssh.secret_previous' => '',
+        'webssh.vault_key' => '',
+        'webssh.device_tab' => true,
+        'webssh.audit_enabled' => true,
+        'webssh.audit_dir' => $auditDir,
+        'webssh.eventlog_enabled' => true,
+        'webssh.allow_saved_keys' => true,
+        'webssh.allow_user_jump_hosts' => false,
+        'webssh.allow_legacy_crypto' => false,
+        'webssh.allow_share_rw' => false,
+        'webssh.allow_break_glass' => true,
+        'webssh.allowed_roles' => 'admin,operator',
+        'webssh.ability_roles' => '',
+        'webssh.command_policies' => '',
+        'webssh.allowed_ports' => '22',
+        'webssh.default_port' => 22,
+        'webssh.jump_hosts' => '',
+        'webssh.jump_allowed_cidrs' => '',
+        'webssh.sensitive_groups' => 'core-prod',
+        'webssh.sensitive_reason_pattern' => '^CHG-\d+',
+        'webssh.require_second_person' => false,
+        'webssh.require_notes_ack' => false,
+        'webssh.credential_provider' => 'none',
+        'webssh.approvals_file' => $tmpBase.'/approvals.json',
+        'webssh.adhoc_policy_file' => $tmpBase.'/adhoc.json',
+        'webssh.templates_file' => $tmpBase.'/templates.json',
+        'webssh.snapshots_dir' => $tmpBase.'/snapshots',
+        'webssh.proxy_internal_url' => 'http://127.0.0.1:8765',
+        'webssh.ws_path' => '/plugin/webssh/ws',
+        'webssh.ticket_ttl_seconds' => 30,
+        'webssh.bulk_concurrency' => 5,
+        'webssh.bulk_timeout_seconds' => 15,
+    ];
+    $GLOBALS['wssh_auth_user'] = null;
+    $GLOBALS['wssh_app'] = [];
+    $GLOBALS['wssh_devices'] = [];
+    $GLOBALS['wssh_gate'] = null;
+    $GLOBALS['wssh_http_handler'] = null;
+    $GLOBALS['wssh_http_calls'] = [];
+    $GLOBALS['wssh_logs'] = [];
+
+    function config(string $key, mixed $default = null): mixed
+    {
+        return array_key_exists($key, $GLOBALS['wssh_cfg']) ? $GLOBALS['wssh_cfg'][$key] : $default;
+    }
+
+    function app(?string $class = null): mixed
+    {
+        if ($class === null) {
+            return null;
+        }
+        if (isset($GLOBALS['wssh_app'][$class])) {
+            return $GLOBALS['wssh_app'][$class];
+        }
+
+        return new $class();
+    }
+
+    function auth(): object
+    {
+        return new class {
+            public function user(): ?object { return $GLOBALS['wssh_auth_user']; }
+        };
+    }
+
+    function response(?string $content = null, int $status = 200, array $headers = []): mixed
+    {
+        if ($content !== null) {
+            return new Response($content, $status, $headers);
+        }
+
+        return new class {
+            /** @param array<string, mixed> $data */
+            public function json(array $data = [], int $status = 200, array $headers = []): JsonResponse
+            {
+                return new JsonResponse($data, $status, $headers);
+            }
+        };
+    }
+
+    function abort(int $code, string $message = ''): never
+    {
+        throw new TestHttpException($code, $message);
+    }
+
+    function abort_unless(bool $condition, int $code, string $message = ''): void
+    {
+        if (! $condition) {
+            throw new TestHttpException($code, $message);
+        }
+    }
+
+    function abort_if(bool $condition, int $code, string $message = ''): void
+    {
+        if ($condition) {
+            throw new TestHttpException($code, $message);
+        }
+    }
+
+    function route(string $name, array $params = []): string
+    {
+        return '/route/'.$name.'?'.http_build_query($params);
+    }
+
+    function url(string $path = ''): string
+    {
+        return 'http://localhost'.$path;
+    }
+
+    function storage_path(string $path = ''): string
+    {
+        global $tmpBase;
+
+        return $tmpBase.'/'.$path;
+    }
+
+    function view(string $name, array $data = []): array
+    {
+        return ['view' => $name, 'data' => $data];
+    }
+
+    // Load all plugin PHP sources (contracts, services, provider, tab, controllers).
+    $repoRoot = dirname(__DIR__);
+    foreach (glob($repoRoot.'/src/Contracts/*.php') ?: [] as $f) {
+        require_once $f;
+    }
+    foreach (glob($repoRoot.'/src/Services/*.php') ?: [] as $f) {
+        require_once $f;
+    }
+    require_once $repoRoot.'/src/WebSshServiceProvider.php';
+    require_once $repoRoot.'/src/Tabs/WebSshTab.php';
+    foreach (glob($repoRoot.'/src/Http/Controllers/*.php') ?: [] as $f) {
+        require_once $f;
+    }
+
+    $passed = 0;
+    function itOk(bool $cond, string $label): void
+    {
+        global $passed;
+        if (! $cond) {
+            fwrite(STDERR, "INTEGRATION FAIL: {$label}\n");
+            exit(1);
+        }
+        $passed++;
+        echo "OK: {$label}\n";
+    }
+
+    /** @return array{status:int,payload:array<string,mixed>,content:string,error:string} */
+    function callCtrl(callable $fn): array
+    {
+        try {
+            $res = $fn();
+            if ($res instanceof JsonResponse) {
+                return ['status' => $res->status, 'payload' => $res->payload, 'content' => $res->content, 'error' => (string) ($res->payload['error'] ?? '')];
+            }
+            if ($res instanceof Response) {
+                return ['status' => $res->status, 'payload' => [], 'content' => $res->content, 'error' => ''];
+            }
+
+            return ['status' => 200, 'payload' => is_array($res) ? $res : [], 'content' => '', 'error' => ''];
+        } catch (TestHttpException $e) {
+            return ['status' => $e->status, 'payload' => [], 'content' => '', 'error' => $e->getMessage()];
+        }
+    }
+
+    $admin = new User(1, 'netadmin', true, ['admin']);
+    $operator = new User(2, 'bob', false, ['operator']);
+    $viewer = new User(3, 'readonly_user', false, ['user'], true);
+
+    $normalDev = new Device(10, 'access-sw01', '10.10.1.10', 'ios', 0, 'Verify uplink before reboot');
+    $sensitiveDev = new Device(20, 'core-rtr01', '10.20.1.1', 'ios', 0, '', [(object) ['id' => 5, 'name' => 'core-prod']]);
+    $disabledDev = new Device(30, 'retired-sw01', '10.10.1.30', 'ios', 1);
+    $GLOBALS['wssh_devices'] = [10 => $normalDev, 20 => $sensitiveDev, 30 => $disabledDev];
+
+    $resolver = new TargetResolver();
+    $vault = new KeyVault();
+    $jumps = new JumpHostStore();
+    $prefs = new UserPreferences();
+    $templates = new SettingsTemplates($GLOBALS['wssh_cfg']['webssh.templates_file']);
+    $approvalStore = new ChangeApprovalStore($GLOBALS['wssh_cfg']['webssh.approvals_file']);
+    $adhocStore = new AdhocPolicyStore($GLOBALS['wssh_cfg']['webssh.adhoc_policy_file']);
+    $GLOBALS['wssh_app'][ChangeApprovalStore::class] = $approvalStore;
+    $GLOBALS['wssh_app'][AdhocPolicyStore::class] = $adhocStore;
+    $GLOBALS['wssh_app'][JumpHostStore::class] = $jumps;
+    $GLOBALS['wssh_app'][UserPreferences::class] = $prefs;
+    $GLOBALS['wssh_app'][KeyVault::class] = $vault;
+    $GLOBALS['wssh_app'][TargetResolver::class] = $resolver;
+
+    // ── 1. Bulk Runner permission matrix, command policies, sensitive-device & second-person checks ──
+    $bulkCtrl = new WebSshBulkController();
+
+    // 1a. {"bulk":"none"} blocks both run() and startJob() with HTTP 403.
+    $GLOBALS['wssh_cfg']['webssh.ability_roles'] = '{"bulk":"none"}';
+    $r1 = callCtrl(fn () => $bulkCtrl->run(new Request($operator, ['device_ids' => [10], 'command' => 'show version', 'username' => 'ops', 'password' => 'pw']), $resolver, $vault, $jumps));
+    $r2 = callCtrl(fn () => $bulkCtrl->startJob(new Request($operator, ['device_ids' => [10], 'command' => 'show version', 'username' => 'ops', 'password' => 'pw']), $resolver, $vault, $jumps));
+    itOk($r1['status'] === 403 && $r2['status'] === 403, 'Bulk run() and startJob() enforce ability_roles {"bulk":"none"} (403)');
+    $GLOBALS['wssh_cfg']['webssh.ability_roles'] = '';
+
+    // 1b. Command policy allow-list blocks "reload" on both run() and startJob(), while RouterOS /interface print passes.
+    $GLOBALS['wssh_cfg']['webssh.command_policies'] = '{"operator":{"allow":"^(show|/(interface|ip) .*print)\\b"}}';
+    $rReloadRun = callCtrl(fn () => $bulkCtrl->run(new Request($operator, ['device_ids' => [10], 'command' => 'reload', 'username' => 'ops', 'password' => 'pw']), $resolver, $vault, $jumps));
+    $rReloadJob = callCtrl(fn () => $bulkCtrl->startJob(new Request($operator, ['device_ids' => [10], 'command' => 'reload', 'username' => 'ops', 'password' => 'pw']), $resolver, $vault, $jumps));
+    itOk($rReloadRun['status'] === 403 && $rReloadJob['status'] === 403, 'Bulk run() and startJob() enforce WEBSSH_COMMAND_POLICIES allow-list (blocks reload with 403)');
+
+    // 1c. Invalid PCRE-only (?i) command policy fails CLOSED in Bulk Runner.
+    $GLOBALS['wssh_cfg']['webssh.command_policies'] = '{"operator":{"allow":"(?i)^show"}}';
+    $rBadPolBulk = callCtrl(fn () => $bulkCtrl->run(new Request($operator, ['device_ids' => [10], 'command' => 'show version', 'username' => 'ops', 'password' => 'pw']), $resolver, $vault, $jumps));
+    itOk($rBadPolBulk['status'] === 403, 'Bulk run() fails CLOSED on invalid PCRE-only (?i) policy (403)');
+    $GLOBALS['wssh_cfg']['webssh.command_policies'] = '';
+
+    // 1d. Bulk targeting sensitive device as operator (lacks bulk.sensitive) -> 403; as admin under require_second_person=true -> 422.
+    $rSensOp = callCtrl(fn () => $bulkCtrl->run(new Request($operator, ['device_ids' => [20], 'command' => 'show ver', 'username' => 'ops', 'password' => 'pw', 'reason' => 'CHG-100']), $resolver, $vault, $jumps));
+    itOk($rSensOp['status'] === 403, 'Bulk run() blocks non-admin on sensitive device lacking bulk.sensitive (403)');
+
+    $GLOBALS['wssh_cfg']['webssh.require_second_person'] = true;
+    $rSens2p = callCtrl(fn () => $bulkCtrl->startJob(new Request($admin, ['device_ids' => [20], 'command' => 'show ver', 'username' => 'ops', 'password' => 'pw', 'reason' => 'CHG-100']), $resolver, $vault, $jumps));
+    itOk($rSens2p['status'] === 422, 'Bulk startJob() refuses sensitive devices when WEBSSH_REQUIRE_SECOND_PERSON=true (422)');
+    $GLOBALS['wssh_cfg']['webssh.require_second_person'] = false;
+
+    // 1e. Disabled device excluded from bulk execution.
+    $GLOBALS['wssh_http_calls'] = [];
+    $rDisabled = callCtrl(fn () => $bulkCtrl->startJob(new Request($admin, ['device_ids' => [30], 'command' => 'show ver', 'username' => 'ops', 'password' => 'pw']), $resolver, $vault, $jumps));
+    itOk($rDisabled['status'] === 422 && count($GLOBALS['wssh_http_calls']) === 0, 'Bulk startJob() excludes disabled devices and makes zero proxy calls (422)');
+
+    // ── 2. Device ticket() controller: connect matrix, notes_ack, port guard, command policy, second-person reason-bound approval, broker ──
+    $devCtrl = new WebSshDeviceController();
+    $approvalCtrl = new WebSshApprovalController();
+
+    // 2a. {"connect":"none"} denies ticket() and hides WebSshTab::visible().
+    $GLOBALS['wssh_cfg']['webssh.ability_roles'] = '{"connect":"none"}';
+    $GLOBALS['wssh_auth_user'] = $operator;
+    $tab = new WebSshTab();
+    $rConnDeny = callCtrl(fn () => $devCtrl->ticket($normalDev, new Request($operator), $resolver));
+    itOk($rConnDeny['status'] === 403 && $tab->visible($normalDev) === false, 'Device ticket() (403) and WebSshTab::visible() (false) enforce {"connect":"none"}');
+    $GLOBALS['wssh_cfg']['webssh.ability_roles'] = '';
+    itOk($tab->visible($normalDev) === true, 'WebSshTab::visible() returns true when connect ability is permitted');
+
+    // 2b. Port override outside WEBSSH_ALLOWED_PORTS -> 422.
+    $rBadPort = callCtrl(fn () => $devCtrl->ticket($normalDev, new Request($operator, ['port' => 2222]), $resolver));
+    itOk($rBadPort['status'] === 422, 'Device ticket() rejects port override outside WEBSSH_ALLOWED_PORTS (422)');
+
+    // 2c. Invalid WEBSSH_COMMAND_POLICIES fails CLOSED in Device ticket() -> 422.
+    $GLOBALS['wssh_cfg']['webssh.command_policies'] = '{"operator":{"allow":"(?i)^show"}}';
+    $rBadPolDev = callCtrl(fn () => $devCtrl->ticket($normalDev, new Request($operator), $resolver));
+    itOk($rBadPolDev['status'] === 422, 'Device ticket() refuses connection on invalid command policy (422)');
+    $GLOBALS['wssh_cfg']['webssh.command_policies'] = '';
+
+    // 2d. Device notes acknowledgement enforcement (422 without ack, 200 with ack).
+    $GLOBALS['wssh_cfg']['webssh.require_notes_ack'] = true;
+    $rNoAck = callCtrl(fn () => $devCtrl->ticket($normalDev, new Request($operator), $resolver));
+    $rWithAck = callCtrl(fn () => $devCtrl->ticket($normalDev, new Request($operator, ['notes_ack' => true]), $resolver));
+    itOk($rNoAck['status'] === 422 && ! empty($rNoAck['payload']['notes_ack_required']) && $rWithAck['status'] === 200 && ! empty($rWithAck['payload']['ticket']),
+        'Device ticket() enforces notes_ack=true (422 without, 200 with)');
+    $GLOBALS['wssh_cfg']['webssh.require_notes_ack'] = false;
+
+    // 2e. Sensitive device + second-person approval full lifecycle (create -> dedupe -> self-approve rejected -> admin approve -> mismatched reason rejected -> exact reason succeeds -> replay rejected).
+    $GLOBALS['wssh_cfg']['webssh.require_second_person'] = true;
+    $rNoReason = callCtrl(fn () => $devCtrl->ticket($sensitiveDev, new Request($operator, ['reason' => 'no-ticket']), $resolver));
+    itOk($rNoReason['status'] === 422, 'Sensitive device rejects reason not matching pattern (422)');
+
+    $rPend1 = callCtrl(fn () => $devCtrl->ticket($sensitiveDev, new Request($operator, ['reason' => 'CHG-100']), $resolver));
+    $rPend2 = callCtrl(fn () => $devCtrl->ticket($sensitiveDev, new Request($operator, ['reason' => 'CHG-100']), $resolver));
+    $appId = (string) ($rPend1['payload']['approval_id'] ?? '');
+    itOk($rPend1['status'] === 202 && $appId !== '' && ($rPend2['payload']['approval_id'] ?? '') === $appId && ! empty($rPend2['payload']['reused']),
+        'Second-person approval returns 202 and deduplicates repeated pending requests');
+
+    // Non-admin cannot approve (403); admin approves (200); self-approval rejected (422).
+    $rOpApprove = callCtrl(fn () => $approvalCtrl->approve($appId, new Request($operator), $approvalStore));
+    itOk($rOpApprove['status'] === 403, 'ApprovalController::approve() rejects non-admin (403)');
+    $rAdminApprove = callCtrl(fn () => $approvalCtrl->approve($appId, new Request($admin), $approvalStore));
+    itOk($rAdminApprove['status'] === 200, 'ApprovalController::approve() approves pending request as admin (200)');
+
+    // Mismatched reason CHG-999 MUST NOT accept approval for CHG-100!
+    $rWrongReason = callCtrl(fn () => $devCtrl->ticket($sensitiveDev, new Request($operator, ['reason' => 'CHG-999', 'approval_id' => $appId]), $resolver));
+    itOk($rWrongReason['status'] === 202 && ($rWrongReason['payload']['approval_id'] ?? '') !== $appId,
+        'Approval for CHG-100 is rejected when reused for CHG-999 (reason-bound)');
+
+    // Matching reason CHG-100 succeeds (200) and consumes single-use approval so immediate replay returns 202.
+    $rRightReason = callCtrl(fn () => $devCtrl->ticket($sensitiveDev, new Request($operator, ['reason' => 'CHG-100', 'approval_id' => $appId]), $resolver));
+    $rReplay = callCtrl(fn () => $devCtrl->ticket($sensitiveDev, new Request($operator, ['reason' => 'CHG-100', 'approval_id' => $appId]), $resolver));
+    itOk($rRightReason['status'] === 200 && ! empty($rRightReason['payload']['ticket']) && $rReplay['status'] === 202,
+        'Matching reason CHG-100 consumes single-use approval (200) and blocks replay (202)');
+    $GLOBALS['wssh_cfg']['webssh.require_second_person'] = false;
+
+    // 2f. Credential broker: operator denied by default policy (403), admin blocked from pairing broker with personal jump host (403).
+    $GLOBALS['wssh_cfg']['webssh.credential_provider'] = 'librenms';
+    $rBrokerOp = callCtrl(fn () => $devCtrl->ticket($normalDev, new Request($operator, ['use_broker' => true]), $resolver));
+    itOk($rBrokerOp['status'] === 403, 'Device ticket() blocks operator from brokered credentials by default (403)');
+    $GLOBALS['wssh_cfg']['webssh.allow_user_jump_hosts'] = true;
+    $storedUserJump = $jumps->store($admin, ['name' => 'My Bastion', 'host' => '10.99.0.10', 'port' => 22, 'username' => 'ops']);
+    $rBrokerUserJump = callCtrl(fn () => $devCtrl->ticket($normalDev, new Request($admin, ['use_broker' => true, 'jump_id' => $storedUserJump['id']]), $resolver));
+    itOk($rBrokerUserJump['status'] === 403, 'Device ticket() refuses pairing brokered credentials with personal jump host (403)');
+    $GLOBALS['wssh_cfg']['webssh.allow_user_jump_hosts'] = false;
+    $GLOBALS['wssh_cfg']['webssh.credential_provider'] = 'none';
+
+    // ── 3. AuditController: kill/watch ability enforcement & CSV formula escaping ──
+    $auditCtrl = new WebSshAuditController();
+    $GLOBALS['wssh_cfg']['webssh.ability_roles'] = '{"kill":"none","watch":"none"}';
+    $rKillDeny = callCtrl(fn () => $auditCtrl->killSession('sess-1', new Request($admin)));
+    $rWatchDeny = callCtrl(fn () => $auditCtrl->watchTicket('sess-1', new Request($admin)));
+    itOk($rKillDeny['status'] === 403 && $rWatchDeny['status'] === 403, 'AuditController killSession() and watchTicket() enforce ability_roles {"kill":"none","watch":"none"} (403)');
+    $GLOBALS['wssh_cfg']['webssh.ability_roles'] = '';
+
+    file_put_contents($auditDir.'/audit.jsonl', json_encode([
+        'event' => 'session_end', 'started_at' => '2026-01-01T00:00:00Z', 'ended_at' => '2026-01-01T00:01:00Z',
+        'uid' => 1, 'user' => 'netadmin', 'ssh_user' => 'admin', 'hostname' => 'sw1', 'host' => '10.0.0.1', 'port' => 22,
+        'reason' => '=HYPERLINK("http://evil.test","click")', 'duration_s' => 60, 'session_id' => 'sid-csv-1',
+    ])."\n");
+    $rCsv = callCtrl(fn () => $auditCtrl->exportCsv(new Request($admin), new AuditLogReader($auditDir)));
+    itOk($rCsv['status'] === 200 && str_contains($rCsv['content'], "'=HYPERLINK("), 'AuditController::exportCsv() neutralizes formula injection in untrusted reason field');
+
+    // ── 4. ShareController: share.ro / share.rw ability enforcement ──
+    $shareCtrl = new WebSshShareController();
+    $GLOBALS['wssh_http_handler'] = static fn (string $m, string $u): HttpClientResponse => new HttpClientResponse(200, [
+        'sessions' => [['session_id' => 'sess-bob', 'uid' => 2, 'device_id' => 10, 'hostname' => 'access-sw01']],
+    ]);
+    $GLOBALS['wssh_cfg']['webssh.ability_roles'] = '{"share.ro":"none","share.rw":"none"}';
+    $rShareRo = callCtrl(fn () => $shareCtrl->createInvite('sess-bob', new Request($operator, ['access' => 'ro'])));
+    $rShareRw = callCtrl(fn () => $shareCtrl->createInvite('sess-bob', new Request($operator, ['access' => 'rw'])));
+    itOk($rShareRo['status'] === 403 && $rShareRw['status'] === 403, 'ShareController::createInvite() enforces share.ro and share.rw policies (403)');
+    $GLOBALS['wssh_cfg']['webssh.ability_roles'] = '';
+
+    // ── 5. PreferencesController: templates.manage & allow_user_jump_hosts default-off ──
+    $prefCtrl = new WebSshPreferencesController();
+    $GLOBALS['wssh_cfg']['webssh.ability_roles'] = '{"templates.manage":"none"}';
+    $rTplStore = callCtrl(fn () => $prefCtrl->storeTemplate(new Request($admin, ['name' => 'Base']), $prefs, $jumps, $templates));
+    $rTplDel = callCtrl(fn () => $prefCtrl->destroyTemplate('tpl-1', new Request($admin), $templates));
+    itOk($rTplStore['status'] === 403 && $rTplDel['status'] === 403, 'PreferencesController enforces templates.manage on storeTemplate() and destroyTemplate() (403)');
+    $GLOBALS['wssh_cfg']['webssh.ability_roles'] = '';
+
+    $rJumpOff = callCtrl(fn () => $prefCtrl->storeJump(new Request($operator, ['name' => 'Bastion', 'host' => '10.10.0.5', 'port' => 22]), $jumps));
+    itOk($rJumpOff['status'] === 403, 'PreferencesController::storeJump() rejects personal jump hosts when allow_user_jump_hosts=false (403)');
+
+    // ── 6. HostKeyController: trust_hostkey policy & required SHA256 fingerprint against TOCTOU ──
+    $hkCtrl = new WebSshHostKeyController();
+    $GLOBALS['wssh_cfg']['webssh.ability_roles'] = '{"trust_hostkey":"none"}';
+    $rHkDeny = callCtrl(fn () => $hkCtrl->approve(new Request($admin, ['key' => '10.0.0.1:22', 'fingerprint' => 'SHA256:'.str_repeat('A', 43)])));
+    itOk($rHkDeny['status'] === 403, 'HostKeyController::approve() enforces trust_hostkey policy (403)');
+    $GLOBALS['wssh_cfg']['webssh.ability_roles'] = '';
+
+    $rHkNoFp = callCtrl(fn () => $hkCtrl->approve(new Request($admin, ['key' => '10.0.0.1:22'])));
+    itOk($rHkNoFp['status'] === 422, 'HostKeyController::approve() requires pending SHA256 fingerprint (422 without)');
+
+    // ── 7. WorkspaceController::adhocTicket(): role policy & blocking sensitive LibreNMS devices ──
+    $wsCtrl = new WebSshWorkspaceController();
+    $adhocStore->save(['enabled' => true, 'allowed_cidrs' => '10.0.0.0/8', 'allowed_ports' => '22', 'allowed_roles' => 'admin,operator', 'require_reason' => false]);
+    $GLOBALS['wssh_cfg']['webssh.ability_roles'] = '{"adhoc":"none"}';
+    $rAdhocDeny = callCtrl(fn () => $wsCtrl->adhocTicket(new Request($operator, ['host' => '10.10.1.50', 'port' => 22]), $adhocStore, $jumps, $vault));
+    itOk($rAdhocDeny['status'] === 403, 'WorkspaceController::adhocTicket() enforces {"adhoc":"none"} (403)');
+    $GLOBALS['wssh_cfg']['webssh.ability_roles'] = '';
+
+    $rAdhocSens = callCtrl(fn () => $wsCtrl->adhocTicket(new Request($admin, ['host' => '10.20.1.1', 'port' => 22]), $adhocStore, $jumps, $vault));
+    itOk($rAdhocSens['status'] === 403 && ! empty($rAdhocSens['payload']['sensitive_device']),
+        'WorkspaceController::adhocTicket() blocks connecting to sensitive LibreNMS device IP (403)');
+
+    $rAdhocOk = callCtrl(fn () => $wsCtrl->adhocTicket(new Request($admin, ['host' => '10.10.1.50', 'port' => 22]), $adhocStore, $jumps, $vault));
+    itOk($rAdhocOk['status'] === 200 && ! empty($rAdhocOk['payload']['ticket']),
+        'WorkspaceController::adhocTicket() issues ticket for permitted non-sensitive host (200)');
+
+    // Cleanup temp directory.
+    foreach (glob($tmpBase.'/*/*') ?: [] as $f) { @unlink($f); }
+    foreach (glob($tmpBase.'/*') ?: [] as $f) { is_dir($f) ? @rmdir($f) : @unlink($f); }
+    @rmdir($tmpBase);
+
+    echo "All {$passed} librenms-webssh PHP controller integration tests passed.\n";
+}

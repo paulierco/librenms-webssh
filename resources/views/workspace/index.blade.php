@@ -116,6 +116,12 @@
         .wssh-ws-footer { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:5px 12px; background:#11151d; border-top:1px solid var(--ws-border); font-size:11px; color:var(--ws-muted); flex-shrink:0; }
         .wssh-ws-toast { color:#4ade80; font-size:11px; margin-left:6px; opacity:0; transition:opacity .2s ease; }
         .wssh-ws-toast.is-visible { opacity:1; }
+        .wssh-ws-more-wrap { position:relative; display:inline-block; }
+        .wssh-ws-more-menu { position:absolute; top:100%; right:0; margin-top:4px; min-width:200px; padding:6px; background:#1c2330; border:1px solid #334155; border-radius:6px; box-shadow:0 10px 24px rgba(0,0,0,.55); z-index:100002; display:flex; flex-direction:column; gap:4px; }
+        .wssh-ws-more-menu[hidden] { display:none!important; }
+        .wssh-ws-more-menu .wssh-ws-btn { width:100%; justify-content:flex-start; }
+        .wssh-ws-more-row { display:flex; gap:4px; }
+        .wssh-ws-more-row .wssh-ws-btn { justify-content:center; }
     </style>
 
     <div class="wssh-ws-wrap" id="wssh-ws-shell">
@@ -343,7 +349,7 @@
                         <strong id="wssh-ws-active-host" style="color:#f1f5f9"></strong>
                         <span id="wssh-ws-active-meta" style="color:#8b9bb4;font-size:11px"></span>
                         <span id="wssh-ws-jump-badge" class="label label-info" style="display:none;font-size:10px"></span>
-                        <span id="wssh-ws-fp-badge" style="display:none;font-size:10px;color:#94a3b8;font-family:monospace"></span>
+                        <span id="wssh-ws-fp-badge" class="label label-success" style="display:none;font-size:10px;cursor:pointer"></span>
                         <span id="wssh-ws-rtt-badge" class="wssh-ws-rtt" style="display:none" title="WebSocket/proxy round-trip latency"></span>
                         <span id="wssh-ws-watch-badge" class="label label-warning" style="display:none;font-size:10px"></span>
                         <span id="wssh-ws-collab-badge" class="label label-success" style="display:none;font-size:10px"></span>
@@ -357,23 +363,30 @@
                         <select id="wssh-ws-snippets" class="wssh-ws-select" style="max-width:145px">
                             <option value="">Quick commands…</option>
                         </select>
-                        <button type="button" class="wssh-ws-btn" id="wssh-ws-snap-btn" title="Capture troubleshooting output snapshot (Before/After)"><i class="fa fa-camera"></i></button>
-                        <button type="button" class="wssh-ws-btn" id="wssh-ws-diff-btn" title="Side-by-side output comparison (snapshots or open tabs)"><i class="fa fa-columns"></i> Diff</button>
-                        <button type="button" class="wssh-ws-btn" id="wssh-ws-history-btn" title="Searchable command history (Ctrl+Shift+H)"><i class="fa fa-history"></i></button>
-                        <button type="button" class="wssh-ws-btn" id="wssh-ws-bookmark-btn" title="Bookmark current terminal line"><i class="fa fa-bookmark-o"></i></button>
                         <select id="wssh-ws-bookmarks" class="wssh-ws-select" style="max-width:125px;display:none" title="Jump to bookmarked output line">
                             <option value="">Bookmarks…</option>
                         </select>
-                        <button type="button" class="wssh-ws-btn" id="wssh-ws-ts-btn" title="Toggle [HH:MM:SS] timestamps in downloaded logs"><i class="fa fa-clock-o"></i></button>
                         <button type="button" class="wssh-ws-btn" id="wssh-ws-find-btn" title="Search terminal or all open tabs (Ctrl+F)"><i class="fa fa-search"></i></button>
-                        <button type="button" class="wssh-ws-btn" id="wssh-ws-paste-btn" title="Paste from clipboard (with multi-line safety confirmation)"><i class="fa fa-clipboard"></i></button>
-                        <button type="button" class="wssh-ws-btn" id="wssh-ws-font-dec" title="Decrease font size (workspace-wide)">A−</button>
-                        <button type="button" class="wssh-ws-btn" id="wssh-ws-font-inc" title="Increase font size (workspace-wide)">A+</button>
                         <button type="button" class="wssh-ws-btn" id="wssh-ws-sftp-btn" title="SFTP File Manager"><i class="fa fa-folder-open-o"></i> Files</button>
                         <button type="button" class="wssh-ws-btn" id="wssh-ws-share-btn" title="Create temporary collaborative share link (requires your live approval)"><i class="fa fa-share-alt"></i> Share</button>
-                        <button type="button" class="wssh-ws-btn" id="wssh-ws-clear-btn" title="Clear terminal">Clear</button>
-                        <button type="button" class="wssh-ws-btn" id="wssh-ws-log-btn" title="Download selected text (if highlighted) or full session log"><i class="fa fa-download"></i></button>
-                        <button type="button" class="wssh-ws-btn" id="wssh-ws-popout-btn" title="Open device in separate browser window"><i class="fa fa-external-link"></i></button>
+                        <div class="wssh-ws-more-wrap">
+                            <button type="button" class="wssh-ws-btn" id="wssh-ws-more-btn" title="More tools (snapshots, diff, history, bookmarks, font size, paste, log, clear)"><i class="fa fa-ellipsis-h"></i></button>
+                            <div class="wssh-ws-more-menu" id="wssh-ws-more-menu" hidden>
+                                <div class="wssh-ws-more-row">
+                                    <button type="button" class="wssh-ws-btn" id="wssh-ws-font-dec" data-keep-menu-open title="Decrease font size (workspace-wide)">A−</button>
+                                    <button type="button" class="wssh-ws-btn" id="wssh-ws-font-inc" data-keep-menu-open title="Increase font size (workspace-wide)">A+</button>
+                                </div>
+                                <button type="button" class="wssh-ws-btn" id="wssh-ws-snap-btn" title="Capture troubleshooting output snapshot (Before/After)"><i class="fa fa-camera"></i> Snapshot</button>
+                                <button type="button" class="wssh-ws-btn" id="wssh-ws-diff-btn" title="Side-by-side output comparison (snapshots or open tabs)"><i class="fa fa-columns"></i> Diff</button>
+                                <button type="button" class="wssh-ws-btn" id="wssh-ws-history-btn" title="Searchable command history (Ctrl+Shift+H)"><i class="fa fa-history"></i> Command history</button>
+                                <button type="button" class="wssh-ws-btn" id="wssh-ws-bookmark-btn" title="Bookmark current terminal line"><i class="fa fa-bookmark-o"></i> Bookmark line</button>
+                                <button type="button" class="wssh-ws-btn" id="wssh-ws-ts-btn" data-keep-menu-open title="Toggle [HH:MM:SS] timestamps in downloaded logs"><i class="fa fa-clock-o"></i> Log timestamps</button>
+                                <button type="button" class="wssh-ws-btn" id="wssh-ws-paste-btn" title="Paste from clipboard (with multi-line safety confirmation)"><i class="fa fa-clipboard"></i> Paste</button>
+                                <button type="button" class="wssh-ws-btn" id="wssh-ws-clear-btn" title="Clear terminal"><i class="fa fa-eraser"></i> Clear</button>
+                                <button type="button" class="wssh-ws-btn" id="wssh-ws-log-btn" title="Download selected text (if highlighted) or full session log"><i class="fa fa-download"></i> Download log</button>
+                                <button type="button" class="wssh-ws-btn" id="wssh-ws-popout-btn" title="Open device in separate browser window"><i class="fa fa-external-link"></i> Open in window</button>
+                            </div>
+                        </div>
                         <button type="button" class="wssh-ws-btn is-danger" id="wssh-ws-disconnect-btn" title="Disconnect active tab"><i class="fa fa-power-off"></i> Disconnect</button>
                     </div>
                 </div>
@@ -519,6 +532,7 @@
 <script src="{{ route('webssh.asset', ['file' => 'xterm-addon-search.min.js']) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'webssh-common.js']) }}?v=0.16.0"></script>
 <script src="{{ route('webssh.asset', ['file' => 'webssh-core.js']) }}?v=0.19.0"></script>
+<script src="{{ route('webssh.asset', ['file' => 'webssh-terminal.js']) }}?v=0.25.0"></script>
 <script>
 (function () {
     'use strict';
@@ -579,30 +593,8 @@
         cmdHistory = [clean, ...cmdHistory.filter(c => c !== clean)].slice(0, 150);
         try { localStorage.setItem('webssh_cmd_history', JSON.stringify(cmdHistory)); } catch {}
     }
-    function playBellChime() {
-        try {
-            const ctx = new (window.AudioContext || window.webkitAudioContext)();
-            const osc = ctx.createOscillator();
-            const gain = ctx.createGain();
-            osc.type = 'sine';
-            osc.frequency.value = 660;
-            gain.gain.value = 0.06;
-            osc.connect(gain);
-            gain.connect(ctx.destination);
-            osc.start();
-            osc.stop(ctx.currentTime + 0.12);
-        } catch {}
-    }
-    function confirmSafePaste(text) {
-        const lines = String(text || '').split(/\r?\n/);
-        if (dangerGuard && DANGER_RE.test(text)) {
-            return window.confirm('WARNING: Pasted text contains a potentially destructive command (' + lines.length + ' lines).\n\nPreview:\n' + lines.slice(0, 4).join('\n') + '\n\nPaste anyway?');
-        }
-        if (lines.length > 5 || text.length > 500) {
-            return window.confirm('Large multi-line paste (' + lines.length + ' lines, ' + text.length + ' chars).\n\nPreview:\n' + lines.slice(0, 4).join('\n') + '\n…\n\nPaste into terminal?');
-        }
-        return true;
-    }
+    const playBellChime = () => window.WebSshTerminal.playBellChime();
+    const confirmSafePaste = (text) => window.WebSshTerminal.confirmSafePaste(text, dangerGuard);
     const themeKey = String(serverSettings.theme || 'iterm2-dark');
     const activeTheme = (themeKey === 'custom' && customThemeData) ? customThemeData : (THEME_PALETTES[themeKey] || THEME_PALETTES['iterm2-dark']);
 
@@ -978,38 +970,26 @@
         });
 
         term.onData((data) => {
-            if (data === '\r' || data === '\n') {
-                const typed = session.cmdBuf.trim();
-                if (dangerGuard && typed && DANGER_RE.test(typed)) {
-                    const targetLabel = broadcastCb.checked
-                        ? (connectedBroadcastTargets().length + ' connected device(s)')
-                        : (session.customLabel || session.device.hostname);
-                    if (!window.confirm('SAFETY GUARD: Potentially destructive command detected:\n\n' + typed + '\n\nSend to ' + targetLabel + '?')) {
-                        session.cmdBuf = '';
-                        if (broadcastCb.checked) {
-                            connectedBroadcastTargets().forEach(t => t.ws.send(JSON.stringify({ type: 'input', data: '\x03' })));
-                        } else if (session.ws && session.ws.readyState === WebSocket.OPEN) {
-                            session.ws.send(JSON.stringify({ type: 'input', data: '\x03' }));
-                        }
-                        return;
+            window.WebSshTerminal.handleTerminalData(data, {
+                session,
+                bufKey: 'cmdBuf',
+                dangerGuard,
+                targetLabel: () => (broadcastCb.checked
+                    ? (connectedBroadcastTargets().length + ' connected device(s)')
+                    : (session.customLabel || session.device.hostname)),
+                onCommand: (typed) => recordCommandHistory(typed),
+                sendData: (payload) => {
+                    if (broadcastCb.checked) {
+                        sessions.forEach(s => {
+                            if (s.state === 'connected' && s.ws && s.ws.readyState === WebSocket.OPEN) {
+                                s.ws.send(JSON.stringify({ type: 'input', data: payload }));
+                            }
+                        });
+                    } else if (session.state === 'connected' && session.ws && session.ws.readyState === WebSocket.OPEN) {
+                        session.ws.send(JSON.stringify({ type: 'input', data: payload }));
                     }
-                }
-                if (typed) recordCommandHistory(typed);
-                session.cmdBuf = '';
-            } else if (data === '\x7f' || data === '\b') {
-                session.cmdBuf = session.cmdBuf.slice(0, -1);
-            } else if (data.length === 1 && data >= ' ' && data <= '~') {
-                session.cmdBuf = (session.cmdBuf + data).slice(0, 300);
-            }
-            if (broadcastCb.checked) {
-                sessions.forEach(s => {
-                    if (s.state === 'connected' && s.ws && s.ws.readyState === WebSocket.OPEN) {
-                        s.ws.send(JSON.stringify({ type: 'input', data }));
-                    }
-                });
-            } else if (session.state === 'connected' && session.ws && session.ws.readyState === WebSocket.OPEN) {
-                session.ws.send(JSON.stringify({ type: 'input', data }));
-            }
+                },
+            });
         });
 
         term.onBell(() => {
@@ -1326,7 +1306,15 @@
         const jb = document.getElementById('wssh-ws-jump-badge');
         if (active.jumpLabel) { jb.textContent = '⇄ via ' + active.jumpLabel; jb.title = 'Jump host: ' + active.jumpLabel; jb.style.display = ''; } else { jb.style.display = 'none'; }
         const fb = document.getElementById('wssh-ws-fp-badge');
-        if (active.hostKeyFp) { fb.textContent = '🔒 Verified'; fb.title = 'SSH host key: ' + active.hostKeyFp; fb.style.display = ''; } else { fb.style.display = 'none'; }
+        if (active.hostKeyFp || active.hostKeyError) {
+            const badge = window.WebSshTerminal.formatHostKeyBadge(active.hostKeyStatus || 'verified', active.hostKeyFp, active.hostKeyError);
+            fb.textContent = badge.text;
+            fb.title = badge.title;
+            fb.className = badge.cls;
+            fb.style.display = '';
+        } else {
+            fb.style.display = 'none';
+        }
         const rb = document.getElementById('wssh-ws-rtt-badge');
         if (rb) {
             if (active.state === 'connected' && active.rttMs !== null) {
@@ -1642,8 +1630,9 @@
                     syncUi();
                     s.term.focus();
                 } else if (msg.type === 'hostkey') {
-                    if (msg.status === 'error') {
-                        s.hostKeyFp = '';
+                    s.hostKeyStatus = msg.status || 'verified';
+                    if (msg.status === 'error' || msg.status === 'unknown') {
+                        s.hostKeyFp = msg.fingerprint || '';
                         s.hostKeyError = msg.error || 'SSH host key verification failed.';
                         s.term.writeln('\r\n\x1b[31m[Host key verification error: ' + s.hostKeyError + ']\x1b[0m');
                     } else if (msg.status === 'changed') {
@@ -1802,6 +1791,14 @@
         showToast('Opened ad-hoc tab for ' + host + ':' + port);
     });
 
+    window.WebSshTerminal.initOverflowMenu(
+        document.getElementById('wssh-ws-more-btn'),
+        document.getElementById('wssh-ws-more-menu')
+    );
+    document.getElementById('wssh-ws-fp-badge')?.addEventListener('click', () => {
+        const s = getActive();
+        if (s && s.hostKeyFp) copyTextFallback(s.hostKeyFp).then((ok) => { if (ok) showToast('Fingerprint copied'); });
+    });
     document.getElementById('wssh-ws-break-glass')?.addEventListener('change', (e) => {
         const bgR = document.getElementById('wssh-ws-bg-reason');
         if (bgR) bgR.style.display = e.target.checked ? '' : 'none';

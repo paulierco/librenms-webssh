@@ -1590,7 +1590,7 @@ test('v0.24.0: strictHostKey rejects unknown keys, TOCTOU approve 409, GET // 40
   const proxyPort = httpServer.address().port;
   t.after(() => {
     httpServer.closeAllConnections?.();
-    httpServer.closeAllConnections?.(); httpServer.close();
+    httpServer.close();
     sshServer.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
@@ -1699,4 +1699,74 @@ test('v0.24.0: strictHostKey rejects unknown keys, TOCTOU approve 409, GET // 40
   // 7. Secret redaction scrubs SNMP communities & secrets in transcripts.
   const red = redactSecrets('snmp-server community MyPrivComm RW\nenable secret 5 $1$xyz\nAuthorization: Bearer tok12345');
   assert.ok(!red.includes('MyPrivComm') && !red.includes('$1$xyz') && !red.includes('tok12345') && red.includes('[REDACTED]'));
+});
+
+test('v0.25.0: shared webssh-terminal.js handles Ctrl-C on cancel, compact host-key badge, and safe paste guard', async () => {
+  const vm = await import('node:vm');
+  const termSrc = fs.readFileSync(path.resolve(import.meta.dirname, '../../resources/assets/webssh-terminal.js'), 'utf8');
+  let confirmResult = false;
+  const confirmCalls = [];
+  const ctx = {
+    window: {},
+    document: { addEventListener() {} },
+    confirm: (msg) => {
+      confirmCalls.push(msg);
+      return confirmResult;
+    },
+  };
+  ctx.window.confirm = ctx.confirm;
+  vm.runInNewContext(termSrc, ctx);
+  const T = ctx.window.WebSshTerminal;
+  assert.ok(T && typeof T.handleTerminalData === 'function');
+
+  // Cancelling a destructive command sends Ctrl-C (\x03) to clear the remote line.
+  const sent = [];
+  const session = { cmdBuf: '' };
+  for (const ch of 'reload') {
+    T.handleTerminalData(ch, { session, dangerGuard: true, targetLabel: 'core01', sendData: (d) => sent.push(d) });
+  }
+  confirmResult = false;
+  const resCancel = T.handleTerminalData('\r', { session, dangerGuard: true, targetLabel: 'core01', sendData: (d) => sent.push(d) });
+  assert.equal(resCancel, false);
+  assert.equal(sent[sent.length - 1], '\x03');
+  assert.equal(session.cmdBuf, '');
+
+  // Approving a destructive command forwards Enter (\r) and invokes onCommand.
+  const recorded = [];
+  for (const ch of 'reload') {
+    T.handleTerminalData(ch, { session, dangerGuard: true, targetLabel: 'core01', sendData: () => {} });
+  }
+  confirmResult = true;
+  let sentAfterOk = '';
+  const resOk = T.handleTerminalData('\r', {
+    session,
+    dangerGuard: true,
+    targetLabel: 'core01',
+    sendData: (d) => { sentAfterOk = d; },
+    onCommand: (c) => recorded.push(c),
+  });
+  assert.equal(resOk, true);
+  assert.equal(sentAfterOk, '\r');
+  assert.deepEqual(recorded, ['reload']);
+
+  // Compact host-key badges omit inline hash noise and expose full SHA256 fingerprint in title.
+  const verifiedBadge = T.formatHostKeyBadge('verified', 'SHA256:abcdef1234567890');
+  assert.equal(verifiedBadge.text, '✓ Verified');
+  assert.ok(verifiedBadge.title.includes('SHA256:abcdef1234567890'));
+  assert.equal(verifiedBadge.cls, 'label label-success');
+  const unknownBadge = T.formatHostKeyBadge('unknown', 'SHA256:newfp');
+  assert.equal(unknownBadge.text, '⚠ Unverified key');
+  assert.ok(unknownBadge.title.includes('SHA256:newfp'));
+  const changedBadge = T.formatHostKeyBadge('changed', 'SHA256:changedfp');
+  assert.equal(changedBadge.text, '⚠ Key changed');
+
+  // Safe paste guard prompts on destructive or multi-line (>5 lines) pastes.
+  confirmCalls.length = 0;
+  confirmResult = false;
+  assert.equal(T.confirmSafePaste('show version', true), true);
+  assert.equal(confirmCalls.length, 0);
+  assert.equal(T.confirmSafePaste('write erase\n', true), false);
+  assert.equal(confirmCalls.length, 1);
+  assert.equal(T.confirmSafePaste('l1\nl2\nl3\nl4\nl5\nl6', false), false);
+  assert.equal(confirmCalls.length, 2);
 });

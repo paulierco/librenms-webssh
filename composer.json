@@ -36,6 +36,7 @@
   "scripts": {
     "test": [
       "php -d zend.assertions=1 -d assert.exception=1 tests/unit.php",
+      "php -d zend.assertions=1 -d assert.exception=1 tests/integration.php",
       "php -d zend.assertions=1 -d assert.exception=1 tests/blade-compile.php",
       "npm --prefix proxy test"
     ]

@@ -21,6 +21,7 @@ jobs:
       - name: Run PHP tests
         run: |
           php -d zend.assertions=1 -d assert.exception=1 tests/unit.php
+          php -d zend.assertions=1 -d assert.exception=1 tests/integration.php
           php -d zend.assertions=1 -d assert.exception=1 tests/blade-compile.php
       - name: Run PHPStan static analysis
         if: matrix.php == '8.3'
