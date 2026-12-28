@@ -2918,10 +2918,10 @@ test('v0.28.1 Item 8: streaming RouterOS /snmp community section-aware redaction
   assert.ok(!cast.includes('s3cret') && cast.includes('name=[REDACTED]'));
 });
 
-test('v0.28.1 Item 9: README WEBSSH_COMMAND_POLICIES example allows safe RouterOS print commands and blocks comment=print and reboot', () => {
-  const readme = fs.readFileSync(path.resolve(import.meta.dirname, '../../README.md'), 'utf8');
+test('v0.28.1 Item 9: documented WEBSSH_COMMAND_POLICIES example allows safe RouterOS print commands and blocks comment=print and reboot', () => {
+  const readme = fs.readFileSync(path.resolve(import.meta.dirname, '../../docs/CONFIGURATION.md'), 'utf8');
   const m = readme.match(/WEBSSH_COMMAND_POLICIES='([^']+)'/);
-  assert.ok(m, 'README must include WEBSSH_COMMAND_POLICIES example');
+  assert.ok(m, 'docs/CONFIGURATION.md must include WEBSSH_COMMAND_POLICIES example');
   const parsed = JSON.parse(m[1]);
   const pol = compileCommandPolicy({ role: 'readonly', ...parsed.readonly });
   assert.equal(pol.invalid, false);
