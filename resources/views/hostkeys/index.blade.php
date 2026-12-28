@@ -1,18 +1,22 @@
 @extends('layouts.librenmsv1')
 
 @section('content')
-<div class="container-fluid" style="max-width:1280px;margin:22px auto" data-webssh-hostkeys-page>
-    <div class="panel panel-default">
-        <div class="panel-heading" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
-            <strong><i class="fa fa-key"></i> WebSSH — Trusted SSH Host Keys &amp; Pending Changes</strong>
-            <div style="display:flex;gap:6px;align-items:center">
+@include('webssh::partials.styles')
+<div class="container-fluid wssh-wrap wssh-page" style="max-width:1280px" data-webssh-hostkeys-page>
+    <div class="wssh-card">
+        <div class="wssh-head">
+            <div>
+                <h3><i class="fa fa-key wssh-head-icon" aria-hidden="true"></i>WebSSH — SSH Host Keys</h3>
+                <div class="wssh-sub">Trusted keys, and changes waiting for approval</div>
+            </div>
+            <div class="wssh-head-actions">
                 <span class="label {{ !empty($dbEnabled) ? 'label-success' : 'label-default' }}">
                     {{ !empty($dbEnabled) ? 'DB synced' : 'Proxy known_hosts.json' }}
                 </span>
                 <a href="{{ route('webssh.history') }}" class="btn btn-default btn-xs"><i class="fa fa-history"></i> Session History</a>
             </div>
         </div>
-        <div class="panel-body">
+        <div>
             @if(!empty($error))
                 <div class="alert alert-danger">{{ $error }}</div>
             @endif
@@ -48,7 +52,7 @@
             </form>
 
             <div class="table-responsive">
-                <table class="table table-striped table-hover">
+                <table class="wssh-table">
                     <thead>
                         <tr>
                             <th>Status</th>
@@ -69,7 +73,7 @@
                                 $isRejected = ! $isPending && ($hkStatus === 'rejected' || empty($row['fingerprint']));
                                 $isTofu = ! $isPending && ! $isRejected && ($hkStatus === 'tofu' || empty($row['approved_by']));
                             @endphp
-                            <tr data-hk-row="{{ $row['key'] }}">
+                            <tr data-hk-row="{{ $row['key'] }}" data-wssh-tone="{{ $isPending ? 'warn' : ($isRejected ? 'err' : '') }}">
                                 <td>
                                     <span class="label {{ $isPending ? 'label-warning' : ($isRejected ? 'label-danger' : ($isTofu ? 'label-info' : 'label-success')) }}">
                                         {{ $isPending ? 'Pending approval' : ($isRejected ? 'Rejected' : ($isTofu ? 'TOFU (first contact)' : 'Verified')) }}
@@ -80,7 +84,7 @@
                                 <td>
                                     @php $fps = is_array($row['fingerprints'] ?? null) && $row['fingerprints'] ? $row['fingerprints'] : (!empty($row['fingerprint']) ? [$row['fingerprint']] : []); @endphp
                                     @forelse($fps as $fpItem)
-                                        <div><code style="font-size:11px">{{ $fpItem }}</code></div>
+                                        <div><code class="wssh-fingerprint">{{ $fpItem }}</code></div>
                                     @empty
                                         <span class="text-muted">—</span>
                                     @endforelse
@@ -88,13 +92,13 @@
                                 <td style="font-size:11px">
                                     @php $rejFps = is_array($row['rejected_fingerprints'] ?? null) ? $row['rejected_fingerprints'] : []; @endphp
                                     @if($isPending)
-                                        <div><span class="text-warning"><strong>New:</strong></span> <code>{{ $row['pending_fingerprint'] }}</code></div>
+                                        <div><span class="text-warning"><strong>New:</strong></span> <code class="wssh-fingerprint">{{ $row['pending_fingerprint'] }}</code></div>
                                     @endif
                                     @if(!empty($row['previous_fingerprint']))
-                                        <div class="text-muted">Prev: <code>{{ $row['previous_fingerprint'] }}</code></div>
+                                        <div class="text-muted">Prev: <code class="wssh-fingerprint">{{ $row['previous_fingerprint'] }}</code></div>
                                     @endif
                                     @foreach($rejFps as $rfp)
-                                        <div><span class="text-danger"><strong>Rejected:</strong></span> <code>{{ $rfp }}</code></div>
+                                        <div><span class="text-danger"><strong>Rejected:</strong></span> <code class="wssh-fingerprint">{{ $rfp }}</code></div>
                                     @endforeach
                                     @if(!$isPending && empty($row['previous_fingerprint']) && empty($rejFps))
                                         <span class="text-muted">—</span>
@@ -114,7 +118,13 @@
                                 </td>
                             </tr>
                         @empty
-                            <tr><td colspan="8" class="text-muted">No SSH host keys recorded yet.</td></tr>
+                            <tr><td colspan="8"><div class="wssh-empty">
+                    <div class="wssh-empty-icon"><i class="fa fa-key" aria-hidden="true"></i></div>
+                    <div>
+                        <div class="wssh-empty-title">No host keys yet</div>
+                        <div class="wssh-empty-body">A key is saved when you first connect to a device, or when you scan one above.</div>
+                    </div>
+                </div></td></tr>
                         @endforelse
                     </tbody>
                 </table>

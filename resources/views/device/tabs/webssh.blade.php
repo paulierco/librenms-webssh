@@ -40,22 +40,8 @@
 <link rel="stylesheet" href="{{ route('webssh.asset', ['file' => 'xterm.css']) }}">
 <div class="row" data-webssh-root>
     <div class="col-md-12">
+        @include('webssh::partials.styles')
         <style>
-            .wssh-wrap { --wssh-border:#e5eaf2; --wssh-card:#fff; --wssh-muted:#68758a; --wssh-ink:#1f2d42; --wssh-stripe:#f6f8fb; --wssh-hover:#edf4fd; margin-top:12px; }
-            .dark .wssh-wrap { --wssh-border:#3e444c; --wssh-card:#2e3338; --wssh-muted:#7a8288; --wssh-ink:#c8c8c8; --wssh-stripe:#353a41; --wssh-hover:#3b4450; }
-            .wssh-head { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; }
-            .wssh-status { display:inline-flex; align-items:center; gap:6px; padding:3px 10px; border-radius:999px; font-size:12px; font-weight:600; background:rgba(128,128,128,.14); color:var(--wssh-muted); }
-            .wssh-status[data-state="connected"] { background:rgba(24,119,59,.15); color:#18773b; }
-            .dark .wssh-status[data-state="connected"] { color:#62c462; }
-            .wssh-status[data-state="connecting"] { background:rgba(217,130,43,.16); color:#b4690e; }
-            .wssh-status[data-state="error"] { background:rgba(201,48,44,.15); color:#c9302c; }
-            .wssh-tabs { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; border-bottom:1px solid var(--wssh-border); padding-bottom:8px; }
-            .wssh-tabs button { padding:6px 13px; border:1px solid var(--wssh-border); background:var(--wssh-card); color:var(--wssh-ink); border-radius:6px; font-weight:600; font-size:12px; cursor:pointer; }
-            .wssh-tabs button[aria-selected="true"] { background:#eaf4ff; border-color:#84baf2; color:#146bad; }
-            .dark .wssh-tabs button[aria-selected="true"] { background:#3e444c; border-color:#4f565d; color:#f9fafb; }
-            .wssh-connect-bar { display:flex; flex-wrap:wrap; gap:8px 10px; align-items:flex-end; margin-bottom:10px; }
-            .wssh-connect-bar label { display:block; font-size:11px; margin-bottom:2px; color:var(--wssh-muted); }
-            .wssh-key-box { margin:8px 0 10px; padding:10px; border:1px solid var(--wssh-border); border-radius:6px; background:var(--wssh-stripe); }
             .wssh-term-shell { border:1px solid #2b3240; border-radius:8px; overflow:hidden; background:#151921; }
             .wssh-term-shell.is-fullscreen { position:fixed; inset:0; z-index:99999; border:0; border-radius:0; display:flex; flex-direction:column; box-shadow:none; }
             .wssh-term-bar { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; padding:7px 12px; background:#1e2430; border-bottom:1px solid #2b3240; color:#c8d3e3; font-size:12px; }
@@ -92,32 +78,26 @@
             .wssh-dev-results { position:absolute; top:100%; left:0; margin-top:3px; min-width:260px; max-height:240px; overflow-y:auto; background:#1e2430; border:1px solid #3a4457; border-radius:6px; box-shadow:0 8px 22px rgba(0,0,0,.45); z-index:100001; }
             .wssh-dev-results button { display:flex; width:100%; justify-content:space-between; align-items:center; gap:8px; padding:5px 9px; border:0; background:transparent; color:#dce4f0; font-size:11px; text-align:left; cursor:pointer; }
             .wssh-dev-results button:hover { background:#2c3649; }
-            .wssh-table { width:100%; font-size:12px; border-collapse:separate; border-spacing:0; }
-            .wssh-table th { padding:7px 10px; border-bottom:1px solid var(--wssh-border); color:var(--wssh-muted); font-size:11px; text-align:left; }
-            .wssh-table th.text-right { text-align:right; }
-            .wssh-table td { padding:7px 10px; border:0; }
-            .wssh-table tbody tr:nth-child(even) td { background:var(--wssh-stripe); }
-            .wssh-table tbody tr:hover td { background:var(--wssh-hover); }
-            .wssh-table tbody tr td:first-child { border-radius:5px 0 0 5px; }
-            .wssh-table tbody tr td:last-child { border-radius:0 5px 5px 0; }
-            .wssh-settings-card { border:1px solid var(--wssh-border); border-radius:8px; padding:14px 16px; margin-bottom:14px; background:var(--wssh-card); }
-            .wssh-settings-card h4 { margin:0 0 10px; font-size:14px; font-weight:650; }
         </style>
 
-        <div class="panel panel-default wssh-wrap">
-            <div class="panel-heading wssh-head">
+        <div class="wssh-wrap wssh-card" style="margin-top:12px">
+            <div class="wssh-head">
                 <div>
-                    <strong>WebSSH Terminal</strong>
-                    <small class="text-muted" style="margin-left:6px">{{ $device->hostname }}@if($target) · <code>{{ $target['host'] }}:{{ $target['port'] }}</code>@endif</small>
+                    <h3><i class="fa fa-terminal wssh-head-icon" aria-hidden="true"></i>WebSSH Terminal</h3>
+                    <div class="wssh-sub wssh-meta">
+                        @if($target)<span>Target <code>{{ $target['host'] }}:{{ $target['port'] }}</code></span>@endif
+                        @if($deviceOs !== '')<span class="label label-info">{{ $deviceOs }}</span>@endif
+                        @if(!empty($device->hardware))<span class="label label-default">{{ $device->hardware }}</span>@endif
+                    </div>
                 </div>
-                <div style="display:flex;align-items:center;gap:8px">
-                    <span class="wssh-status" data-wssh-status data-state="idle">● Disconnected</span>
+                <div class="wssh-head-actions">
+                    <span class="wssh-status" data-wssh-status data-state="idle">Disconnected</span>
                     @if($auditEnabled)
                         <a href="{{ route('webssh.history') }}" class="btn btn-default btn-xs"><i class="fa fa-history"></i> All sessions</a>
                     @endif
                 </div>
             </div>
-            <div class="panel-body">
+            <div>
                 <div class="wssh-tabs" role="tablist">
                     <button type="button" role="tab" aria-selected="true" data-wssh-tab="terminal"><i class="fa fa-terminal"></i> Terminal</button>
                     @if($auditEnabled)
@@ -131,7 +111,7 @@
                     @if($target === null)
                         <div class="alert alert-warning">No resolvable management IP or hostname is configured for this device.</div>
                     @else
-                        <div id="wssh-device-active-banner" class="alert alert-info" style="padding:8px 12px;margin-bottom:10px;font-size:12px" hidden></div>
+                        <div id="wssh-device-active-banner" class="wssh-banner" role="status" hidden></div>
                         @if($ctxNotes !== '' || $ctxAlerts > 0)
                             @php
                                 $ctxAlertClass = $ctxSev === 'critical' ? 'alert-danger' : ($ctxAlerts > 0 || $ctxNotes !== '' ? 'alert-warning' : 'alert-info');
@@ -1392,7 +1372,7 @@
         if (!activeSession || !statusEl) return;
         const state = activeSession.state;
         statusEl.dataset.state = state;
-        statusEl.textContent = '● ' + activeSession.statusText;
+        statusEl.textContent = activeSession.statusText;
         const active = (state === 'connected' || state === 'connecting');
         btnConnect.hidden = active;
         btnDisconnect.hidden = !active;
