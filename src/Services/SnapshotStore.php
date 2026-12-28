@@ -109,7 +109,9 @@ final class SnapshotStore
             '/(\bsnmp-server\s+community\s+)(\S+)/i' => '$1[REDACTED]',
             '/(\b(?:enable|line|tacacs-server|radius-server|ntp|crypto\s+isakmp|aaa)\b[^\n]*?\b(?:secret|password|key|pre-shared-key|shared-secret)\s+(?:\d+\s+)?)(\S+)/i' => '$1[REDACTED]',
             '/(\busername\s+\S+[^\n]*?\b(?:secret|password)\s+(?:\d+\s+)?)(\S+)/i' => '$1[REDACTED]',
-            // Junos (set system root-authentication encrypted-password "...", set ... secret/password)
+            // Junos (set snmp community ..., set system root-authentication encrypted-password "...", set ... secret/password)
+            '/(\bset\s+snmp\s+community\s+)(")([^"\n]*)(")/i' => '$1$2[REDACTED]$4',
+            '/(\bset\s+snmp\s+community\s+)([^\s"\n]+)/i' => '$1[REDACTED]',
             '/(\bset\s+[^\n]*?\b(?:encrypted-password|plain-text-password|authentication-key|pre-shared-key|psksecret|password|secret)\s+(?:ENC\s+)?)(")([^"\n]*)(")/i' => '$1$2[REDACTED]$4',
             '/(\bset\s+[^\n]*?\b(?:encrypted-password|plain-text-password|authentication-key|pre-shared-key|psksecret|password|secret)\s+(?:ENC\s+)?)([^\s"\n]+)/i' => '$1[REDACTED]',
             // RouterOS (/ppp secret, /interface wireguard, /snmp community)
@@ -117,18 +119,36 @@ final class SnapshotStore
             '/(\b(?:password|secret|private-key|preshared-key|authentication-password|encryption-password)\s*=\s*)([^\s"\n]+)/i' => '$1[REDACTED]',
             '/(\/snmp\s+community\s+(?:add|set)\b[^\n]*?\bname=)(")([^"\n]*)(")/i' => '$1$2[REDACTED]$4',
             '/(\/snmp\s+community\s+(?:add|set)\b[^\n]*?\bname=)([^\s"\n]+)/i' => '$1[REDACTED]',
-            // Alcatel-Lucent OmniSwitch (snmp community map <comm> ..., user <name> password <pw>)
-            '/(\bsnmp\s+community\s+map\s+)(\S+)/i' => '$1[REDACTED]',
+            // Alcatel-Lucent OmniSwitch (snmp community map / snmp community-map, user <name> password <pw>)
+            '/(\bsnmp\s+community[\s-]+map\s+)(\S+)/i' => '$1[REDACTED]',
             '/(\buser\s+\S+\s+password\s+)(\S+)/i' => '$1[REDACTED]',
+            // Huawei / H3C / Comware (snmp-agent community read|write [cipher|simple] <secret>)
+            '/(\bsnmp-agent\s+community\s+(?:read|write)\s+(?:(?:cipher|simple)\s+)?)(\S+)/i' => '$1[REDACTED]',
             // Generic key/secret/token pairs
             '/(\b(?:pre-shared-key|shared-secret|wpa-psk|passphrase)\s*[:= ]\s*(?:0|7|ascii|hex)?\s*)(\S+)/i' => '$1[REDACTED]',
             '/(Authorization:\s*Bearer\s+)(\S+)/i' => '$1[REDACTED]',
         ];
-        foreach ($patterns as $re => $rep) {
-            $text = (string) preg_replace($re, $rep, $text);
+
+        $lines = explode("\n", $text);
+        $inRouterOsSnmpCommunity = false;
+        foreach ($lines as $idx => $line) {
+            $trimmed = trim($line);
+            if (preg_match('/^\/snmp\s+community$/i', $trimmed) === 1) {
+                $inRouterOsSnmpCommunity = true;
+            } elseif (str_starts_with($trimmed, '/')) {
+                $inRouterOsSnmpCommunity = false;
+            }
+            if ($inRouterOsSnmpCommunity && preg_match('/^(?:add|set)\b/i', $trimmed) === 1) {
+                $line = (string) preg_replace('/(\bname=)(")([^"\n]*)(")/i', '$1$2[REDACTED]$4', $line);
+                $line = (string) preg_replace('/(\bname=)([^\s"\n]+)/i', '$1[REDACTED]', $line);
+            }
+            foreach ($patterns as $re => $rep) {
+                $line = (string) preg_replace($re, $rep, $line);
+            }
+            $lines[$idx] = $line;
         }
 
-        return $text;
+        return implode("\n", $lines);
     }
 
     /**

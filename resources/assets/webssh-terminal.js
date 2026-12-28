@@ -28,12 +28,39 @@
         } catch (_) {}
     }
 
+    const SECRET_PROMPT_RE = /\b(?:password|passcode|passphrase|pin|otp|token|verification\s+code)\b[^\r\n]*:\s*$/i;
+
     function stripTerminalEscapes(str) {
         return String(str || '')
             .replace(/\u001b\[20[01]~/g, '')
-            .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '')
+            .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '')
             .replace(/\u001bO[A-Za-z]/g, '')
-            .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, '');
+            .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, '')
+            .replace(/\u001b[@-Z\\-_]/g, '');
+    }
+
+    /**
+     * Incrementally track the last unterminated output line (after the latest CR or LF)
+     * with ANSI escape codes stripped.
+     */
+    function updateOutputTail(prevTail, chunk) {
+        const combined = String(prevTail || '') + stripTerminalEscapes(chunk);
+        const cut = Math.max(combined.lastIndexOf('\n'), combined.lastIndexOf('\r'));
+        const tail = cut >= 0 ? combined.slice(cut + 1) : combined;
+        return tail.slice(-512);
+    }
+
+    /**
+     * Return true when the last unterminated output line looks like an interactive
+     * secret prompt (password, passcode, passphrase, PIN, OTP, token, verification code)
+     * ending with ":" plus optional trailing whitespace.
+     */
+    function isSecretPrompt(text) {
+        const stripped = stripTerminalEscapes(text);
+        const cut = Math.max(stripped.lastIndexOf('\n'), stripped.lastIndexOf('\r'));
+        const lastLine = cut >= 0 ? stripped.slice(cut + 1) : stripped;
+        if (!lastLine) return false;
+        return SECRET_PROMPT_RE.test(lastLine);
     }
 
     function normalizePasteCompare(str) {
@@ -92,6 +119,43 @@
         const dangerGuard = Boolean(opts.dangerGuard);
         const sendData = opts.sendData;
         const dangerRe = getDangerRe();
+        const atSecretPrompt = typeof opts.isSecretPrompt === 'function'
+            ? Boolean(opts.isSecretPrompt())
+            : (opts.isSecretPrompt !== undefined
+                ? Boolean(opts.isSecretPrompt)
+                : Boolean(session && isSecretPrompt(session.lastOutputLine)));
+
+        if (atSecretPrompt) {
+            session[bufKey] = '';
+            const rawStr = String(data || '');
+            if (rawStr === '\r' || rawStr === '\n') {
+                if (session) session.lastOutputLine = '';
+                if (typeof sendData === 'function') sendData(data);
+                return true;
+            }
+            const firstNlIdx = rawStr.search(/[\r\n]/);
+            if (firstNlIdx !== -1) {
+                // Multi-line paste at a secret prompt: only pass through up to the first newline
+                // unfiltered; process any remaining lines normally so dangerous commands aren't missed.
+                let splitAt = firstNlIdx + 1;
+                if (rawStr[firstNlIdx] === '\r' && rawStr[firstNlIdx + 1] === '\n') {
+                    splitAt = firstNlIdx + 2;
+                }
+                const secretPart = rawStr.slice(0, splitAt);
+                const restPart = rawStr.slice(splitAt);
+                if (session) session.lastOutputLine = '';
+                if (typeof sendData === 'function') sendData(secretPart);
+                if (restPart) {
+                    return handleTerminalData(restPart, {
+                        ...opts,
+                        isSecretPrompt: false,
+                    });
+                }
+                return true;
+            }
+            if (typeof sendData === 'function') sendData(data);
+            return true;
+        }
 
         if (data === '\r' || data === '\n') {
             const typed = String(session[bufKey] || '').trim();
@@ -146,6 +210,13 @@
      */
     function formatHostKeyBadge(status, fingerprint, errorMsg) {
         const fp = String(fingerprint || '');
+        if (status === 'rejected') {
+            return {
+                text: '⚠ Key rejected',
+                title: errorMsg || ('Rejected SSH host key (admin approval required): ' + fp),
+                cls: 'label label-danger',
+            };
+        }
         if (status === 'error') {
             return {
                 text: '⚠ Host key error',
@@ -186,5 +257,7 @@
         confirmSafePaste: confirmSafePaste,
         handleTerminalData: handleTerminalData,
         formatHostKeyBadge: formatHostKeyBadge,
+        isSecretPrompt: isSecretPrompt,
+        updateOutputTail: updateOutputTail,
     };
 })(window);

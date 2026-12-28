@@ -370,7 +370,8 @@ final class WebSshBulkController
         $proxyUrl = (string) config('webssh.proxy_internal_url', 'http://127.0.0.1:8765');
         $internalToken = TicketSigner::internalToken();
 
-        // Run first device as a canary before parallel batches to prevent RADIUS/TACACS+ account lockouts.
+        // Test devices sequentially one at a time until one successfully authenticates before running
+        // the rest in parallel, aborting on the first explicit auth failure (TACACS+/RADIUS lockout protection).
         $concurrency = max(1, min(20, (int) config('webssh.bulk_concurrency', 10)));
         $bulkTimeout = max(5, min(30, (int) config('webssh.bulk_timeout_seconds', 15)));
         $proxyTimeoutMs = max(3000, ($bulkTimeout - 2) * 1000);
@@ -379,37 +380,30 @@ final class WebSshBulkController
         $actorUid = (int) ($user->user_id ?? $user->id ?? 0);
         $abortedReason = null;
 
-        $batches = [];
-        if ($jobs !== []) {
-            $batches[] = [$jobs[0]];
-            if (count($jobs) > 1) {
-                foreach (array_chunk(array_slice($jobs, 1), $concurrency) as $chunk) {
-                    $batches[] = $chunk;
-                }
-            }
-        }
-
-        foreach ($batches as $batchIdx => $batch) {
-            if ($abortedReason !== null) {
-                foreach ($batch as $job) {
-                    $dev = $job['device'];
-                    $target = $job['target'];
-                    $results[] = [
-                        'device_id' => (int) $dev->device_id,
-                        'hostname' => (string) $dev->hostname,
-                        'host' => $target['host'].':'.$target['port'],
-                        'ok' => false,
-                        'status' => 'aborted',
-                        'exit_code' => null,
-                        'stdout' => '',
-                        'stderr' => $abortedReason,
-                        'skipped' => true,
-                        'truncated' => false,
-                        'duration_ms' => 0,
-                    ];
-                }
-                continue;
-            }
+        $runBatch = static function (array $batch) use (
+            $proxyUrl,
+            $internalToken,
+            $legacy,
+            $username,
+            $password,
+            $privateKey,
+            $sealedKey,
+            $batchJti,
+            $passphrase,
+            $command,
+            $cmdPolicy,
+            $allowTofu,
+            $reason,
+            $breakGlass,
+            $jumpClaim,
+            $execMode,
+            $autoDisablePaging,
+            $actorName,
+            $actorUid,
+            $bulkTimeout,
+            $proxyTimeoutMs,
+            $cmdSummary
+        ): array {
             $responses = Http::pool(static function (Pool $pool) use (
                 $batch,
                 $proxyUrl,
@@ -472,6 +466,7 @@ final class WebSshBulkController
                 return $reqs;
             });
 
+            $batchRows = [];
             foreach ($batch as $idx => $job) {
                 $dev = $job['device'];
                 $target = $job['target'];
@@ -486,6 +481,8 @@ final class WebSshBulkController
                         'hostname' => (string) $dev->hostname,
                         'host' => $target['host'].':'.$target['port'],
                         'ok' => $ok,
+                        'authenticated' => $resp->ok() && (bool) ($json['authenticated'] ?? false),
+                        'auth_failed' => $resp->ok() && (bool) ($json['auth_failed'] ?? false),
                         'status' => (string) ($json['status'] ?? ($ok ? 'ok' : 'error')),
                         'exit_code' => $exitCode,
                         'stdout' => (string) ($json['stdout'] ?? ''),
@@ -500,6 +497,8 @@ final class WebSshBulkController
                         'hostname' => (string) $dev->hostname,
                         'host' => $target['host'].':'.$target['port'],
                         'ok' => false,
+                        'authenticated' => false,
+                        'auth_failed' => false,
                         'status' => 'error',
                         'exit_code' => null,
                         'stdout' => '',
@@ -509,11 +508,7 @@ final class WebSshBulkController
                     ];
                 }
 
-                $results[] = $row;
-
-                if ($batchIdx === 0 && ! $row['ok'] && count($jobs) > 1 && self::isAuthFailureMessage($row['stderr'])) {
-                    $abortedReason = 'Aborted remaining '.(count($jobs) - 1).' device(s) after authentication failure on canary device '.$row['hostname'].' (TACACS+/RADIUS lockout protection).';
-                }
+                $batchRows[] = $row;
 
                 // Log Eventlog AFTER execution with actual outcome + reason.
                 if (config('webssh.eventlog_enabled', true) && class_exists(Eventlog::class)) {
@@ -529,6 +524,58 @@ final class WebSshBulkController
                         );
                     } catch (Throwable) {
                     }
+                }
+            }
+
+            return $batchRows;
+        };
+
+        $jobCount = count($jobs);
+        $nextIdx = 0;
+        $authenticatedOnce = false;
+
+        // Sequential canary loop until one device authenticates or one fails authentication.
+        while ($nextIdx < $jobCount && ! $authenticatedOnce) {
+            $canaryRows = $runBatch([$jobs[$nextIdx]]);
+            $nextIdx++;
+            foreach ($canaryRows as $row) {
+                $results[] = $row;
+                if (! empty($row['auth_failed'])) {
+                    $remaining = $jobCount - $nextIdx;
+                    $abortedReason = 'Aborted remaining '.$remaining.' device(s) after authentication failure on canary device '.$row['hostname'].' (TACACS+/RADIUS lockout protection).';
+                    for ($i = $nextIdx; $i < $jobCount; $i++) {
+                        $dev = $jobs[$i]['device'];
+                        $target = $jobs[$i]['target'];
+                        $results[] = [
+                            'device_id' => (int) $dev->device_id,
+                            'hostname' => (string) $dev->hostname,
+                            'host' => $target['host'].':'.$target['port'],
+                            'ok' => false,
+                            'authenticated' => false,
+                            'auth_failed' => false,
+                            'status' => 'aborted',
+                            'exit_code' => null,
+                            'stdout' => '',
+                            'stderr' => $abortedReason,
+                            'skipped' => true,
+                            'truncated' => false,
+                            'duration_ms' => 0,
+                        ];
+                    }
+                    $nextIdx = $jobCount;
+                    break;
+                }
+                if (! empty($row['authenticated']) || ! empty($row['ok'])) {
+                    $authenticatedOnce = true;
+                }
+            }
+        }
+
+        // Fan out remaining devices in parallel chunks once credentials are confirmed valid.
+        if ($nextIdx < $jobCount && $abortedReason === null) {
+            foreach (array_chunk(array_slice($jobs, $nextIdx), $concurrency) as $chunk) {
+                foreach ($runBatch($chunk) as $row) {
+                    $results[] = $row;
                 }
             }
         }
@@ -722,10 +769,5 @@ final class WebSshBulkController
         } catch (Throwable) {
             return response()->json(['error' => 'Unable to save snapshot.'], 502);
         }
-    }
-
-    public static function isAuthFailureMessage(string $stderr): bool
-    {
-        return preg_match('/all configured authentication methods failed|authentication failed|permission denied|access denied|bad password|invalid credentials|interactive mfa\/otp/i', $stderr) === 1;
     }
 }

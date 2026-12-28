@@ -86,13 +86,17 @@
                                     @endforelse
                                 </td>
                                 <td style="font-size:11px">
+                                    @php $rejFps = is_array($row['rejected_fingerprints'] ?? null) ? $row['rejected_fingerprints'] : []; @endphp
                                     @if($isPending)
                                         <div><span class="text-warning"><strong>New:</strong></span> <code>{{ $row['pending_fingerprint'] }}</code></div>
                                     @endif
                                     @if(!empty($row['previous_fingerprint']))
                                         <div class="text-muted">Prev: <code>{{ $row['previous_fingerprint'] }}</code></div>
                                     @endif
-                                    @if(!$isPending && empty($row['previous_fingerprint']))
+                                    @foreach($rejFps as $rfp)
+                                        <div><span class="text-danger"><strong>Rejected:</strong></span> <code>{{ $rfp }}</code></div>
+                                    @endforeach
+                                    @if(!$isPending && empty($row['previous_fingerprint']) && empty($rejFps))
                                         <span class="text-muted">—</span>
                                     @endif
                                 </td>
@@ -102,6 +106,8 @@
                                     @if($isPending)
                                         <button type="button" class="btn btn-success btn-xs" data-hk-action="approve" data-key="{{ $row['key'] }}" data-fingerprint="{{ $row['pending_fingerprint'] }}">Approve</button>
                                         <button type="button" class="btn btn-danger btn-xs" data-hk-action="reject" data-key="{{ $row['key'] }}" data-fingerprint="{{ $row['pending_fingerprint'] }}">Reject</button>
+                                    @elseif(!empty($rejFps))
+                                        <button type="button" class="btn btn-default btn-xs" data-hk-action="approve" data-key="{{ $row['key'] }}" data-fingerprint="{{ end($rejFps) }}" title="Explicitly approve and clear rejection for this fingerprint">Approve rejected</button>
                                     @else
                                         <span class="text-muted">—</span>
                                     @endif

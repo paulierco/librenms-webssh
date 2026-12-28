@@ -1111,10 +1111,8 @@ ok(\LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore::isSensitiveDevice($bro
 $GLOBALS['wssh_cfg']['webssh.sensitive_groups'] = $origSensGroups26;
 
 require_once $repoRoot.'/src/Http/Controllers/WebSshBulkController.php';
-ok(\LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshBulkController::isAuthFailureMessage('All configured authentication methods failed') === true
-    && \LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshBulkController::isAuthFailureMessage('Permission denied (publickey,password)') === true
-    && \LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshBulkController::isAuthFailureMessage('connect ETIMEDOUT 10.0.0.1:22') === false,
-    'v0.26.0 WebSshBulkController::isAuthFailureMessage classifies auth errors accurately');
+ok(! method_exists(\LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshBulkController::class, 'isAuthFailureMessage'),
+    'v0.28.1 WebSshBulkController removes fragile stderr auth-failure regex helper');
 
 $bulkMenuSrc = (string) file_get_contents($repoRoot.'/src/Hooks/WebSshBulkMenu.php');
 $wsMenuSrc = (string) file_get_contents($repoRoot.'/src/Hooks/WebSshWorkspaceMenu.php');

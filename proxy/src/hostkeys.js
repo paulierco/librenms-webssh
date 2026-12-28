@@ -81,8 +81,9 @@ export class HostKeyStore {
 
   /**
    * Verify a host key against known_hosts.json.
+   * Explicitly rejected fingerprints are always refused before any TOFU/trustNew logic.
    * When strict=true, unknown host keys are rejected and queued as pending instead of auto-trusted (TOFU).
-   * @returns {{ status: 'tofu' | 'verified' | 'changed' | 'unknown' | 'error', fingerprint: string, previousFingerprint: string | null, persisted: boolean, error?: string }}
+   * @returns {{ status: 'tofu' | 'verified' | 'changed' | 'unknown' | 'rejected' | 'error', fingerprint: string, previousFingerprint: string | null, persisted: boolean, error?: string }}
    */
   verify(host, port, keyMaterial, trustNew = false, jumpScope = '', strict = false) {
     const fp = HostKeyStore.fingerprint(keyMaterial);
@@ -103,6 +104,19 @@ export class HostKeyStore {
     const nowMs = Date.now();
     const now = new Date(nowMs).toISOString();
     const existing = this.entries[key];
+    const rejectedList = Array.isArray(existing?.rejected_fingerprints)
+      ? existing.rejected_fingerprints.filter((x) => typeof x === 'string' && x)
+      : [];
+
+    if (rejectedList.includes(fp)) {
+      return {
+        status: 'rejected',
+        fingerprint: fp,
+        previousFingerprint: existing?.fingerprint || null,
+        persisted: true,
+        error: `SSH host key for ${host}:${port} (${fp}) was explicitly rejected by an administrator. Approve or pre-seed this key at /plugin/webssh/host-keys to allow it.`,
+      };
+    }
 
     if (!existing || !existing.fingerprint) {
       if (strict && !trustNew) {
@@ -117,6 +131,7 @@ export class HostKeyStore {
           first_seen: existing?.first_seen || now,
           last_seen: now,
           status: 'pending',
+          ...(rejectedList.length ? { rejected_fingerprints: rejectedList.slice(-20) } : {}),
           history,
         };
         const persisted = this.save();
@@ -128,7 +143,14 @@ export class HostKeyStore {
           error: `Strict host key verification: unknown host key for ${host}:${port} (${fp}). Pre-seed or approve at /plugin/webssh/host-keys.`,
         };
       }
-      this.entries[key] = { fingerprint: fp, first_seen: now, last_seen: now, status: 'verified' };
+      this.entries[key] = {
+        fingerprint: fp,
+        first_seen: existing?.first_seen || now,
+        last_seen: now,
+        status: 'verified',
+        ...(rejectedList.length ? { rejected_fingerprints: rejectedList.slice(-20) } : {}),
+        ...(Array.isArray(existing?.history) ? { history: existing.history.slice(-20) } : {}),
+      };
       const persisted = this.save();
       return { status: 'tofu', fingerprint: fp, previousFingerprint: null, persisted };
     }
@@ -154,7 +176,15 @@ export class HostKeyStore {
     if (trustNew) {
       const history = Array.isArray(existing.history) ? existing.history.slice(-19) : [];
       history.push({ action: 'replaced', previous: prev, fingerprint: fp, at: now });
-      this.entries[key] = { fingerprint: fp, previous_fingerprint: prev, first_seen: now, last_seen: now, status: 'verified', history };
+      this.entries[key] = {
+        fingerprint: fp,
+        previous_fingerprint: prev,
+        first_seen: now,
+        last_seen: now,
+        status: 'verified',
+        ...(rejectedList.length ? { rejected_fingerprints: rejectedList.slice(-20) } : {}),
+        history,
+      };
       const persisted = this.save();
       return { status: 'tofu', fingerprint: fp, previousFingerprint: prev, persisted, replaced: true };
     }
@@ -191,6 +221,7 @@ export class HostKeyStore {
         fingerprints: Array.isArray(e.fingerprints) && e.fingerprints.length ? e.fingerprints : (e.fingerprint ? [e.fingerprint] : []),
         previous_fingerprint: e.previous_fingerprint || null,
         pending_fingerprint: e.pending_fingerprint || null,
+        rejected_fingerprints: Array.isArray(e.rejected_fingerprints) ? e.rejected_fingerprints : [],
         status: e.status || (e.pending_fingerprint ? 'pending' : (e.fingerprint ? 'verified' : 'rejected')),
         approved_by: e.approved_by || null,
         first_seen: e.first_seen || null,
@@ -201,19 +232,26 @@ export class HostKeyStore {
   }
 
   /**
-   * Approve a pending host key change (global trust rotation).
+   * Approve a pending host key change (or explicitly approve a previously rejected fingerprint).
    * When expectedFingerprint is provided, rejects mismatches to prevent TOCTOU approval races.
    */
   approvePending(key, approvedBy = 'admin', expectedFingerprint = '') {
     const existing = this.entries[key];
     if (!existing) return null;
     const now = new Date().toISOString();
-    const nextFp = existing.pending_fingerprint || existing.fingerprint;
-    if (!nextFp) return null;
     const expected = String(expectedFingerprint || '').trim();
+    const rejectedList = Array.isArray(existing.rejected_fingerprints)
+      ? existing.rejected_fingerprints.filter((x) => typeof x === 'string' && x)
+      : [];
+    let nextFp = existing.pending_fingerprint || existing.fingerprint || '';
+    if (!existing.pending_fingerprint && expected && rejectedList.includes(expected)) {
+      nextFp = expected;
+    }
+    if (!nextFp) return null;
     if (expected && expected !== nextFp) {
       return { conflict: true, expected, actual: nextFp };
     }
+    const remainingRejected = rejectedList.filter((fp) => fp !== nextFp);
     const prevFp = existing.fingerprint || null;
     const history = Array.isArray(existing.history) ? existing.history.slice(-19) : [];
     history.push({ action: 'approved', previous: prevFp, fingerprint: nextFp, by: String(approvedBy), at: now });
@@ -225,13 +263,14 @@ export class HostKeyStore {
       last_seen: now,
       status: 'verified',
       approved_by: String(approvedBy),
+      ...(remainingRejected.length ? { rejected_fingerprints: remainingRejected.slice(-20) } : {}),
       history,
     };
     this.save();
     return this.listAll().find((r) => r.key === key) || null;
   }
 
-  /** Reject a pending host key change, preserving the previously trusted fingerprint (or marking rejected when none exists). */
+  /** Reject a pending host key change, preserving the previously trusted fingerprint (or marking rejected when none exists) and recording the rejected fingerprint. */
   rejectPending(key, rejectedBy = 'admin') {
     const existing = this.entries[key];
     if (!existing) return null;
@@ -239,6 +278,14 @@ export class HostKeyStore {
     const rejectedFp = existing.pending_fingerprint || null;
     const history = Array.isArray(existing.history) ? existing.history.slice(-19) : [];
     history.push({ action: 'rejected', fingerprint: rejectedFp, by: String(rejectedBy), at: now });
+    const rejectedList = Array.isArray(existing.rejected_fingerprints)
+      ? existing.rejected_fingerprints.filter((x) => typeof x === 'string' && x)
+      : [];
+    if (rejectedFp) {
+      const deduped = rejectedList.filter((x) => x !== rejectedFp);
+      deduped.push(rejectedFp);
+      existing.rejected_fingerprints = deduped.slice(-20);
+    }
     delete existing.pending_fingerprint;
     delete existing.pending_seen_at;
     existing.status = existing.fingerprint ? 'verified' : 'rejected';
@@ -262,6 +309,8 @@ export class HostKeyStore {
     const now = new Date().toISOString();
     const prev = this.entries[key]?.fingerprint || null;
     const history = Array.isArray(this.entries[key]?.history) ? this.entries[key].history.slice(-19) : [];
+    const remainingRejected = (Array.isArray(this.entries[key]?.rejected_fingerprints) ? this.entries[key].rejected_fingerprints : [])
+      .filter((x) => typeof x === 'string' && x && !clean.includes(x));
     history.push({ action: 'seeded', previous: prev, fingerprint: clean[0], count: clean.length, by: String(approvedBy), at: now });
     this.entries[key] = {
       fingerprint: clean[0],
@@ -271,6 +320,7 @@ export class HostKeyStore {
       last_seen: now,
       status: 'verified',
       approved_by: String(approvedBy),
+      ...(remainingRejected.length ? { rejected_fingerprints: remainingRejected.slice(-20) } : {}),
       history,
     };
     this.save();

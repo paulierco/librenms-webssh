@@ -12,7 +12,9 @@ const SECRET_PATTERNS = [
   [/(\bsnmp-server\s+community\s+)(\S+)/gi, '$1[REDACTED]'],
   [/(\b(?:enable|line|tacacs-server|radius-server|ntp|crypto\s+isakmp|aaa)\b[^\n]*?\b(?:secret|password|key|pre-shared-key|shared-secret)\s+(?:\d+\s+)?)(\S+)/gi, '$1[REDACTED]'],
   [/(\busername\s+\S+[^\n]*?\b(?:secret|password)\s+(?:\d+\s+)?)(\S+)/gi, '$1[REDACTED]'],
-  // Junos (set system root-authentication encrypted-password "...", set ... secret/password)
+  // Junos (set system root-authentication encrypted-password "...", set snmp community ..., set ... secret/password)
+  [/(\bset\s+snmp\s+community\s+)(")([^"\n]*)(")/gi, '$1$2[REDACTED]$4'],
+  [/(\bset\s+snmp\s+community\s+)([^\s"\n]+)/gi, '$1[REDACTED]'],
   [/(\bset\s+[^\n]*?\b(?:encrypted-password|plain-text-password|authentication-key|pre-shared-key|psksecret|password|secret)\s+(?:ENC\s+)?)(")([^"\n]*)(")/gi, '$1$2[REDACTED]$4'],
   [/(\bset\s+[^\n]*?\b(?:encrypted-password|plain-text-password|authentication-key|pre-shared-key|psksecret|password|secret)\s+(?:ENC\s+)?)([^\s"\n]+)/gi, '$1[REDACTED]'],
   // RouterOS (/ppp secret, /interface wireguard, /snmp community)
@@ -20,21 +22,44 @@ const SECRET_PATTERNS = [
   [/(\b(?:password|secret|private-key|preshared-key|authentication-password|encryption-password)\s*=\s*)([^\s"\n]+)/gi, '$1[REDACTED]'],
   [/(\/snmp\s+community\s+(?:add|set)\b[^\n]*?\bname=)(")([^"\n]*)(")/gi, '$1$2[REDACTED]$4'],
   [/(\/snmp\s+community\s+(?:add|set)\b[^\n]*?\bname=)([^\s"\n]+)/gi, '$1[REDACTED]'],
-  // Alcatel-Lucent OmniSwitch
-  [/(\bsnmp\s+community\s+map\s+)(\S+)/gi, '$1[REDACTED]'],
+  // Alcatel-Lucent OmniSwitch (snmp community map / snmp community-map, user <name> password <pw>)
+  [/(\bsnmp\s+community[\s-]+map\s+)(\S+)/gi, '$1[REDACTED]'],
   [/(\buser\s+\S+\s+password\s+)(\S+)/gi, '$1[REDACTED]'],
+  // Huawei / H3C / Comware (snmp-agent community read|write [cipher|simple] <secret>)
+  [/(\bsnmp-agent\s+community\s+(?:read|write)\s+(?:(?:cipher|simple)\s+)?)(\S+)/gi, '$1[REDACTED]'],
   // Generic key/secret/token pairs
   [/(\b(?:pre-shared-key|shared-secret|wpa-psk|passphrase)\s*[:= ]\s*(?:0|7|ascii|hex)?\s*)(\S+)/gi, '$1[REDACTED]'],
   [/(Authorization:\s*Bearer\s+)(\S+)/gi, '$1[REDACTED]'],
 ];
 
-/** Scrub common network device secrets before writing transcripts/recordings to disk. */
-export function redactSecrets(text) {
-  let out = String(text || '');
-  for (const [re, rep] of SECRET_PATTERNS) {
-    out = out.replace(re, rep);
+/**
+ * Scrub common network device secrets before writing transcripts/recordings to disk.
+ * Maintains RouterOS section context so `add`/`set` lines under `/snmp community`
+ * redact `name=` without affecting `name=` in other sections (e.g. `/interface bridge`).
+ */
+export function redactSecrets(text, state = null) {
+  const ctx = state && typeof state === 'object' ? state : { inRouterOsSnmpCommunity: false };
+  const raw = String(text || '');
+  const lines = raw.split('\n');
+  for (let i = 0; i < lines.length; i += 1) {
+    let line = lines[i];
+    const trimmed = line.trim();
+    if (/^\/snmp\s+community$/i.test(trimmed)) {
+      ctx.inRouterOsSnmpCommunity = true;
+    } else if (trimmed.startsWith('/')) {
+      ctx.inRouterOsSnmpCommunity = false;
+    }
+    if (ctx.inRouterOsSnmpCommunity && /^(?:add|set)\b/i.test(trimmed)) {
+      line = line
+        .replace(/(\bname=)(")([^"\n]*)(")/gi, '$1$2[REDACTED]$4')
+        .replace(/(\bname=)([^\s"\n]+)/gi, '$1[REDACTED]');
+    }
+    for (const [re, rep] of SECRET_PATTERNS) {
+      line = line.replace(re, rep);
+    }
+    lines[i] = line;
   }
-  return out;
+  return lines.join('\n');
 }
 
 export class AuditLogger {
@@ -154,11 +179,13 @@ export class AuditLogger {
     const doRedact = this.redactSecrets;
     const MAX_LINE_BUF = 64 * 1024;
     let rawLineBuf = '';
+    const redactState = { inRouterOsSnmpCommunity: false };
+    let closePromise = null;
 
     const emitLine = (rawLine) => {
       if (!rawLine) return;
       const stripped = stripAnsi(rawLine);
-      const redactedPlain = doRedact ? redactSecrets(stripped) : stripped;
+      const redactedPlain = doRedact ? redactSecrets(stripped, redactState) : stripped;
       if (stream && !truncated) {
         const bytes = Buffer.byteLength(redactedPlain);
         if (written + bytes > maxBytes) {
@@ -192,6 +219,23 @@ export class AuditLogger {
       }
     };
 
+    const endStream = (ws) => new Promise((resolve) => {
+      if (!ws || ws.destroyed || ws.writableFinished) {
+        resolve();
+        return;
+      }
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        resolve();
+      };
+      ws.once('finish', finish);
+      ws.once('close', finish);
+      ws.once('error', finish);
+      try { ws.end(); } catch { finish(); }
+    });
+
     return {
       recorded: true,
       hasCast: Boolean(castStream),
@@ -211,15 +255,14 @@ export class AuditLogger {
         }
       },
       close() {
+        if (closePromise) return closePromise;
         flushPending();
-        if (stream) {
-          stream.end();
-          stream = null;
-        }
-        if (castStream) {
-          castStream.end();
-          castStream = null;
-        }
+        const s1 = stream;
+        const s2 = castStream;
+        stream = null;
+        castStream = null;
+        closePromise = Promise.all([endStream(s1), endStream(s2)]).then(() => {});
+        return closePromise;
       },
     };
   }

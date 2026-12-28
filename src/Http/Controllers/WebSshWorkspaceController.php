@@ -30,6 +30,35 @@ use Throwable;
 
 final class WebSshWorkspaceController
 {
+    private const SENSITIVE_DNS_TTL_SECONDS = 60;
+
+    /** @var array<string, array{ips:list<string>,expires:int}> */
+    private static array $sensitiveDnsCache = [];
+
+    public static function resetSensitiveDnsCache(): void
+    {
+        self::$sensitiveDnsCache = [];
+    }
+
+    /** @return list<string> */
+    private static function resolveSensitiveHostnameCached(string $hostname): array
+    {
+        $key = strtolower(trim($hostname));
+        if ($key === '') {
+            return [];
+        }
+        $now = time();
+        if (isset(self::$sensitiveDnsCache[$key]) && self::$sensitiveDnsCache[$key]['expires'] > $now) {
+            return self::$sensitiveDnsCache[$key]['ips'];
+        }
+        $ips = JumpHostStore::resolveHostIps($hostname);
+        self::$sensitiveDnsCache[$key] = [
+            'ips' => $ips,
+            'expires' => $now + self::SENSITIVE_DNS_TTL_SECONDS,
+        ];
+
+        return $ips;
+    }
     public function index(
         Request $request,
         UserPreferences $prefs,
@@ -462,69 +491,142 @@ final class WebSshWorkspaceController
         }
 
         // Block bypassing sensitive-device change approvals via Ad-hoc Quick Connect (fail-closed on lookup errors).
-        if (trim((string) config('webssh.sensitive_groups', '')) !== '') {
-            try {
-                $targetBin = @inet_pton($validated['ip']);
-                $resolver = app(TargetResolver::class);
-                $allDevices = Device::query()->get();
-                foreach ($allDevices as $dev) {
-                    if (! ChangeApprovalStore::isSensitiveDevice($dev)) {
-                        continue;
-                    }
-                    $candidateHosts = [];
-                    $resolvedTarget = $resolver->resolve($dev);
-                    if (is_array($resolvedTarget) && ! empty($resolvedTarget['host'])) {
-                        $candidateHosts[] = (string) $resolvedTarget['host'];
-                    }
-                    if (! empty($dev->hostname)) {
-                        $candidateHosts[] = (string) $dev->hostname;
-                    }
-                    if (is_string($dev->ip ?? null) && $dev->ip !== '') {
-                        if (filter_var($dev->ip, FILTER_VALIDATE_IP) !== false) {
-                            $candidateHosts[] = $dev->ip;
-                        } elseif (strlen($dev->ip) === 4 || strlen($dev->ip) === 16) {
-                            $decodedIp = @inet_ntop($dev->ip);
-                            if (is_string($decodedIp)) {
-                                $candidateHosts[] = $decodedIp;
+        // Query ONLY devices in the configured sensitive groups in a single query selecting only needed columns.
+        $rawSensitiveGroups = trim((string) config('webssh.sensitive_groups', ''));
+        if ($rawSensitiveGroups !== '') {
+            $groupTokens = array_values(array_filter(array_map(
+                static fn (string $s): string => strtolower(trim($s)),
+                explode(',', $rawSensitiveGroups)
+            )));
+            if ($groupTokens !== []) {
+                $nameTargets = $groupTokens;
+                $idTargets = array_values(array_map('intval', array_filter($groupTokens, static fn (string $t): bool => ctype_digit($t))));
+                try {
+                    $targetBin = @inet_pton($validated['ip']);
+                    $resolver = app(TargetResolver::class);
+                    $sensitiveDevices = Device::query()
+                        ->whereHas('groups', static function ($q) use ($nameTargets, $idTargets): void {
+                            $q->where(static function ($sub) use ($nameTargets, $idTargets): void {
+                                $placeholders = implode(',', array_fill(0, count($nameTargets), '?'));
+                                $sub->whereRaw('LOWER(name) IN ('.$placeholders.')', $nameTargets);
+                                if ($idTargets !== []) {
+                                    $sub->orWhereIn('device_groups.id', $idTargets);
+                                }
+                            });
+                        })
+                        ->select(['device_id', 'hostname', 'ip'])
+                        ->get();
+
+                    // Pass 1 (zero DNS): compare stored IPs and WEBSSH_DEVICE_MAP targets first.
+                    /** @var list<array{dev:object,hostnames:list<string>,hasStoredIp:bool}> */
+                    $dnsCandidates = [];
+                    foreach ($sensitiveDevices as $dev) {
+                        $ipCandidates = [];
+                        $hostCandidates = [];
+
+                        if (is_string($dev->ip ?? null) && $dev->ip !== '') {
+                            if (filter_var($dev->ip, FILTER_VALIDATE_IP) !== false) {
+                                $ipCandidates[] = $dev->ip;
+                            } elseif (strlen($dev->ip) === 4 || strlen($dev->ip) === 16) {
+                                $decodedIp = @inet_ntop($dev->ip);
+                                if (is_string($decodedIp) && filter_var($decodedIp, FILTER_VALIDATE_IP) !== false) {
+                                    $ipCandidates[] = $decodedIp;
+                                }
                             }
                         }
-                    }
 
-                    foreach (array_unique($candidateHosts) as $cand) {
-                        if (strcasecmp($cand, $validated['host']) === 0 || strcasecmp($cand, $validated['ip']) === 0) {
-                            return response()->json([
-                                'error' => 'Target matches sensitive LibreNMS device "'.((string) $dev->hostname).'". Connect via its device page so sensitive-group approval controls apply.',
-                                'sensitive_device' => true,
-                            ], 403);
+                        $resolvedTarget = $resolver->resolve($dev);
+                        if (is_array($resolvedTarget) && ! empty($resolvedTarget['host'])) {
+                            $rHost = (string) $resolvedTarget['host'];
+                            if (filter_var($rHost, FILTER_VALIDATE_IP) !== false) {
+                                $ipCandidates[] = $rHost;
+                            } else {
+                                $hostCandidates[] = $rHost;
+                            }
                         }
-                        $candIps = filter_var($cand, FILTER_VALIDATE_IP) !== false
-                            ? [$cand]
-                            : JumpHostStore::resolveHostIps($cand);
-                        foreach ($candIps as $cIp) {
+
+                        $devHost = trim((string) ($dev->hostname ?? ''));
+                        if ($devHost !== '') {
+                            if (filter_var($devHost, FILTER_VALIDATE_IP) !== false) {
+                                $ipCandidates[] = $devHost;
+                            } else {
+                                $hostCandidates[] = $devHost;
+                            }
+                        }
+
+                        foreach (array_unique($ipCandidates) as $cIp) {
                             $cBin = @inet_pton($cIp);
-                            if ($cIp === $validated['ip'] || ($targetBin !== false && $cBin !== false && $targetBin === $cBin)) {
+                            if (strcasecmp($cIp, $validated['ip']) === 0 || ($targetBin !== false && $cBin !== false && $targetBin === $cBin)) {
                                 return response()->json([
                                     'error' => 'Target matches sensitive LibreNMS device "'.((string) $dev->hostname).'". Connect via its device page so sensitive-group approval controls apply.',
                                     'sensitive_device' => true,
                                 ], 403);
                             }
                         }
-                    }
-                }
-            } catch (Throwable $e) {
-                try {
-                    if (class_exists(Log::class)) {
-                        Log::error('[WebSSH] Ad-hoc sensitive-device verification failed; refusing connection (fail-closed).', [
-                            'target' => $validated['ip'],
-                            'error' => $e->getMessage(),
-                        ]);
-                    }
-                } catch (Throwable) {
-                }
+                        foreach (array_unique($hostCandidates) as $cHost) {
+                            if (strcasecmp($cHost, $validated['host']) === 0) {
+                                return response()->json([
+                                    'error' => 'Target matches sensitive LibreNMS device "'.((string) $dev->hostname).'". Connect via its device page so sensitive-group approval controls apply.',
+                                    'sensitive_device' => true,
+                                ], 403);
+                            }
+                        }
 
-                return response()->json([
-                    'error' => 'Unable to verify sensitive-device policy; ad-hoc connection refused (fail-closed).',
-                ], 503);
+                        if ($hostCandidates !== []) {
+                            $dnsCandidates[] = [
+                                'dev' => $dev,
+                                'hostnames' => array_values(array_unique($hostCandidates)),
+                                'hasStoredIp' => $ipCandidates !== [],
+                            ];
+                        }
+                    }
+
+                    // Pass 2: resolve sensitive device hostnames only if nothing matched in Pass 1 (60s cache).
+                    foreach ($dnsCandidates as $entry) {
+                        $dev = $entry['dev'];
+                        $resolvedAny = false;
+                        foreach ($entry['hostnames'] as $cHost) {
+                            $candIps = self::resolveSensitiveHostnameCached($cHost);
+                            if ($candIps !== []) {
+                                $resolvedAny = true;
+                            }
+                            foreach ($candIps as $cIp) {
+                                $cBin = @inet_pton($cIp);
+                                if ($cIp === $validated['ip'] || ($targetBin !== false && $cBin !== false && $targetBin === $cBin)) {
+                                    return response()->json([
+                                        'error' => 'Target matches sensitive LibreNMS device "'.((string) $dev->hostname).'". Connect via its device page so sensitive-group approval controls apply.',
+                                        'sensitive_device' => true,
+                                    ], 403);
+                                }
+                            }
+                        }
+                        if (! $entry['hasStoredIp'] && ! $resolvedAny) {
+                            try {
+                                if (class_exists(Log::class)) {
+                                    Log::warning('[WebSSH] Sensitive device hostname could not be resolved during Quick Connect check.', [
+                                        'device_id' => (int) ($dev->device_id ?? 0),
+                                        'hostname' => (string) ($dev->hostname ?? ''),
+                                    ]);
+                                }
+                            } catch (Throwable) {
+                            }
+                        }
+                    }
+                } catch (Throwable $e) {
+                    try {
+                        if (class_exists(Log::class)) {
+                            Log::error('[WebSSH] Ad-hoc sensitive-device verification failed; refusing connection (fail-closed).', [
+                                'target' => $validated['ip'],
+                                'error' => $e->getMessage(),
+                            ]);
+                        }
+                    } catch (Throwable) {
+                    }
+
+                    return response()->json([
+                        'error' => 'Unable to verify sensitive-device policy; ad-hoc connection refused (fail-closed).',
+                    ], 503);
+                }
             }
         }
 

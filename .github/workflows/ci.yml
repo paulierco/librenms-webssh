@@ -31,6 +31,7 @@ jobs:
 
   proxy:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     strategy:
       matrix:
         node: ['20', '22']

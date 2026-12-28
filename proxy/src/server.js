@@ -362,9 +362,15 @@ export function createProxyServer(options = {}) {
   });
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
-  const teardownServer = () => {
+  const teardownServer = (useShutdownStatus = false) => {
+    const flushPromises = [];
     for (const sess of Array.from(activeSessions.values())) {
-      try { sess.kill('Proxy shutting down.'); } catch {}
+      try {
+        const p = (useShutdownStatus && typeof sess.shutdown === 'function')
+          ? sess.shutdown('Proxy shutting down.')
+          : sess.kill('Proxy shutting down.');
+        if (p && typeof p.then === 'function') flushPromises.push(p);
+      } catch {}
     }
     for (const client of wss.clients) {
       try { client.terminate(); } catch {}
@@ -374,38 +380,58 @@ export function createProxyServer(options = {}) {
       clearInterval(audit.pruneTimer);
       audit.pruneTimer = null;
     }
+    return Promise.allSettled(flushPromises);
   };
   const origClose = httpServer.close.bind(httpServer);
   let serverClosing = false;
   httpServer.close = (cb) => {
     if (!serverClosing) {
       serverClosing = true;
-      teardownServer();
+      teardownServer(false);
       try { httpServer.closeAllConnections?.(); } catch {}
     }
     return origClose(cb);
   };
-  httpServer.on('close', teardownServer);
+  httpServer.on('close', () => { teardownServer(false); });
+
+  const shutdown = async () => {
+    const flushPromise = teardownServer(true);
+    try { httpServer.closeAllConnections?.(); } catch {}
+    await new Promise((resolve) => {
+      if (serverClosing) {
+        resolve();
+        return;
+      }
+      serverClosing = true;
+      try { origClose(() => resolve()); } catch { resolve(); }
+    });
+    await flushPromise;
+  };
+
+  const rejectUpgrade = (socket, statusLine, extraHeader = '') => {
+    try {
+      const hdr = extraHeader ? `${extraHeader}\r\n` : '';
+      socket.end(`${statusLine}\r\n${hdr}Connection: close\r\nContent-Length: 0\r\n\r\n`);
+    } catch {}
+    try { socket.destroy(); } catch {}
+  };
 
   httpServer.on('upgrade', (req, socket, head) => {
     let url;
     try {
       url = new URL(req.url || '/', 'http://localhost');
     } catch {
-      socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
-      socket.destroy();
+      rejectUpgrade(socket, 'HTTP/1.1 400 Bad Request');
       return;
     }
     if (url.pathname !== wsPath) {
-      socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
-      socket.destroy();
+      rejectUpgrade(socket, 'HTTP/1.1 404 Not Found');
       return;
     }
     if (allowedOrigin) {
       const origin = String(req.headers.origin || '').replace(/\/$/, '');
       if (origin !== allowedOrigin) {
-        socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
-        socket.destroy();
+        rejectUpgrade(socket, 'HTTP/1.1 403 Forbidden');
         return;
       }
     }
@@ -418,8 +444,7 @@ export function createProxyServer(options = {}) {
         minIatSec: replayMinIatSec,
       });
     } catch (err) {
-      socket.write(`HTTP/1.1 401 Unauthorized\r\nX-WebSSH-Error: ${err.message}\r\n\r\n`);
-      socket.destroy();
+      rejectUpgrade(socket, 'HTTP/1.1 401 Unauthorized', `X-WebSSH-Error: ${err.message}`);
       return;
     }
 
@@ -478,7 +503,7 @@ export function createProxyServer(options = {}) {
     });
   });
 
-  return { httpServer, wss, replayGuard, audit, hostKeys, metrics, activeSessions };
+  return { httpServer, wss, replayGuard, audit, hostKeys, metrics, activeSessions, shutdown };
 }
 
 // Start standalone daemon when executed directly.
@@ -494,7 +519,30 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     console.error('[webssh-proxy] Refusing to start: set WEBSSH_ALLOWED_ORIGIN (e.g. https://librenms.example.com), or WEBSSH_ALLOW_UNRESTRICTED_ORIGIN=true for dev.');
     process.exit(1);
   }
-  const { httpServer } = createProxyServer();
+  const { httpServer, shutdown } = createProxyServer();
+  let shuttingDown = false;
+  const handleSignal = (sig) => {
+    if (shuttingDown) {
+      process.exit(1);
+    }
+    shuttingDown = true;
+    console.log(`[webssh-proxy] Received ${sig}; draining sessions and flushing audit transcripts...`);
+    const forceTimer = setTimeout(() => {
+      console.error('[webssh-proxy] Graceful shutdown timed out after 5s; forcing exit.');
+      process.exit(1);
+    }, 5000);
+    forceTimer.unref?.();
+    shutdown().then(() => {
+      clearTimeout(forceTimer);
+      process.exit(0);
+    }).catch(() => {
+      clearTimeout(forceTimer);
+      process.exit(1);
+    });
+  };
+  process.on('SIGTERM', () => handleSignal('SIGTERM'));
+  process.on('SIGINT', () => handleSignal('SIGINT'));
+
   httpServer.listen(port, bind, () => {
     console.log(`[webssh-proxy] Listening on http://${bind}:${port} (WS path ${process.env.WEBSSH_WS_PATH || '/plugin/webssh/ws'})`);
   });

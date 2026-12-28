@@ -207,17 +207,51 @@ function extractShellPrompt(text) {
 }
 
 const MAX_POLICY_LINE_LEN = 1024;
+const SECRET_PROMPT_ANSI_RE = /(?:\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bO[A-Za-z]|\x1b[@-Z\\-_])/g;
+const SECRET_PROMPT_RE = /\b(?:password|passcode|passphrase|pin|otp|token|verification\s+code)\b[^\r\n]*:\s*$/i;
+
+export function updateOutputTail(prevTail, chunk) {
+  const clean = String(chunk || '').replace(SECRET_PROMPT_ANSI_RE, '');
+  const combined = String(prevTail || '') + clean;
+  const cut = Math.max(combined.lastIndexOf('\n'), combined.lastIndexOf('\r'));
+  const tail = cut >= 0 ? combined.slice(cut + 1) : combined;
+  return tail.slice(-512);
+}
+
+export function isSecretPrompt(text) {
+  const clean = String(text || '').replace(SECRET_PROMPT_ANSI_RE, '');
+  const cut = Math.max(clean.lastIndexOf('\n'), clean.lastIndexOf('\r'));
+  const lastLine = cut >= 0 ? clean.slice(cut + 1) : clean;
+  if (!lastLine) return false;
+  return SECRET_PROMPT_RE.test(lastLine);
+}
 
 /**
  * Filter terminal input under an active command guardrail.
  * Drops escape sequences, editing control chars, and `?` (Cisco inline help),
  * and blocks commands exceeding 1024 chars so the proxy shadow buffer cannot
  * diverge from the remote line buffer.
+ * When sessionSecretState.atSecretPrompt is true, passes input through unfiltered
+ * up to the first Enter (never evaluating, logging, or echoing passwords), then
+ * immediately clears atSecretPrompt and resumes filtering.
  */
-export function filterPolicyInput(data, state, compiled) {
+export function filterPolicyInput(data, state, compiled, sessionSecretState = null) {
   const actions = [];
   let droppedControl = false;
   for (const ch of String(data || '')) {
+    if (sessionSecretState && sessionSecretState.atSecretPrompt) {
+      actions.push({ type: 'passthrough', data: ch });
+      if (ch === '\r' || ch === '\n') {
+        sessionSecretState.atSecretPrompt = false;
+        sessionSecretState.lastOutputLine = '';
+        state.buf = '';
+        state.overflow = false;
+        state.inEsc = false;
+        state.escKind = '';
+        state.prevCr = (ch === '\r');
+      }
+      continue;
+    }
     if (state.inEsc) {
       if (state.escKind === '') {
         if (ch === '[') state.escKind = 'csi';
@@ -335,6 +369,8 @@ export function attachSshBridge(ws, ticket, options) {
     return;
   }
   const ownerPolicyState = { buf: '', inEsc: false, escKind: '', prevCr: false, overflow: false, warnedLineEdit: false };
+  // Shared per-SSH-session secret prompt state (shared across owner and RW collaborators).
+  const sessionSecretState = { lastOutputLine: '', atSecretPrompt: false };
   const jumpHostLabel = ticket.jump ? `${ticket.jump.host}:${ticket.jump.port}` : null;
   const reasonLabel = ticket.reason || null;
   const MAX_SFTP_BYTES = 10 * 1024 * 1024;
@@ -453,6 +489,7 @@ export function attachSshBridge(ws, ticket, options) {
   };
 
   const resetIdle = () => {
+    if (closed) return;
     if (idleTimer) clearTimeout(idleTimer);
     idleTimer = setTimeout(() => {
       status = 'idle_timeout';
@@ -469,25 +506,36 @@ export function attachSshBridge(ws, ticket, options) {
     }
   }, 30000);
 
+  let cleanupPromise = null;
   const cleanup = () => {
-    if (closed) return;
+    if (closed) return cleanupPromise || Promise.resolve();
     closed = true;
     options.activeSessions?.delete(sessionId);
     clearTimeout(authTimer);
-    if (idleTimer) clearTimeout(idleTimer);
-    if (maxSessionTimer) clearTimeout(maxSessionTimer);
-    if (backpressureTimer) clearInterval(backpressureTimer);
-    if (pendingKiTimer) clearTimeout(pendingKiTimer);
-    if (initTimer) clearTimeout(initTimer);
+    if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+    if (maxSessionTimer) { clearTimeout(maxSessionTimer); maxSessionTimer = null; }
+    if (backpressureTimer) { clearInterval(backpressureTimer); backpressureTimer = null; }
+    if (pendingKiTimer) { clearTimeout(pendingKiTimer); pendingKiTimer = null; }
+    if (initTimer) { clearTimeout(initTimer); initTimer = null; }
     if (tcpTimer) { clearTimeout(tcpTimer); tcpTimer = null; }
     pendingKiFinish = null;
     watcherDropCounts.clear();
-    try { tcpSock?.destroy(); } catch {}
-    try { sftpClient?.end(); } catch {}
-    try { stream?.end(); } catch {}
-    try { ssh?.end(); ssh?.destroy?.(); } catch {}
-    try { jumpSsh?.end(); jumpSsh?.destroy?.(); } catch {}
-    try { transcript.close(); } catch {}
+    const curTcp = tcpSock; tcpSock = null;
+    const curSftp = sftpClient; sftpClient = null;
+    const curStream = stream; stream = null;
+    const curSsh = ssh; ssh = null;
+    const curJump = jumpSsh; jumpSsh = null;
+    try { curTcp?.destroy(); } catch {}
+    try { curSftp?.end(); } catch {}
+    try { curStream?.end(); } catch {}
+    try { curSsh?.end(); curSsh?.destroy?.(); } catch {}
+    try { curJump?.end(); curJump?.destroy?.(); } catch {}
+    let txFlushPromise = Promise.resolve();
+    try {
+      const maybeP = transcript.close();
+      if (maybeP && typeof maybeP.then === 'function') txFlushPromise = maybeP;
+    } catch {}
+    cleanupPromise = txFlushPromise;
     try {
       for (const w of watchers.keys()) {
         sendJson(w, { type: 'closed', message: 'Watched SSH session ended.' });
@@ -537,6 +585,7 @@ export function attachSshBridge(ws, ticket, options) {
       has_transcript: transcript.recorded,
       has_cast: Boolean(transcript.hasCast),
     });
+    return cleanupPromise;
   };
 
   options.activeSessions?.set(sessionId, {
@@ -562,7 +611,12 @@ export function attachSshBridge(ws, ticket, options) {
     kill: (message) => {
       status = 'admin_killed';
       sendJson(ws, { type: 'closed', message: message || 'Disconnected by administrator.' });
-      cleanup();
+      return cleanup();
+    },
+    shutdown: (message) => {
+      status = 'proxy_shutdown';
+      sendJson(ws, { type: 'closed', message: message || 'Proxy shutting down.' });
+      return cleanup();
     },
     addWatcher: (watcherWs, watcherUser = 'admin') => {
       watchers.set(watcherWs, String(watcherUser || 'admin'));
@@ -666,6 +720,7 @@ export function attachSshBridge(ws, ticket, options) {
   sendJson(ws, { type: 'ready', session_id: sessionId, host: ticket.host, port: ticket.port });
 
   ws.on('message', (raw) => {
+    if (closed) return;
     let msg;
     try {
       msg = JSON.parse(typeof raw === 'string' ? raw : raw.toString('utf8'));
@@ -762,8 +817,10 @@ export function attachSshBridge(ws, ticket, options) {
             persisted: res.persisted,
             error: res.error || null,
           });
-          if (res.status === 'error' || res.status === 'unknown') {
-            hostKeyVerificationError = res.error || 'Host key verification failed.';
+          if (res.status === 'error' || res.status === 'unknown' || res.status === 'rejected') {
+            hostKeyVerificationError = res.error || (res.status === 'rejected'
+              ? `SSH host key for ${ticket.host}:${ticket.port} was rejected by an administrator.`
+              : 'Host key verification failed.');
             return false;
           }
           if (res.status === 'changed' && !trustNewHostKey) {
@@ -869,9 +926,12 @@ export function attachSshBridge(ws, ticket, options) {
           const stdoutDecoder = new StringDecoder('utf8');
           const stderrDecoder = new StringDecoder('utf8');
           stream.on('data', (chunk) => {
+            if (closed) return;
             const str = stdoutDecoder.write(chunk);
             bytesOut += chunk.length;
             if (str) {
+              sessionSecretState.lastOutputLine = updateOutputTail(sessionSecretState.lastOutputLine, str);
+              sessionSecretState.atSecretPrompt = isSecretPrompt(sessionSecretState.lastOutputLine);
               transcript.write(str);
               sendJson(ws, { type: 'output', data: str });
               broadcastOutput(str);
@@ -899,9 +959,12 @@ export function attachSshBridge(ws, ticket, options) {
             }
           });
           stream.stderr?.on('data', (chunk) => {
+            if (closed) return;
             const str = stderrDecoder.write(chunk);
             bytesOut += chunk.length;
             if (str) {
+              sessionSecretState.lastOutputLine = updateOutputTail(sessionSecretState.lastOutputLine, str);
+              sessionSecretState.atSecretPrompt = isSecretPrompt(sessionSecretState.lastOutputLine);
               transcript.write(str);
               sendJson(ws, { type: 'output', data: str });
               broadcastOutput(str);
@@ -1069,7 +1132,15 @@ export function attachSshBridge(ws, ticket, options) {
                 at: new Date().toISOString(),
               });
             }
-            if (res.status === 'error' || res.status === 'unknown') {
+            if (res.status === 'error' || res.status === 'unknown' || res.status === 'rejected') {
+              sendJson(ws, {
+                type: 'hostkey',
+                status: res.status,
+                fingerprint: res.fingerprint,
+                previousFingerprint: res.previousFingerprint,
+                scope: 'jump',
+                error: res.error || null,
+              });
               sendJson(ws, { type: 'error', message: `Jump host key verification error: ${res.error}` });
               return false;
             }
@@ -1201,7 +1272,7 @@ export function attachSshBridge(ws, ticket, options) {
         if (cMsg && cMsg.type === 'input' && typeof cMsg.data === 'string') {
           if (!collaborators.has(pending.ws)) return;
           if (compiledCmdPolicy) {
-            const res = filterPolicyInput(cMsg.data, entry.policyState, compiledCmdPolicy);
+            const res = filterPolicyInput(cMsg.data, entry.policyState, compiledCmdPolicy, sessionSecretState);
             if (res.droppedControl && !entry.policyState.warnedLineEdit) {
               entry.policyState.warnedLineEdit = true;
               sendJson(pending.ws, { type: 'output', data: '\r\n\x1b[33m[WebSSH Policy] Line editing, Tab completion, and history keys are disabled under the session policy.\x1b[0m\r\n' });
@@ -1293,7 +1364,7 @@ export function attachSshBridge(ws, ticket, options) {
 
     if (msg.type === 'input' && stream && typeof msg.data === 'string') {
       if (compiledCmdPolicy) {
-        const res = filterPolicyInput(msg.data, ownerPolicyState, compiledCmdPolicy);
+        const res = filterPolicyInput(msg.data, ownerPolicyState, compiledCmdPolicy, sessionSecretState);
         if (res.droppedControl && !ownerPolicyState.warnedLineEdit) {
           ownerPolicyState.warnedLineEdit = true;
           sendJson(ws, { type: 'output', data: '\r\n\x1b[33m[WebSSH Policy] Line editing, Tab completion, and history keys are disabled under your role policy.\x1b[0m\r\n' });
@@ -1593,6 +1664,8 @@ export function execSshCommand(params, options = {}) {
     let stdout = '';
     let stderr = '';
     let truncated = false;
+    let authenticated = false;
+    let authFailed = false;
     const MAX_OUT = 256 * 1024;
     const jumpScope = params.jump && params.jump.host ? `${params.jump.host}:${Number(params.jump.port || 22)}` : '';
 
@@ -1604,7 +1677,13 @@ export function execSshCommand(params, options = {}) {
       if (shellExitTimer) { clearTimeout(shellExitTimer); shellExitTimer = null; }
       try { ssh?.end(); ssh?.destroy?.(); } catch {}
       try { jumpSsh?.end(); jumpSsh?.destroy?.(); } catch {}
-      resolve({ ...result, truncated, duration_ms: Date.now() - started });
+      resolve({
+        authenticated,
+        auth_failed: authFailed,
+        ...result,
+        truncated,
+        duration_ms: Date.now() - started,
+      });
     };
 
     const bulkPolicy = compileCommandPolicy(params.cmd_policy);
@@ -1630,6 +1709,10 @@ export function execSshCommand(params, options = {}) {
       }
       if (res.status === 'changed') {
         hostKeyError = `Host key changed for ${h}:${p} (previous ${res.previousFingerprint || 'unknown'}, new ${res.fingerprint || 'unknown'}).`;
+        return false;
+      }
+      if (res.status === 'rejected') {
+        hostKeyError = res.error || `SSH host key for ${h}:${p} (${res.fingerprint}) was rejected by an administrator.`;
         return false;
       }
       if (res.status === 'unknown') {
@@ -1839,12 +1922,19 @@ export function execSshCommand(params, options = {}) {
       if (password && isSimplePasswordPrompt(prompts)) {
         done([password]);
       } else {
+        authFailed = true;
         done([]);
         finish({ ok: false, exit_code: null, stdout, stderr: 'Interactive MFA/OTP prompt is not supported in bulk mode.' });
       }
     });
-    ssh.on('error', (err) => finish({ ok: false, exit_code: null, stdout, stderr: hostKeyError || err.message }));
+    ssh.on('error', (err) => {
+      if (!hostKeyError && err && err.level === 'client-authentication') {
+        authFailed = true;
+      }
+      finish({ ok: false, exit_code: null, stdout, stderr: hostKeyError || err.message });
+    });
     ssh.on('ready', () => {
+      authenticated = true;
       if (execMode === 'shell') {
         runViaShell();
         return;
@@ -1985,11 +2075,17 @@ export function execSshCommand(params, options = {}) {
         if (jPass && isSimplePasswordPrompt(prompts)) {
           done([jPass]);
         } else {
+          authFailed = true;
           done([]);
           finish({ ok: false, exit_code: null, stdout, stderr: 'Jump host interactive MFA/OTP prompt is not supported in bulk mode.' });
         }
       });
-      jumpSsh.on('error', (err) => finish({ ok: false, exit_code: null, stdout, stderr: `Jump error: ${hostKeyError || err.message}` }));
+      jumpSsh.on('error', (err) => {
+        if (!hostKeyError && err && err.level === 'client-authentication') {
+          authFailed = true;
+        }
+        finish({ ok: false, exit_code: null, stdout, stderr: `Jump error: ${hostKeyError || err.message}` });
+      });
       jumpSsh.on('ready', () => {
         jumpSsh.forwardOut('127.0.0.1', 0, params.host, Number(params.port || 22), (fErr, chan) => {
           if (fErr) {
@@ -2088,7 +2184,7 @@ export async function scanHostKeys(params, options = {}) {
           if (!options.hostKeys) return true;
           const strict = Boolean(options.strictHostKey);
           const r = options.hostKeys.verify(params.jump.host, Number(params.jump.port || 22), keyMaterial, false, 'jump', strict);
-          if (r.status === 'unknown' || r.status === 'changed' || r.status === 'error') {
+          if (r.status === 'unknown' || r.status === 'changed' || r.status === 'error' || r.status === 'rejected') {
             jumpHostKeyErr = r.error || `Jump host key rejected (${r.status}) for ${params.jump.host}:${Number(params.jump.port || 22)}`;
             return false;
           }

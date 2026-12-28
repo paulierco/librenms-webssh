@@ -50,7 +50,7 @@ Run as the `librenms` user from `/opt/librenms` (`"no-api": true` uses plain git
 
 ```bash
 composer config --global repositories.librenms-webssh '{"type":"vcs","url":"https://github.com/paulierco/librenms-webssh.git","no-api":true}'
-./lnms plugin:add community/librenms-webssh 0.28.0 && php artisan config:clear && php artisan view:clear && php artisan route:clear
+./lnms plugin:add community/librenms-webssh 0.28.1 && php artisan config:clear && php artisan view:clear && php artisan route:clear
 ```
 
 Enable **webssh** in LibreNMS **Plugins → Plugin Admin**.
@@ -89,7 +89,7 @@ WEBSSH_ALLOWED_ROLES=admin
 # WEBSSH_BREAK_GLASS_ROLES=admin
 # WEBSSH_BREAK_GLASS_NOTIFY_EMAIL=netops-leads@example.com
 # WEBSSH_APPROVAL_SINGLE_USE=true
-# WEBSSH_COMMAND_POLICIES='{"readonly":{"allow":"^(show|display|get|ping|traceroute|/(interface|ip|system)\\s+.*\\bprint)\\b"},"operator":{"deny":"\\b(reload|reboot|wr(?:i(?:te?)?)?\\s+er(?:a(?:se?)?)?|conf(?:i(?:g(?:u(?:re?)?)?)?)?\\s+t(?:erm(?:inal)?)?)\\b"}}'
+# WEBSSH_COMMAND_POLICIES='{"readonly":{"allow":"^(show|display|get|ping|traceroute|/(interface|ip|system)(\\s+[a-z0-9-]+)*\\s+print)\\b"},"operator":{"deny":"\\b(reload|reboot|wr(?:i(?:te?)?)?\\s+er(?:a(?:se?)?)?|conf(?:i(?:g(?:u(?:re?)?)?)?)?\\s+t(?:erm(?:inal)?)?)\\b"}}'
 # Note: proxy command policies are an accident-prevention guardrail (NOT a security boundary).
 # They fail closed on invalid regexes, block command chaining (;/&&/||/$()/`), disable SFTP,
 # and block escape/line-editing/`?` keys; always enforce authoritative command authorization

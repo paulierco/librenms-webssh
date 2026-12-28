@@ -703,7 +703,7 @@
 <script src="{{ route('webssh.asset', ['file' => 'xterm-addon-search.min.js']) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'webssh-common.js']) }}?v=0.16.0"></script>
 <script src="{{ route('webssh.asset', ['file' => 'webssh-core.js']) }}?v=0.19.0"></script>
-<script src="{{ route('webssh.asset', ['file' => 'webssh-terminal.js']) }}?v=0.28.0"></script>
+<script src="{{ route('webssh.asset', ['file' => 'webssh-terminal.js']) }}?v=0.28.1"></script>
 <script>
 (function () {
     'use strict';
@@ -1271,6 +1271,9 @@
                 session: s,
                 bufKey: 'lineBuf',
                 dangerGuard,
+                isSecretPrompt: () => (broadcast
+                    ? sessions.some((x) => x.ws && x.ws.readyState === WebSocket.OPEN && window.WebSshTerminal.isSecretPrompt(x.lastOutputLine))
+                    : window.WebSshTerminal.isSecretPrompt(s.lastOutputLine)),
                 targetLabel: () => (broadcast ? (sessions.filter((x) => x.ws && x.ws.readyState === WebSocket.OPEN).length + ' connected tab(s)') : s.hostname),
                 sendData: (payload) => {
                     if (broadcast) {
@@ -1958,12 +1961,18 @@
                         hkBadge.title = s.hostKeyTitle;
                         hkBadge.className = s.hostKeyCls;
                     }
-                    if (msg.status === 'error' || msg.status === 'unknown') {
+                    if (msg.status === 'error' || msg.status === 'unknown' || msg.status === 'rejected') {
                         if (s === activeSession && hkBanner && hkMsg) {
-                            hkMsg.textContent = msg.error || 'SSH host key verification failed.';
+                            hkMsg.textContent = msg.error || (msg.status === 'rejected'
+                                ? 'SSH host key was rejected by an administrator. Approve or pre-seed it on the Host Keys page.'
+                                : 'SSH host key verification failed.');
+                            const trustBtn = document.getElementById('wssh-trust-new-key');
+                            if (trustBtn) trustBtn.hidden = (msg.status === 'rejected' || msg.status === 'error');
                             hkBanner.hidden = false;
                         }
                     } else if (msg.status === 'changed' && hkBanner && hkMsg) {
+                        const trustBtn = document.getElementById('wssh-trust-new-key');
+                        if (trustBtn) trustBtn.hidden = false;
                         hkMsg.textContent = 'WARNING: SSH host key changed! Previous: ' + (msg.previousFingerprint || '?') + ' · New: ' + (msg.fingerprint || '?');
                         hkBanner.hidden = false;
                     }
@@ -1991,10 +2000,12 @@
                             s.ws.send(JSON.stringify({ type: 'ping' }));
                         }
                     }, 25000);
+                    s.lastOutputLine = '';
                     s.term.reset();
                     if (s === activeSession) s.term.focus();
                 } else if (msg.type === 'output' && typeof msg.data === 'string') {
                     s.term.write(msg.data);
+                    s.lastOutputLine = window.WebSshTerminal.updateOutputTail(s.lastOutputLine, msg.data);
                     s.log.push(msg.data.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, ''));
                     if (s.log.length > 5000) s.log.splice(0, s.log.length - 5000);
                 } else if (msg.type === 'sftp_list' && s === activeSession) {

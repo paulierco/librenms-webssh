@@ -13,7 +13,7 @@ export const SERVER_TO_CLIENT = {
   output: { shared: true, fields: ['data'] },
   closed: { shared: true, fields: ['message'] },
   error: { shared: true, fields: ['message', 'hint'] },
-  hostkey: { shared: true, fields: ['status', 'role', 'fingerprint', 'previous'] },
+  hostkey: { shared: true, fields: ['status', 'scope', 'fingerprint', 'previousFingerprint', 'persisted', 'error'], statuses: ['tofu', 'verified', 'changed', 'unknown', 'rejected', 'error'] },
   kbd_interactive: { shared: true, fields: ['name', 'instructions', 'prompts'] },
   watchers: { shared: true, fields: ['users'] },
   sftp_list: { shared: true, fields: ['path', 'entries'] },

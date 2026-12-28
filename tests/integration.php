@@ -542,6 +542,7 @@ namespace App\Models {
 
         public static function query(): object
         {
+            $GLOBALS['wssh_device_query_count'] = (int) ($GLOBALS['wssh_device_query_count'] ?? 0) + 1;
             if (! empty($GLOBALS['wssh_device_query_throw'])) {
                 throw new \RuntimeException('Simulated LibreNMS database connection error');
             }
@@ -552,9 +553,77 @@ namespace App\Models {
                 private array $rows;
                 /** @var list<array{col:string,val:mixed}> */
                 private array $orConds = [];
+                /** @var list<string>|null */
+                private ?array $selectedCols = null;
 
                 /** @param list<Device> $rows */
                 public function __construct(array $rows) { $this->rows = $rows; }
+
+                public function whereHas(string $relation, callable $cb): self
+                {
+                    if ($relation !== 'groups') {
+                        return $this;
+                    }
+                    $collector = new class {
+                        /** @var list<string> */
+                        public array $names = [];
+                        /** @var list<int> */
+                        public array $ids = [];
+
+                        public function where(callable|string $col, mixed $val = null): self
+                        {
+                            if (is_callable($col)) {
+                                $col($this);
+                            }
+
+                            return $this;
+                        }
+
+                        /** @param list<mixed> $bindings */
+                        public function whereRaw(string $sql, array $bindings = []): self
+                        {
+                            foreach ($bindings as $b) {
+                                $this->names[] = strtolower((string) $b);
+                            }
+
+                            return $this;
+                        }
+
+                        /** @param list<mixed> $vals */
+                        public function whereIn(string $col, array $vals): self
+                        {
+                            foreach ($vals as $v) {
+                                if (str_contains($col, 'id')) {
+                                    $this->ids[] = (int) $v;
+                                } else {
+                                    $this->names[] = strtolower((string) $v);
+                                }
+                            }
+
+                            return $this;
+                        }
+
+                        /** @param list<mixed> $vals */
+                        public function orWhereIn(string $col, array $vals): self
+                        {
+                            return $this->whereIn($col, $vals);
+                        }
+                    };
+                    $cb($collector);
+                    $this->rows = array_values(array_filter($this->rows, static function (Device $d) use ($collector): bool {
+                        foreach ($d->groups as $g) {
+                            $gName = strtolower(trim((string) ($g->name ?? '')));
+                            $gId = (int) ($g->id ?? 0);
+                            if (($gName !== '' && in_array($gName, $collector->names, true)) || ($gId > 0 && in_array($gId, $collector->ids, true))) {
+                                return true;
+                            }
+                        }
+
+                        return false;
+                    }));
+
+                    return $this;
+                }
 
                 /** @param list<int> $ids */
                 public function whereIn(string $col, array $ids): self
@@ -585,7 +654,8 @@ namespace App\Models {
 
                 public function orderBy(string $col): self { return $this; }
                 public function limit(int $n): self { return $this; }
-                public function select(array $cols): self { return $this; }
+                /** @param list<string> $cols */
+                public function select(array $cols): self { $this->selectedCols = $cols; return $this; }
                 public function with(string $rel): self { return $this; }
 
                 public function find(int $id): ?Device
@@ -603,25 +673,31 @@ namespace App\Models {
                 public function get(): array
                 {
                     if ($this->orConds === []) {
-                        return $this->rows;
-                    }
-                    $conds = $this->orConds;
-
-                    return array_values(array_filter($this->rows, static function (Device $d) use ($conds): bool {
-                        foreach ($conds as $c) {
-                            if ($c['col'] === 'hostname' && $d->hostname === $c['val']) {
-                                return true;
-                            }
-                            if ($c['col'] === 'ip') {
-                                $bin = @inet_pton($d->ip);
-                                if ($d->ip === $c['val'] || ($bin !== false && $bin === $c['val'])) {
+                        $out = $this->rows;
+                    } else {
+                        $conds = $this->orConds;
+                        $out = array_values(array_filter($this->rows, static function (Device $d) use ($conds): bool {
+                            foreach ($conds as $c) {
+                                if ($c['col'] === 'hostname' && $d->hostname === $c['val']) {
                                     return true;
                                 }
+                                if ($c['col'] === 'ip') {
+                                    $bin = @inet_pton($d->ip);
+                                    if ($d->ip === $c['val'] || ($bin !== false && $bin === $c['val'])) {
+                                        return true;
+                                    }
+                                }
                             }
-                        }
 
-                        return false;
-                    }));
+                            return false;
+                        }));
+                    }
+                    $GLOBALS['wssh_device_rows_loaded'] = (int) ($GLOBALS['wssh_device_rows_loaded'] ?? 0) + count($out);
+                    if ($this->selectedCols !== null) {
+                        $GLOBALS['wssh_device_last_select'] = $this->selectedCols;
+                    }
+
+                    return $out;
                 }
             };
         }
@@ -1052,7 +1128,7 @@ namespace {
     $GLOBALS['wssh_devices'][11] = $normalDev2;
     $GLOBALS['wssh_http_calls'] = [];
     $GLOBALS['wssh_http_handler'] = static fn (string $m, string $u): HttpClientResponse => new HttpClientResponse(200, [
-        'ok' => false, 'exit_code' => null, 'stdout' => '', 'stderr' => 'All configured authentication methods failed', 'duration_ms' => 12,
+        'ok' => false, 'authenticated' => false, 'auth_failed' => true, 'exit_code' => null, 'stdout' => '', 'stderr' => 'All configured authentication methods failed', 'duration_ms' => 12,
     ]);
     $rCanaryRun = callCtrl(fn () => $bulkCtrl->run(new Request($admin, [
         'device_ids' => [10, 11], 'command' => 'show version', 'username' => 'ops', 'password' => 'wrongpw',
@@ -1310,6 +1386,121 @@ namespace {
         && ($mergedAudit[0]['session_id'] ?? '') === '22222222-2222-2222-2222-222222222222'
         && ($mergedAudit[1]['session_id'] ?? '') === '11111111-1111-1111-1111-111111111111',
         'Item 12: AuditLogReader::recent() merges DB + newer JSONL events newest-first without duplicates');
+
+    // ── 19. v0.28.1 Item 4 & 5: Bulk run() continues sequential canary past down devices, uses explicit authenticated/auth_failed, deletes isAuthFailureMessage ──
+    $bulkDevs = [
+        new Device(301, 'b-01-down', '10.30.1.1', 'ios', 0),
+        new Device(302, 'b-02-badauth', '10.30.1.2', 'ios', 0),
+        new Device(303, 'b-03-untouched', '10.30.1.3', 'ios', 0),
+        new Device(304, 'b-04-untouched', '10.30.1.4', 'ios', 0),
+    ];
+    foreach ($bulkDevs as $bd) {
+        $GLOBALS['wssh_devices'][$bd->device_id] = $bd;
+    }
+    $GLOBALS['wssh_http_calls'] = [];
+    $GLOBALS['wssh_http_handler'] = static function (string $m, string $u, array $body): HttpClientResponse {
+        if (($body['host'] ?? '') === '10.30.1.1') {
+            return new HttpClientResponse(200, ['ok' => false, 'authenticated' => false, 'auth_failed' => false, 'exit_code' => null, 'stdout' => '', 'stderr' => 'Timed out while waiting for handshake', 'duration_ms' => 50]);
+        }
+
+        return new HttpClientResponse(200, ['ok' => false, 'authenticated' => false, 'auth_failed' => true, 'exit_code' => null, 'stdout' => '', 'stderr' => 'All configured authentication methods failed', 'duration_ms' => 15]);
+    };
+    $rDownThenAuthFail = callCtrl(fn () => $bulkCtrl->run(new Request($admin, [
+        'device_ids' => [301, 302, 303, 304], 'command' => 'show version', 'username' => 'ops', 'password' => 'wrong',
+    ]), $resolver, $vault, $jumps));
+    $contactedDownAuthFail = count($GLOBALS['wssh_http_calls']);
+
+    // Item 5: authenticated=true with stderr "cat: /etc/shadow: Permission denied" MUST NOT abort remaining devices.
+    $GLOBALS['wssh_http_calls'] = [];
+    $GLOBALS['wssh_http_handler'] = static function (string $m, string $u, array $body): HttpClientResponse {
+        if (($body['host'] ?? '') === '10.30.1.1') {
+            return new HttpClientResponse(200, ['ok' => false, 'authenticated' => true, 'auth_failed' => false, 'exit_code' => 1, 'stdout' => '', 'stderr' => 'cat: /etc/shadow: Permission denied', 'duration_ms' => 12]);
+        }
+
+        return new HttpClientResponse(200, ['ok' => true, 'authenticated' => true, 'auth_failed' => false, 'exit_code' => 0, 'stdout' => 'ok', 'stderr' => '', 'duration_ms' => 10]);
+    };
+    $rPermDeniedCmd = callCtrl(fn () => $bulkCtrl->run(new Request($admin, [
+        'device_ids' => [301, 302, 303], 'command' => 'cat /etc/shadow', 'username' => 'ops', 'password' => 'good',
+    ]), $resolver, $vault, $jumps));
+    $contactedPermDenied = count($GLOBALS['wssh_http_calls']);
+    foreach ($bulkDevs as $bd) {
+        unset($GLOBALS['wssh_devices'][$bd->device_id]);
+    }
+    itOk($contactedDownAuthFail === 2
+        && ! empty($rDownThenAuthFail['payload']['aborted_reason'])
+        && count($rDownThenAuthFail['payload']['results'] ?? []) === 4
+        && ($rDownThenAuthFail['payload']['results'][2]['status'] ?? '') === 'aborted'
+        && $contactedPermDenied === 3
+        && empty($rPermDeniedCmd['payload']['aborted_reason'])
+        && ! method_exists(WebSshBulkController::class, 'isAuthFailureMessage'),
+        'v0.28.1 Items 4 & 5: Bulk run() keeps canary sequential past down device, ignores command Permission denied when authenticated=true, removes isAuthFailureMessage');
+
+    // ── 20. v0.28.1 Item 7: Quick Connect loads only 2 sensitive devices out of 1000 in 1 query, avoids DNS on IP match, caches DNS 60s, warns on unresolvable ──
+    $savedDevs7 = $GLOBALS['wssh_devices'];
+    $GLOBALS['wssh_devices'] = [];
+    for ($i = 1; $i <= 998; $i++) {
+        $GLOBALS['wssh_devices'][$i] = new Device($i, "access-sw-{$i}", '10.40.'.intdiv($i, 250).'.'.(($i % 250) + 1), 'ios', 0);
+    }
+    $GLOBALS['wssh_devices'][999] = new Device(999, 'core-sens-ip.corp.test', '10.99.1.1', 'ios', 0, '', [(object) ['id' => 5, 'name' => 'Core-Prod']]);
+    $GLOBALS['wssh_devices'][1000] = new Device(1000, 'core-sens-dns.corp.test', '', 'ios', 0, '', [(object) ['id' => 5, 'name' => 'Core-Prod']]);
+    if (method_exists(WebSshWorkspaceController::class, 'resetSensitiveDnsCache')) {
+        WebSshWorkspaceController::resetSensitiveDnsCache();
+    }
+    $dnsCalls7 = 0;
+    JumpHostStore::setDnsResolver(static function (string $h) use (&$dnsCalls7): array {
+        $dnsCalls7++;
+        if ($h === 'core-sens-dns.corp.test') {
+            return ['10.99.1.2'];
+        }
+
+        return [];
+    });
+    // Pass 1: stored IP match -> 1 query, only 2 rows loaded, 0 DNS calls!
+    $GLOBALS['wssh_device_query_count'] = 0;
+    $GLOBALS['wssh_device_rows_loaded'] = 0;
+    $rScaleIp = callCtrl(fn () => $wsCtrl->adhocTicket(new Request($admin, ['host' => '10.99.1.1', 'port' => 22]), $adhocStore, $jumps, $vault));
+    $qCountIp = $GLOBALS['wssh_device_query_count'];
+    $rowsLoadedIp = $GLOBALS['wssh_device_rows_loaded'];
+    $dnsCallsOnIpMatch = $dnsCalls7;
+
+    // Pass 2: non-matching IP triggers 1 DNS lookup for core-sens-dns.corp.test, cached on second call (0 extra DNS calls).
+    $GLOBALS['wssh_device_query_count'] = 0;
+    $GLOBALS['wssh_device_rows_loaded'] = 0;
+    $rScaleMiss1 = callCtrl(fn () => $wsCtrl->adhocTicket(new Request($admin, ['host' => '10.99.9.9', 'port' => 22]), $adhocStore, $jumps, $vault));
+    $dnsAfterMiss1 = $dnsCalls7;
+    $rScaleMiss2 = callCtrl(fn () => $wsCtrl->adhocTicket(new Request($admin, ['host' => '10.99.9.10', 'port' => 22]), $adhocStore, $jumps, $vault));
+    $dnsAfterMiss2 = $dnsCalls7;
+
+    // Pass 3: unresolvable sensitive device with no stored IP logs a warning.
+    $GLOBALS['wssh_devices'][1000] = new Device(1000, 'core-unresolvable.corp.test', '', 'ios', 0, '', [(object) ['id' => 5, 'name' => 'Core-Prod']]);
+    if (method_exists(WebSshWorkspaceController::class, 'resetSensitiveDnsCache')) {
+        WebSshWorkspaceController::resetSensitiveDnsCache();
+    }
+    $GLOBALS['wssh_logs'] = [];
+    $rScaleUnres = callCtrl(fn () => $wsCtrl->adhocTicket(new Request($admin, ['host' => '10.99.9.11', 'port' => 22]), $adhocStore, $jumps, $vault));
+    $warnedUnres = count(array_filter($GLOBALS['wssh_logs'], static fn (array $l): bool => $l['level'] === 'warning')) > 0;
+
+    JumpHostStore::setDnsResolver(null);
+    $GLOBALS['wssh_devices'] = $savedDevs7;
+    itOk($rScaleIp['status'] === 403 && $qCountIp === 1 && $rowsLoadedIp === 2 && $dnsCallsOnIpMatch === 0
+        && $rScaleMiss1['status'] === 200 && $rScaleMiss2['status'] === 200
+        && $dnsAfterMiss1 >= 1 && $dnsAfterMiss2 === $dnsAfterMiss1
+        && $rScaleUnres['status'] === 200 && $warnedUnres,
+        'v0.28.1 Item 7: Quick Connect loads only 2 sensitive devices out of 1000 in 1 query, avoids DNS on IP match, caches DNS 60s, warns on unresolvable');
+
+    // ── 21. v0.28.1 Item 9: README WEBSSH_COMMAND_POLICIES example allows safe RouterOS print & blocks comment=print and /system reboot ──
+    $readmeText = (string) file_get_contents($repoRoot.'/README.md');
+    $readmePolMatch = preg_match("/WEBSSH_COMMAND_POLICIES='([^']+)'/", $readmeText, $rm) === 1 ? $rm[1] : '';
+    $GLOBALS['wssh_cfg']['webssh.command_policies'] = $readmePolMatch;
+    $roUser = new User(99, 'ro_netops', false, ['readonly']);
+    $roPol = \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::commandPolicyFor($roUser);
+    $GLOBALS['wssh_cfg']['webssh.command_policies'] = '';
+    itOk($readmePolMatch !== '' && is_array($roPol) && empty($roPol['invalid'])
+        && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::evaluateCommand('/interface print', $roPol)['allowed'] === true
+        && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::evaluateCommand('/ip firewall filter print stats', $roPol)['allowed'] === true
+        && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::evaluateCommand('/interface set ether1 disabled=yes comment=print', $roPol)['allowed'] === false
+        && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::evaluateCommand('/system reboot', $roPol)['allowed'] === false,
+        'v0.28.1 Item 9: README WEBSSH_COMMAND_POLICIES example allows safe RouterOS print commands and blocks comment=print and /system reboot');
 
     // Cleanup temp directory.
     foreach (glob($tmpBase.'/*/*') ?: [] as $f) { @unlink($f); }

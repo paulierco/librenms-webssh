@@ -3,17 +3,12 @@ import crypto from 'node:crypto';
 const DEFAULT_RETENTION_MS = 4 * 60 * 60 * 1000;
 const MAX_JOBS = 100;
 
-export function isAuthFailureError(stderr) {
-  const s = String(stderr || '');
-  if (!s) return false;
-  return /(all configured authentication methods failed|authentication failed|permission denied|access denied|bad password|invalid credentials|interactive mfa\/otp)/i.test(s);
-}
-
 /**
  * In-memory bounded background Bulk Command job manager (Issue #3).
  * Works on any LibreNMS deployment with zero Laravel queue worker setup.
- * Executes the first target as a canary before fanning out so a mistyped
- * password aborts immediately instead of locking RADIUS/TACACS+ accounts.
+ * Tests devices sequentially one at a time until one successfully authenticates
+ * before fanning out in parallel, aborting on the first authentication failure
+ * so a mistyped password never locks RADIUS/TACACS+ accounts even if earlier devices are down.
  */
 export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 10, retentionMs = DEFAULT_RETENTION_MS }) {
   /** @type {Map<string, any>} */
@@ -111,6 +106,8 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
           host: `${t.host}:${Number(t.port || 22)}`,
           os: String(t.os || ''),
           ok: Boolean(res.ok),
+          authenticated: Boolean(res.authenticated),
+          auth_failed: Boolean(res.auth_failed),
           status: res.status || (res.ok ? 'ok' : 'error'),
           exit_code: res.exit_code ?? null,
           stdout: String(res.stdout || ''),
@@ -126,6 +123,8 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
           host: `${t.host}:${Number(t.port || 22)}`,
           os: String(t.os || ''),
           ok: false,
+          authenticated: false,
+          auth_failed: false,
           status: 'error',
           exit_code: null,
           stdout: '',
@@ -166,50 +165,62 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
 
     if (targets.length > 0) {
       (async () => {
-        const canary = await runTarget(targets[0]);
-        if (job.cancelled || !canary) {
-          job.status = 'cancelled';
-          job.finished_at = new Date().toISOString();
-          job.finishedMs = Date.now();
-          return;
-        }
-        if (!canary.ok && targets.length > 1 && payload.skipCanary !== true && isAuthFailureError(canary.stderr)) {
-          const abortMsg = `Aborted remaining ${targets.length - 1} device(s) after authentication failure on canary device ${canary.hostname} (TACACS+/RADIUS lockout protection).`;
-          job.aborted_reason = abortMsg;
-          for (let i = 1; i < targets.length; i += 1) {
-            const t = targets[i];
-            job.results.push({
-              device_id: Number(t.device_id || 0),
-              hostname: String(t.hostname || t.host || ''),
-              host: `${t.host}:${Number(t.port || 22)}`,
-              os: String(t.os || ''),
-              ok: false,
-              status: 'aborted',
-              exit_code: null,
-              stdout: '',
-              stderr: abortMsg,
-              skipped: true,
-              truncated: false,
-              duration_ms: 0,
-              exec_mode: String(payload.mode || 'auto'),
-            });
-            job.completed += 1;
+        let nextIdx = 0;
+        if (payload.skipCanary !== true) {
+          let authenticatedOnce = false;
+          while (nextIdx < targets.length && !job.cancelled && !authenticatedOnce) {
+            const canary = await runTarget(targets[nextIdx]);
+            nextIdx += 1;
+            if (job.cancelled || !canary) {
+              job.status = 'cancelled';
+              job.finished_at = new Date().toISOString();
+              job.finishedMs = Date.now();
+              return;
+            }
+            if (canary.auth_failed) {
+              const remainingCount = targets.length - nextIdx;
+              const abortMsg = `Aborted remaining ${remainingCount} device(s) after authentication failure on canary device ${canary.hostname} (TACACS+/RADIUS lockout protection).`;
+              job.aborted_reason = abortMsg;
+              for (let i = nextIdx; i < targets.length; i += 1) {
+                const t = targets[i];
+                job.results.push({
+                  device_id: Number(t.device_id || 0),
+                  hostname: String(t.hostname || t.host || ''),
+                  host: `${t.host}:${Number(t.port || 22)}`,
+                  os: String(t.os || ''),
+                  ok: false,
+                  authenticated: false,
+                  auth_failed: false,
+                  status: 'aborted',
+                  exit_code: null,
+                  stdout: '',
+                  stderr: abortMsg,
+                  skipped: true,
+                  truncated: false,
+                  duration_ms: 0,
+                  exec_mode: String(payload.mode || 'auto'),
+                });
+                job.completed += 1;
+              }
+              job.status = 'aborted';
+              job.finished_at = new Date().toISOString();
+              job.finishedMs = Date.now();
+              return;
+            }
+            if (canary.authenticated || canary.ok) {
+              authenticatedOnce = true;
+            }
           }
-          job.status = 'aborted';
-          job.finished_at = new Date().toISOString();
-          job.finishedMs = Date.now();
-          return;
         }
 
-        if (targets.length > 1) {
-          let nextIdx = 1;
+        if (nextIdx < targets.length && !job.cancelled) {
+          const remaining = targets.length - nextIdx;
           const worker = async () => {
             while (nextIdx < targets.length && !job.cancelled) {
               const t = targets[nextIdx++];
               await runTarget(t);
             }
           };
-          const remaining = targets.length - 1;
           const workers = Array.from({ length: Math.min(concurrency, remaining) }, () => worker());
           await Promise.allSettled(workers);
         }

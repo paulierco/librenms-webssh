@@ -553,7 +553,7 @@
 <script src="{{ route('webssh.asset', ['file' => 'xterm-addon-search.min.js']) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'webssh-common.js']) }}?v=0.16.0"></script>
 <script src="{{ route('webssh.asset', ['file' => 'webssh-core.js']) }}?v=0.19.0"></script>
-<script src="{{ route('webssh.asset', ['file' => 'webssh-terminal.js']) }}?v=0.28.0"></script>
+<script src="{{ route('webssh.asset', ['file' => 'webssh-terminal.js']) }}?v=0.28.1"></script>
 <script>
 (function () {
     'use strict';
@@ -604,13 +604,13 @@
     let timestampLogs = false;
     const TAB_COLORS = ['', '#ef4444', '#f59e0b', '#22c55e', '#3b82f6', '#a855f7'];
     let cmdHistory = [];
-    try { cmdHistory = JSON.parse(localStorage.getItem('webssh_cmd_history') || '[]'); if (!Array.isArray(cmdHistory)) cmdHistory = []; } catch { cmdHistory = []; }
+    // Clear any legacy localStorage command history on page load and keep history in memory only.
+    try { localStorage.removeItem('webssh_cmd_history'); } catch {}
     function recordCommandHistory(cmd) {
         const clean = String(cmd || '').trim();
         if (!clean || clean.length < 2 || clean.length > 300) return;
         if (/(password|secret|passphrase|token)/i.test(clean)) return;
         cmdHistory = [clean, ...cmdHistory.filter(c => c !== clean)].slice(0, 150);
-        try { localStorage.setItem('webssh_cmd_history', JSON.stringify(cmdHistory)); } catch {}
     }
     const playBellChime = () => window.WebSshTerminal.playBellChime();
     const confirmSafePaste = (text, s) => window.WebSshTerminal.confirmSafePaste(text, dangerGuard, s);
@@ -983,6 +983,9 @@
                 session,
                 bufKey: 'cmdBuf',
                 dangerGuard,
+                isSecretPrompt: () => (broadcastCb.checked
+                    ? connectedBroadcastTargets().some((t) => window.WebSshTerminal.isSecretPrompt(t.lastOutputLine))
+                    : window.WebSshTerminal.isSecretPrompt(session.lastOutputLine)),
                 targetLabel: () => (broadcastCb.checked
                     ? (connectedBroadcastTargets().length + ' connected device(s)')
                     : (session.customLabel || session.device.hostname)),
@@ -1590,6 +1593,7 @@
                     ws.send(JSON.stringify({ type: 'kbd_interactive_response', responses: answers }));
                 } else if (msg.type === 'output' && typeof msg.data === 'string') {
                     s.term.write(msg.data);
+                    s.lastOutputLine = window.WebSshTerminal.updateOutputTail(s.lastOutputLine, msg.data);
                     s.transcript += msg.data;
                     if (s.transcript.length > 500000) s.transcript = s.transcript.slice(-500000);
                     const nowStr = new Date().toTimeString().slice(0, 8);
@@ -1602,6 +1606,7 @@
                     s.state = 'connected';
                     s.connectedAt = Date.now();
                     s.sessionId = msg.session_id || '';
+                    s.lastOutputLine = '';
                     s.term.reset();
                     s.lastPingAt = performance.now();
                     if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'ping' }));
@@ -1609,10 +1614,13 @@
                     s.term.focus();
                 } else if (msg.type === 'hostkey') {
                     s.hostKeyStatus = msg.status || 'verified';
-                    if (msg.status === 'error' || msg.status === 'unknown') {
+                    if (msg.status === 'error' || msg.status === 'unknown' || msg.status === 'rejected') {
                         s.hostKeyFp = msg.fingerprint || '';
-                        s.hostKeyError = msg.error || 'SSH host key verification failed.';
-                        s.term.writeln('\r\n\x1b[31m[Host key verification error: ' + s.hostKeyError + ']\x1b[0m');
+                        s.hostKeyError = msg.error || (msg.status === 'rejected'
+                            ? 'SSH host key was rejected by an administrator. Approve or pre-seed it in Host Keys.'
+                            : 'SSH host key verification failed.');
+                        s.pendingHostKey = null;
+                        s.term.writeln('\r\n\x1b[31m[' + (msg.status === 'rejected' ? 'Host key rejected: ' : 'Host key verification error: ') + s.hostKeyError + ']\x1b[0m');
                     } else if (msg.status === 'changed') {
                         s.hostKeyError = '';
                         s.pendingHostKey = { expected: msg.previousFingerprint || 'unknown', actual: msg.fingerprint || 'unknown' };
