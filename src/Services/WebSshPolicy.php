@@ -227,24 +227,43 @@ final class WebSshPolicy
         if (! empty($policy['invalid'])) {
             return ['allowed' => false, 'reason' => (string) ($policy['error'] ?? 'Invalid command policy (fail-closed).')];
         }
-        $lines = preg_split('/\r?\n/', $command) ?: [];
-        foreach ($lines as $rawLine) {
-            $line = trim($rawLine);
-            if ($line === '') {
+        $cmd = trim($command);
+        if ($cmd === '') {
+            return ['allowed' => true];
+        }
+        $role = (string) ($policy['role'] ?? 'policy');
+        $hasAllow = isset($policy['allow']) && $policy['allow'] !== '';
+        $hasDeny = isset($policy['deny']) && $policy['deny'] !== '';
+
+        if ($hasAllow && preg_match('/`|\$\(/', $cmd) === 1) {
+            return ['allowed' => false, 'reason' => 'command substitution is not permitted for role "'.$role.'"'];
+        }
+        if ($hasDeny) {
+            $safeDeny = str_replace('~', '\~', $policy['deny']);
+            $m = @preg_match('~'.$safeDeny.'~i', $cmd);
+            if ($m === false || $m === 1) {
+                return ['allowed' => false, 'reason' => 'matches deny rule for role "'.$role.'"'];
+            }
+        }
+
+        $segments = preg_split('/(?:\r?\n|;|&&|\|\|)/', $cmd) ?: [];
+        foreach ($segments as $rawSeg) {
+            $seg = trim($rawSeg);
+            if ($seg === '') {
                 continue;
             }
-            if (isset($policy['deny']) && $policy['deny'] !== '') {
+            if ($hasDeny) {
                 $safeDeny = str_replace('~', '\~', $policy['deny']);
-                $m = @preg_match('~'.$safeDeny.'~i', $line);
+                $m = @preg_match('~'.$safeDeny.'~i', $seg);
                 if ($m === false || $m === 1) {
-                    return ['allowed' => false, 'reason' => 'matches deny rule for role "'.$policy['role'].'"'];
+                    return ['allowed' => false, 'reason' => 'matches deny rule for role "'.$role.'"'];
                 }
             }
-            if (isset($policy['allow']) && $policy['allow'] !== '') {
+            if ($hasAllow) {
                 $safeAllow = str_replace('~', '\~', $policy['allow']);
-                $m = @preg_match('~'.$safeAllow.'~i', $line);
+                $m = @preg_match('~'.$safeAllow.'~i', $seg);
                 if ($m !== 1) {
-                    return ['allowed' => false, 'reason' => 'not permitted by allow rule for role "'.$policy['role'].'"'];
+                    return ['allowed' => false, 'reason' => 'not permitted by allow rule for role "'.$role.'"'];
                 }
             }
         }

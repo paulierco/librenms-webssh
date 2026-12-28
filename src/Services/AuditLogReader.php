@@ -25,14 +25,10 @@ final class AuditLogReader
     {
         $limit = max(1, min(500, $limit));
         $mode = $eventFilter !== null && in_array($eventFilter, self::EVENT_FILTERS, true) ? $eventFilter : 'sessions';
-        if ($this->auditDir === null && AuditDbStore::isAvailable()) {
-            $dbRows = AuditDbStore::recent($deviceId, $limit, $viewer, $mode);
-            if ($dbRows !== []) {
-                return $dbRows;
-            }
-            // Fall back to audit.jsonl when the DB table is migrated but not yet populated (e.g. WEBSSH_LARAVEL_INGEST_URL unset).
-        }
-        $rows = [];
+        $dbRows = ($this->auditDir === null && AuditDbStore::isAvailable())
+            ? AuditDbStore::recent($deviceId, $limit, $viewer, $mode)
+            : [];
+        $fileRows = [];
         foreach ($this->loadAll() as $entry) {
             if (! self::matchesEventFilter($entry, $mode)) {
                 continue;
@@ -43,10 +39,36 @@ final class AuditLogReader
             if ($viewer !== null && ! AccessGuard::canViewSession($viewer, $entry)) {
                 continue;
             }
-            $rows[] = $entry;
+            $fileRows[] = $entry;
+        }
+        $fileRows = array_slice(array_reverse($fileRows), 0, $limit);
+
+        if ($dbRows === []) {
+            return $fileRows;
+        }
+        if ($fileRows === []) {
+            return $dbRows;
         }
 
-        return array_slice(array_reverse($rows), 0, $limit);
+        // Merge & deduplicate DB + JSONL so partial imports never hide newer audit.jsonl rows.
+        $merged = [];
+        $seen = [];
+        foreach (array_merge($dbRows, $fileRows) as $entry) {
+            $key = AuditDbStore::eventHash($entry);
+            if (isset($seen[$key])) {
+                continue;
+            }
+            $seen[$key] = true;
+            $merged[] = $entry;
+        }
+        usort($merged, static function (array $a, array $b): int {
+            $tsA = strtotime((string) ($a['started_at'] ?? $a['at'] ?? '')) ?: 0;
+            $tsB = strtotime((string) ($b['started_at'] ?? $b['at'] ?? '')) ?: 0;
+
+            return $tsB <=> $tsA;
+        });
+
+        return array_slice($merged, 0, $limit);
     }
 
     /** @param array<string,mixed> $entry */
@@ -85,8 +107,14 @@ final class AuditLogReader
                 $fallback = $entry;
             }
         }
+        if ($fallback !== null) {
+            return $fallback;
+        }
+        if ($this->auditDir === null && AuditDbStore::isAvailable()) {
+            return AuditDbStore::findSession($sessionId);
+        }
 
-        return $fallback;
+        return null;
     }
 
     /** @return list<array<string,mixed>> */

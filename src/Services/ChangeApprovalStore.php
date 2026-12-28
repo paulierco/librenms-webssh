@@ -30,7 +30,10 @@ final class ChangeApprovalStore
         return (function_exists('storage_path') ? storage_path('app') : sys_get_temp_dir()).'/webssh-approvals.json';
     }
 
-    /** Check whether a device belongs to any group listed in WEBSSH_SENSITIVE_GROUPS. */
+    /**
+     * Check whether a device belongs to any group listed in WEBSSH_SENSITIVE_GROUPS.
+     * Fails CLOSED (returns true) when group lookup throws so DB errors never downgrade sensitive devices.
+     */
     public static function isSensitiveDevice(object $device): bool
     {
         $raw = trim((string) config('webssh.sensitive_groups', ''));
@@ -41,16 +44,22 @@ final class ChangeApprovalStore
         if ($targets === []) {
             return false;
         }
-        if (isset($device->groups) && is_iterable($device->groups)) {
-            foreach ($device->groups as $g) {
-                $gName = strtolower(trim((string) ($g->name ?? '')));
-                $gId = (string) ($g->id ?? '');
-                if (($gName !== '' && in_array($gName, $targets, true)) || ($gId !== '' && in_array($gId, $targets, true))) {
-                    return true;
+        try {
+            if (isset($device->groups) && is_iterable($device->groups)) {
+                foreach ($device->groups as $g) {
+                    $gName = strtolower(trim((string) ($g->name ?? '')));
+                    $gId = (string) ($g->id ?? '');
+                    if (($gName !== '' && in_array($gName, $targets, true)) || ($gId !== '' && in_array($gId, $targets, true))) {
+                        return true;
+                    }
                 }
-            }
 
-            return false;
+                return false;
+            }
+        } catch (Throwable $e) {
+            self::logSensitiveLookupFailure((int) ($device->device_id ?? 0), $e);
+
+            return true;
         }
         $deviceId = (int) ($device->device_id ?? 0);
         if ($deviceId <= 0 || ! class_exists(DeviceGroup::class)) {
@@ -62,10 +71,26 @@ final class ChangeApprovalStore
                     return true;
                 }
             }
-        } catch (Throwable) {
+        } catch (Throwable $e) {
+            self::logSensitiveLookupFailure($deviceId, $e);
+
+            return true;
         }
 
         return false;
+    }
+
+    private static function logSensitiveLookupFailure(int $deviceId, Throwable $e): void
+    {
+        try {
+            if (class_exists(Log::class)) {
+                Log::warning('[WebSSH] Sensitive device group lookup failed; failing closed as sensitive.', [
+                    'device_id' => $deviceId,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        } catch (Throwable) {
+        }
     }
 
     public static function reasonMatchesPattern(string $reason): bool

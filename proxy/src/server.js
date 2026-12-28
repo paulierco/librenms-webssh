@@ -155,6 +155,7 @@ export function createProxyServer(options = {}) {
             host: String(body.host || ''),
             port: Number(body.port || 22),
             jump_host: body.jump && body.jump.host ? `${body.jump.host}:${Number(body.jump.port || 22)}` : null,
+            reason: body.reason ? String(body.reason).slice(0, 120) : null,
             command: String(body.command || ''),
             exec_mode: result.exec_mode || String(body.mode || 'exec'),
             ok: Boolean(result.ok),
@@ -178,6 +179,7 @@ export function createProxyServer(options = {}) {
             hostname: String(body.hostname || body.host || ''),
             host: String(body.host || ''),
             port: Number(body.port || 22),
+            reason: body.reason ? String(body.reason).slice(0, 120) : null,
             command: String(body.command || ''),
             ok: false,
             error: err instanceof Error ? err.message : 'Internal exec error',
@@ -358,6 +360,9 @@ export function createProxyServer(options = {}) {
   });
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
+  httpServer.on('close', () => {
+    try { wss.close(); } catch {}
+  });
 
   httpServer.on('upgrade', (req, socket, head) => {
     let url;
@@ -396,6 +401,8 @@ export function createProxyServer(options = {}) {
     }
 
     wss.handleUpgrade(req, socket, head, (ws) => {
+      // Attach an immediate error listener so malformed frames on rejected sockets never crash the proxy.
+      ws.on('error', () => {});
       if (ticket.mode === 'collab') {
         const target = activeSessions.get(ticket.collab_session_id);
         if (!target) {

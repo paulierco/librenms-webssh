@@ -13,7 +13,7 @@ A native LibreNMS device-tab SSH & SFTP terminal plugin (`xterm.js`) paired with
 - **Native LibreNMS Device Tab (`SSH`):** Sits right alongside `Overview`, `Ports`, `Akvorado`, and `Notes`—matches LibreNMS light and dark mode with zero iframe chrome and zero external CDNs (`xterm.js` + Fit & Search addons are bundled locally).
 - **Multi-Device Tabs, Split-Screen & Broadcast Input:** Open up to 4 concurrent terminal tabs, search and open *different* LibreNMS devices in adjacent tabs via **`+ Search device…`** (fast server-backed search across thousands of devices), switch to side-by-side **Split** view, and optionally toggle **Broadcast input** to type the same command into all connected panes simultaneously.
 - **SFTP File Transfer (`Files`):** Browse remote directories, download files, and upload files (up to 10 MB) over the active SSH or `ProxyJump` tunnel directly from the terminal bar.
-- **Bulk Command Runner (`Overview → Plugins → WebSSH — Bulk Runner`):** Select devices by LibreNMS **Device Group** or filter, authenticate once, run diagnostic commands across up to 25 devices, inspect collapsible outputs, and export results to `.txt`.
+- **Bulk Command Runner (`Overview → Plugins → WebSSH — Bulk Runner`):** Select devices by LibreNMS **Device Group** or filter, authenticate once, run diagnostic commands across up to 25 devices with first-device canary auth-lockout protection and strict host-key verification by default, inspect collapsible outputs, and export results to `.txt`.
 - **Full-Featured Terminal UX:** Edge-to-edge **Fullscreen** mode, `Ctrl+F` in-terminal search, **Copy-on-select** + one-click **Paste**, live session timer, compact single-row terminal bar (with `⇄ via <Jump>` and `🔒 Verified` hover badges), inline **Reconnect** banner (1-click for Saved SSH Keys, inline password prompt even in Fullscreen), 60-minute default idle timeout with 25-second WebSocket heartbeat, configurable **Scrollback** (default `20,000` lines, up to `50,000`), and **Dangerous Command Safety Guard** (confirmation prompt before `reload`, `reboot`, `write erase`, `rm -rf`, etc.).
 
 ### Authentication, Keys & Jump Servers
@@ -51,7 +51,7 @@ Run as the `librenms` user from `/opt/librenms` (`"no-api": true` uses plain git
 
 ```bash
 composer config --global repositories.librenms-webssh '{"type":"vcs","url":"https://github.com/paulierco/librenms-webssh.git","no-api":true}'
-./lnms plugin:add community/librenms-webssh 0.25.0 && php artisan config:clear && php artisan view:clear && php artisan route:clear
+./lnms plugin:add community/librenms-webssh 0.26.0 && php artisan config:clear && php artisan view:clear && php artisan route:clear
 ```
 
 Enable **webssh** in LibreNMS **Plugins → Plugin Admin**.
@@ -87,10 +87,11 @@ WEBSSH_ALLOWED_ROLES=admin
 # WEBSSH_BREAK_GLASS_ROLES=admin
 # WEBSSH_BREAK_GLASS_NOTIFY_EMAIL=netops-leads@example.com
 # WEBSSH_APPROVAL_SINGLE_USE=true
-# WEBSSH_COMMAND_POLICIES='{"readonly":{"allow":"^(show|display|get|ping|traceroute)\\b"},"operator":{"deny":"\\b(reload|write\\s+erase)\\b"}}'
+# WEBSSH_COMMAND_POLICIES='{"readonly":{"allow":"^(show|display|get|ping|traceroute|/(interface|ip|system)\\s+.*\\bprint)\\b"},"operator":{"deny":"\\b(reload|reboot|wr(?:i(?:te?)?)?\\s+er(?:a(?:se?)?)?|conf(?:i(?:g(?:u(?:re?)?)?)?)?\\s+t(?:erm(?:inal)?)?)\\b"}}'
 # Note: proxy command policies are an accident-prevention guardrail (NOT a security boundary).
-# They fail closed on invalid regexes, disable SFTP, and block escape/line-editing/`?` keys;
-# always enforce authoritative command authorization via device-side TACACS+/RBAC.
+# They fail closed on invalid regexes, block command chaining (;/&&/||/$()/`), disable SFTP,
+# and block escape/line-editing/`?` keys; always enforce authoritative command authorization
+# via device-side TACACS+/RBAC.
 # WEBSSH_ALLOW_SAVED_KEYS=true
 # WEBSSH_ALLOW_USER_JUMP_HOSTS=false
 # WEBSSH_JUMP_ALLOWED_CIDRS=10.10.0.0/16

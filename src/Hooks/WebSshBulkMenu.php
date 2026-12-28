@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace LibreNMS\Plugins\WebSsh\Hooks;
 
 use App\Models\User;
-use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
+use LibreNMS\Plugins\WebSsh\Services\WebSshPolicy;
 use LibreNMS\Plugins\WebSsh\WebSshServiceProvider;
 
 final class WebSshBulkMenu extends \App\Plugins\Hooks\MenuEntryHook
@@ -17,7 +17,7 @@ final class WebSshBulkMenu extends \App\Plugins\Hooks\MenuEntryHook
         $current = auth()->user();
 
         return WebSshServiceProvider::isEnabled()
-            && AccessGuard::canBulk($current);
+            && WebSshPolicy::allows($current, 'bulk');
     }
 
     public function data(): array

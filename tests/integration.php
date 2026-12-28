@@ -913,6 +913,37 @@ namespace {
     itOk($rAdhocOk['status'] === 200 && ! empty($rAdhocOk['payload']['ticket']),
         'WorkspaceController::adhocTicket() issues ticket for permitted non-sensitive host (200)');
 
+    // ── 8. v0.26.0: Bulk command chaining 403, non-admin allow_tofu stripped, and canary auth abort ──
+    $GLOBALS['wssh_cfg']['webssh.command_policies'] = '{"operator":{"allow":"^show\\b"}}';
+    $rChainBulk = callCtrl(fn () => $bulkCtrl->startJob(new Request($operator, ['device_ids' => [10], 'command' => 'show clock ; reload', 'username' => 'ops', 'password' => 'pw']), $resolver, $vault, $jumps));
+    itOk($rChainBulk['status'] === 403, 'Bulk startJob() blocks chained command "show clock ; reload" under allow policy (403)');
+    $GLOBALS['wssh_cfg']['webssh.command_policies'] = '';
+
+    $GLOBALS['wssh_http_calls'] = [];
+    $GLOBALS['wssh_http_handler'] = static fn (string $m, string $u, array $body): HttpClientResponse => new HttpClientResponse(200, ['job_id' => 'job-v26', 'status' => 'running', 'total' => 1]);
+    $rNonAdminTofu = callCtrl(fn () => $bulkCtrl->startJob(new Request($operator, [
+        'device_ids' => [10], 'command' => 'show version', 'username' => 'ops', 'password' => 'pw', 'allow_tofu' => true, 'reason' => 'CHG-2600',
+    ]), $resolver, $vault, $jumps));
+    $sentBulkPayload = $GLOBALS['wssh_http_calls'][0]['payload'] ?? [];
+    itOk($rNonAdminTofu['status'] === 202 && ($sentBulkPayload['allowTofu'] ?? true) === false && ($sentBulkPayload['reason'] ?? '') === 'CHG-2600',
+        'Bulk startJob() strips allowTofu for non-admins and forwards reason to proxy');
+
+    $normalDev2 = new Device(11, 'access-sw02', '10.10.1.11', 'ios', 0);
+    $GLOBALS['wssh_devices'][11] = $normalDev2;
+    $GLOBALS['wssh_http_calls'] = [];
+    $GLOBALS['wssh_http_handler'] = static fn (string $m, string $u): HttpClientResponse => new HttpClientResponse(200, [
+        'ok' => false, 'exit_code' => null, 'stdout' => '', 'stderr' => 'All configured authentication methods failed', 'duration_ms' => 12,
+    ]);
+    $rCanaryRun = callCtrl(fn () => $bulkCtrl->run(new Request($admin, [
+        'device_ids' => [10, 11], 'command' => 'show version', 'username' => 'ops', 'password' => 'wrongpw',
+    ]), $resolver, $vault, $jumps));
+    itOk($rCanaryRun['status'] === 200
+        && count($GLOBALS['wssh_http_calls']) === 1
+        && ! empty($rCanaryRun['payload']['aborted_reason'])
+        && count($rCanaryRun['payload']['results'] ?? []) === 2
+        && ($rCanaryRun['payload']['results'][1]['status'] ?? '') === 'aborted',
+        'Bulk run() first-device canary aborts remaining devices after auth failure (1 proxy call)');
+
     // Cleanup temp directory.
     foreach (glob($tmpBase.'/*/*') ?: [] as $f) { @unlink($f); }
     foreach (glob($tmpBase.'/*') ?: [] as $f) { is_dir($f) ? @rmdir($f) : @unlink($f); }

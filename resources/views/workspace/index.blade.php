@@ -122,58 +122,65 @@
         .wssh-ws-more-menu .wssh-ws-btn { width:100%; justify-content:flex-start; }
         .wssh-ws-more-row { display:flex; gap:4px; }
         .wssh-ws-more-row .wssh-ws-btn { justify-content:center; }
+        .wssh-ws-share-card { width:min(520px, 94vw); background:#161b22; border:1px solid #30363d; border-radius:8px; padding:16px 18px; color:#e6edf3; box-shadow:0 16px 40px rgba(0,0,0,.6); }
+        .wssh-ws-share-actions { display:flex; flex-wrap:wrap; gap:8px; justify-content:flex-end; margin-top:14px; }
+        .wssh-ws-share-result { margin-top:12px; display:flex; flex-direction:column; gap:6px; }
+        .wssh-ws-share-url-row { display:flex; gap:6px; align-items:center; }
+        .wssh-ws-share-url-row input { flex:1; min-width:0; font-family:monospace; }
     </style>
 
     <div class="wssh-ws-wrap" id="wssh-ws-shell">
         {{-- Top Workspace Header --}}
         <div class="wssh-ws-topbar">
             <div class="wssh-ws-topbar-group">
-                <button type="button" class="wssh-ws-btn" id="wssh-ws-toggle-sidebar" title="Toggle Device Explorer sidebar">
+                <button type="button" class="wssh-ws-btn" id="wssh-ws-toggle-sidebar" title="Toggle Device Explorer sidebar" aria-label="Toggle Device Explorer sidebar">
                     <i class="fa fa-bars"></i>
                 </button>
                 <span class="wssh-ws-title"><i class="fa fa-terminal" style="color:#58a6ff"></i> Network SSH Workspace</span>
                 <span class="wssh-ws-badge is-idle" id="wssh-ws-connected-badge">0 connected</span>
-                <span class="wssh-ws-toast" id="wssh-ws-toast"></span>
+                <span class="wssh-ws-toast" id="wssh-ws-toast" role="status" aria-live="polite"></span>
             </div>
 
             <div class="wssh-ws-topbar-group">
                 {{-- Named Workspaces --}}
-                <select id="wssh-ws-saved" class="wssh-ws-select" title="Restore a saved workspace layout (does not auto-reconnect)" style="max-width:175px">
+                <select id="wssh-ws-saved" class="wssh-ws-select" title="Restore a saved workspace layout (does not auto-reconnect)" aria-label="Saved workspaces" style="max-width:175px">
                     <option value="">Workspaces…</option>
                 </select>
-                <button type="button" class="wssh-ws-btn" id="wssh-ws-save-layout" title="Save open tabs and layout as a named workspace">
+                <button type="button" class="wssh-ws-btn" id="wssh-ws-save-layout" title="Save open tabs and layout as a named workspace" aria-label="Save workspace layout">
                     <i class="fa fa-save"></i> Save
                 </button>
-                <button type="button" class="wssh-ws-btn is-danger" id="wssh-ws-del-layout" title="Delete selected workspace" disabled>
+                <button type="button" class="wssh-ws-btn is-danger" id="wssh-ws-del-layout" title="Delete selected workspace" aria-label="Delete selected workspace" disabled>
                     <i class="fa fa-trash"></i>
                 </button>
 
                 <span style="width:1px;height:18px;background:#2b3240;margin:0 2px"></span>
 
                 {{-- Layout Switcher --}}
-                <button type="button" class="wssh-ws-btn is-active" data-ws-layout="single" title="Single pane"><i class="fa fa-square-o"></i> Single</button>
-                <button type="button" class="wssh-ws-btn" data-ws-layout="split" title="2-column split"><i class="fa fa-columns"></i> Split</button>
-                <button type="button" class="wssh-ws-btn" data-ws-layout="grid" title="2×2 grid (up to 4 panes)"><i class="fa fa-th-large"></i> 2×2</button>
+                <button type="button" class="wssh-ws-btn is-active" data-ws-layout="single" title="Single pane" aria-label="Single pane layout"><i class="fa fa-square-o"></i> Single</button>
+                <button type="button" class="wssh-ws-btn" data-ws-layout="split" title="2-column split" aria-label="Split pane layout"><i class="fa fa-columns"></i> Split</button>
+                <button type="button" class="wssh-ws-btn" data-ws-layout="grid" title="2×2 grid (up to 4 panes)" aria-label="2 by 2 grid layout"><i class="fa fa-th-large"></i> 2×2</button>
 
                 <span style="width:1px;height:18px;background:#2b3240;margin:0 2px"></span>
 
                 @if(!empty($canBroadcast))
                 <label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#cbd5e1;margin:0;cursor:pointer" title="Send keystrokes to all connected sessions simultaneously">
-                    <input type="checkbox" id="wssh-ws-broadcast" style="margin:0"> Broadcast
+                    <input type="checkbox" id="wssh-ws-broadcast" style="margin:0" aria-label="Broadcast input to all connected sessions"> Broadcast
                 </label>
                 @else
                 <input type="checkbox" id="wssh-ws-broadcast" hidden disabled>
                 @endif
 
-                <button type="button" class="wssh-ws-btn" id="wssh-ws-fullscreen" title="Toggle fullscreen"><i class="fa fa-expand"></i></button>
-                <button type="button" class="wssh-ws-btn is-danger" id="wssh-ws-disconnect-all" title="Disconnect all active SSH sessions"><i class="fa fa-power-off"></i> Disconnect all</button>
-                <button type="button" class="wssh-ws-btn is-danger" id="wssh-ws-close-all" title="Disconnect and close all terminal tabs"><i class="fa fa-times"></i> Close all</button>
+                <button type="button" class="wssh-ws-btn" id="wssh-ws-fullscreen" title="Toggle fullscreen" aria-label="Toggle fullscreen"><i class="fa fa-expand"></i></button>
+                <button type="button" class="wssh-ws-btn is-danger" id="wssh-ws-disconnect-all" title="Disconnect all active SSH sessions" aria-label="Disconnect all sessions"><i class="fa fa-power-off"></i> Disconnect all</button>
+                <button type="button" class="wssh-ws-btn is-danger" id="wssh-ws-close-all" title="Disconnect and close all terminal tabs" aria-label="Close all tabs"><i class="fa fa-times"></i> Close all</button>
 
-                <a href="{{ route('webssh.bulk.index') }}" class="wssh-ws-btn" title="Bulk Command Runner"><i class="fa fa-tasks"></i></a>
-                @if($auditEnabled)
-                    <a href="{{ route('webssh.history') }}" class="wssh-ws-btn" title="Session History"><i class="fa fa-history"></i></a>
+                @if(!isset($canBulk) || !empty($canBulk))
+                    <a href="{{ route('webssh.bulk.index') }}" class="wssh-ws-btn" title="Bulk Command Runner" aria-label="Open Bulk Command Runner"><i class="fa fa-tasks"></i></a>
                 @endif
-                <a href="{{ route('webssh.settings.index') }}" class="wssh-ws-btn" title="My WebSSH Settings"><i class="fa fa-sliders"></i></a>
+                @if($auditEnabled)
+                    <a href="{{ route('webssh.history') }}" class="wssh-ws-btn" title="Session History" aria-label="Open Session History"><i class="fa fa-history"></i></a>
+                @endif
+                <a href="{{ route('webssh.settings.index') }}" class="wssh-ws-btn" title="My WebSSH Settings" aria-label="Open My WebSSH Settings"><i class="fa fa-sliders"></i></a>
             </div>
         </div>
 
@@ -190,7 +197,7 @@
                         @endif
                     </div>
                     <input id="wssh-ws-search" type="text" class="wssh-ws-input" style="width:100%"
-                           placeholder="Search IP, hostname, location, OS…"
+                           placeholder="Search IP, hostname, location, OS…" aria-label="Search LibreNMS devices"
                            autocomplete="off" readonly onfocus="this.removeAttribute('readonly')">
                 </div>
                 <div class="wssh-ws-side-scroll">
@@ -357,37 +364,39 @@
                         <span id="wssh-ws-timer" style="font-size:11px;color:#8b9bb4;font-variant-numeric:tabular-nums"></span>
                     </div>
                     <div class="wssh-ws-topbar-group">
-                        <select id="wssh-ws-playbooks" class="wssh-ws-select" style="max-width:155px" title="Run vendor-aware read-only troubleshooting playbook for this device OS">
+                        <select id="wssh-ws-playbooks" class="wssh-ws-select" style="max-width:155px" title="Run vendor-aware read-only troubleshooting playbook for this device OS" aria-label="Troubleshooting playbooks">
                             <option value="">Playbooks…</option>
                         </select>
-                        <select id="wssh-ws-snippets" class="wssh-ws-select" style="max-width:145px">
+                        <select id="wssh-ws-snippets" class="wssh-ws-select" style="max-width:145px" aria-label="Quick commands">
                             <option value="">Quick commands…</option>
                         </select>
-                        <select id="wssh-ws-bookmarks" class="wssh-ws-select" style="max-width:125px;display:none" title="Jump to bookmarked output line">
+                        <select id="wssh-ws-bookmarks" class="wssh-ws-select" style="max-width:125px;display:none" title="Jump to bookmarked output line" aria-label="Bookmarked terminal lines">
                             <option value="">Bookmarks…</option>
                         </select>
-                        <button type="button" class="wssh-ws-btn" id="wssh-ws-find-btn" title="Search terminal or all open tabs (Ctrl+F)"><i class="fa fa-search"></i></button>
-                        <button type="button" class="wssh-ws-btn" id="wssh-ws-sftp-btn" title="SFTP File Manager"><i class="fa fa-folder-open-o"></i> Files</button>
-                        <button type="button" class="wssh-ws-btn" id="wssh-ws-share-btn" title="Create temporary collaborative share link (requires your live approval)"><i class="fa fa-share-alt"></i> Share</button>
+                        <button type="button" class="wssh-ws-btn" id="wssh-ws-find-btn" title="Search terminal or all open tabs (Ctrl+F)" aria-label="Search terminal"><i class="fa fa-search"></i></button>
+                        <button type="button" class="wssh-ws-btn" id="wssh-ws-sftp-btn" title="SFTP File Manager" aria-label="Open SFTP File Manager"><i class="fa fa-folder-open-o"></i> Files</button>
+                        @if(!isset($canShare) || !empty($canShare))
+                            <button type="button" class="wssh-ws-btn" id="wssh-ws-share-btn" title="Create temporary collaborative share link (requires your live approval)" aria-label="Share active SSH session"><i class="fa fa-share-alt"></i> Share</button>
+                        @endif
                         <div class="wssh-ws-more-wrap">
-                            <button type="button" class="wssh-ws-btn" id="wssh-ws-more-btn" title="More tools (snapshots, diff, history, bookmarks, font size, paste, log, clear)"><i class="fa fa-ellipsis-h"></i></button>
-                            <div class="wssh-ws-more-menu" id="wssh-ws-more-menu" hidden>
+                            <button type="button" class="wssh-ws-btn" id="wssh-ws-more-btn" title="More tools (snapshots, diff, history, bookmarks, font size, paste, log, clear)" aria-label="More terminal tools"><i class="fa fa-ellipsis-h"></i></button>
+                            <div class="wssh-ws-more-menu" id="wssh-ws-more-menu" role="menu" aria-label="More terminal tools" hidden>
                                 <div class="wssh-ws-more-row">
-                                    <button type="button" class="wssh-ws-btn" id="wssh-ws-font-dec" data-keep-menu-open title="Decrease font size (workspace-wide)">A−</button>
-                                    <button type="button" class="wssh-ws-btn" id="wssh-ws-font-inc" data-keep-menu-open title="Increase font size (workspace-wide)">A+</button>
+                                    <button type="button" class="wssh-ws-btn" id="wssh-ws-font-dec" data-keep-menu-open title="Decrease font size (workspace-wide)" aria-label="Decrease font size">A−</button>
+                                    <button type="button" class="wssh-ws-btn" id="wssh-ws-font-inc" data-keep-menu-open title="Increase font size (workspace-wide)" aria-label="Increase font size">A+</button>
                                 </div>
-                                <button type="button" class="wssh-ws-btn" id="wssh-ws-snap-btn" title="Capture troubleshooting output snapshot (Before/After)"><i class="fa fa-camera"></i> Snapshot</button>
-                                <button type="button" class="wssh-ws-btn" id="wssh-ws-diff-btn" title="Side-by-side output comparison (snapshots or open tabs)"><i class="fa fa-columns"></i> Diff</button>
-                                <button type="button" class="wssh-ws-btn" id="wssh-ws-history-btn" title="Searchable command history (Ctrl+Shift+H)"><i class="fa fa-history"></i> Command history</button>
-                                <button type="button" class="wssh-ws-btn" id="wssh-ws-bookmark-btn" title="Bookmark current terminal line"><i class="fa fa-bookmark-o"></i> Bookmark line</button>
-                                <button type="button" class="wssh-ws-btn" id="wssh-ws-ts-btn" data-keep-menu-open title="Toggle [HH:MM:SS] timestamps in downloaded logs"><i class="fa fa-clock-o"></i> Log timestamps</button>
-                                <button type="button" class="wssh-ws-btn" id="wssh-ws-paste-btn" title="Paste from clipboard (with multi-line safety confirmation)"><i class="fa fa-clipboard"></i> Paste</button>
-                                <button type="button" class="wssh-ws-btn" id="wssh-ws-clear-btn" title="Clear terminal"><i class="fa fa-eraser"></i> Clear</button>
-                                <button type="button" class="wssh-ws-btn" id="wssh-ws-log-btn" title="Download selected text (if highlighted) or full session log"><i class="fa fa-download"></i> Download log</button>
-                                <button type="button" class="wssh-ws-btn" id="wssh-ws-popout-btn" title="Open device in separate browser window"><i class="fa fa-external-link"></i> Open in window</button>
+                                <button type="button" class="wssh-ws-btn" id="wssh-ws-snap-btn" title="Capture troubleshooting output snapshot (Before/After)" aria-label="Capture output snapshot"><i class="fa fa-camera"></i> Snapshot</button>
+                                <button type="button" class="wssh-ws-btn" id="wssh-ws-diff-btn" title="Side-by-side output comparison (snapshots or open tabs)" aria-label="Compare outputs side by side"><i class="fa fa-columns"></i> Diff</button>
+                                <button type="button" class="wssh-ws-btn" id="wssh-ws-history-btn" title="Searchable command history (Ctrl+Shift+H)" aria-label="Command history"><i class="fa fa-history"></i> Command history</button>
+                                <button type="button" class="wssh-ws-btn" id="wssh-ws-bookmark-btn" title="Bookmark current terminal line" aria-label="Bookmark current line"><i class="fa fa-bookmark-o"></i> Bookmark line</button>
+                                <button type="button" class="wssh-ws-btn" id="wssh-ws-ts-btn" data-keep-menu-open title="Toggle [HH:MM:SS] timestamps in downloaded logs" aria-label="Toggle log timestamps"><i class="fa fa-clock-o"></i> Log timestamps</button>
+                                <button type="button" class="wssh-ws-btn" id="wssh-ws-paste-btn" title="Paste from clipboard (with multi-line safety confirmation)" aria-label="Paste from clipboard"><i class="fa fa-clipboard"></i> Paste</button>
+                                <button type="button" class="wssh-ws-btn" id="wssh-ws-clear-btn" title="Clear terminal" aria-label="Clear terminal"><i class="fa fa-eraser"></i> Clear</button>
+                                <button type="button" class="wssh-ws-btn" id="wssh-ws-log-btn" title="Download selected text (if highlighted) or full session log" aria-label="Download session log"><i class="fa fa-download"></i> Download log</button>
+                                <button type="button" class="wssh-ws-btn" id="wssh-ws-popout-btn" title="Open device in separate browser window" aria-label="Open device in new window"><i class="fa fa-external-link"></i> Open in window</button>
                             </div>
                         </div>
-                        <button type="button" class="wssh-ws-btn is-danger" id="wssh-ws-disconnect-btn" title="Disconnect active tab"><i class="fa fa-power-off"></i> Disconnect</button>
+                        <button type="button" class="wssh-ws-btn is-danger" id="wssh-ws-disconnect-btn" title="Disconnect active tab" aria-label="Disconnect active session"><i class="fa fa-power-off"></i> Disconnect</button>
                     </div>
                 </div>
 
@@ -522,6 +531,34 @@
             <div class="wssh-ws-diff-grid">
                 <div class="wssh-ws-diff-col" id="wssh-ws-diff-col-a"></div>
                 <div class="wssh-ws-diff-col" id="wssh-ws-diff-col-b"></div>
+            </div>
+        </div>
+    </div>
+
+    {{-- Accessible Share Session Modal (explicit Read-Only / Read-Write / Cancel buttons) --}}
+    <div class="wssh-ws-modal-bg" id="wssh-ws-share-modal" role="dialog" aria-modal="true" aria-labelledby="wssh-ws-share-title" hidden>
+        <div class="wssh-ws-share-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
+                <strong id="wssh-ws-share-title" style="font-size:14px"><i class="fa fa-share-alt" style="color:#58a6ff"></i> Share Active SSH Session</strong>
+                <button type="button" class="wssh-ws-btn" id="wssh-ws-share-close" aria-label="Close share dialog">×</button>
+            </div>
+            <p style="font-size:12px;color:#94a3b8;margin:0 0 10px">
+                Generate a temporary 30-minute invite link for <strong id="wssh-ws-share-host" style="color:#e2e8f0"></strong>.
+                Colleagues must be signed in to LibreNMS with access to this device, and you must approve each join request live.
+            </p>
+            <div class="wssh-ws-share-result" id="wssh-ws-share-result" hidden>
+                <div id="wssh-ws-share-status" style="font-size:11px;color:#cbd5e1"></div>
+                <div class="wssh-ws-share-url-row">
+                    <input type="text" id="wssh-ws-share-url" class="wssh-ws-input" readonly aria-label="Generated share invite URL">
+                    <button type="button" class="wssh-ws-btn is-active" id="wssh-ws-share-copy" aria-label="Copy share invite URL">Copy</button>
+                </div>
+            </div>
+            <div class="wssh-ws-share-actions">
+                <button type="button" class="wssh-ws-btn" id="wssh-ws-share-cancel">Cancel</button>
+                <button type="button" class="wssh-ws-btn is-active" id="wssh-ws-share-ro"><i class="fa fa-eye"></i> Create Read-Only link</button>
+                @if(!empty($allowShareRw))
+                    <button type="button" class="wssh-ws-btn is-danger" id="wssh-ws-share-rw"><i class="fa fa-pencil"></i> Create Read-Write link</button>
+                @endif
             </div>
         </div>
     </div>
@@ -1425,13 +1462,18 @@
         const skWrap = document.getElementById('wssh-ws-savedkey-wrap');
         if (skWrap) skWrap.hidden = mode !== 'saved_key';
         document.getElementById('wssh-ws-pem-wrap').hidden = mode !== 'key';
-        let needPassphrase = mode === 'key';
-        if (mode === 'saved_key') {
+        // Always show optional passphrase for both pasted and saved keys so legacy-saved encrypted OpenSSH keys still work.
+        const showPassphrase = mode === 'key' || mode === 'saved_key';
+        const ppWrap = document.getElementById('wssh-ws-passphrase-wrap');
+        const ppInput = document.getElementById('wssh-ws-passphrase');
+        if (ppWrap) ppWrap.hidden = !showPassphrase;
+        if (ppInput && mode === 'saved_key') {
             const sel = document.getElementById('wssh-ws-savedkey');
             const opt = sel && sel.options[sel.selectedIndex];
-            needPassphrase = opt && opt.dataset.encrypted === '1';
+            ppInput.placeholder = (opt && opt.dataset.encrypted === '1') ? 'Passphrase required' : 'Optional';
+        } else if (ppInput) {
+            ppInput.placeholder = 'Optional';
         }
-        document.getElementById('wssh-ws-passphrase-wrap').hidden = !needPassphrase;
     }
 
     function syncJumpCredsVisibility() {
@@ -2005,29 +2047,82 @@
     document.getElementById('wssh-ws-diag-close')?.addEventListener('click', () => { const s = getActive(); if (s) { s.diagOpen = false; syncUi(); } });
     document.getElementById('wssh-ws-trust-hostkey')?.addEventListener('click', () => connectActive(true));
     document.getElementById('wssh-ws-disconnect-btn').addEventListener('click', () => { disconnectSession(getActive()); syncUi(); });
-    document.getElementById('wssh-ws-share-btn')?.addEventListener('click', async () => {
+    const shareModal = document.getElementById('wssh-ws-share-modal');
+    const shareHostEl = document.getElementById('wssh-ws-share-host');
+    const shareResultEl = document.getElementById('wssh-ws-share-result');
+    const shareStatusEl = document.getElementById('wssh-ws-share-status');
+    const shareUrlInput = document.getElementById('wssh-ws-share-url');
+    const shareCopyBtn = document.getElementById('wssh-ws-share-copy');
+    const shareRoBtn = document.getElementById('wssh-ws-share-ro');
+    const shareRwBtn = document.getElementById('wssh-ws-share-rw');
+    function closeShareModal() {
+        if (shareModal) shareModal.hidden = true;
+    }
+    async function createWorkspaceShare(access) {
         const s = getActive();
         if (!s || s.state !== 'connected' || !s.sessionId) return;
-        const allowWrite = allowShareRw
-            ? window.confirm('Allow Read-Write access?\n\nClick OK for Read-Write (shared input), or Cancel for Read-Only.')
-            : false;
+        const mode = (access === 'rw' && allowShareRw) ? 'rw' : 'ro';
+        if (shareRoBtn) shareRoBtn.disabled = true;
+        if (shareRwBtn) shareRwBtn.disabled = true;
         try {
             const resp = await fetch(shareBaseUrl + '/' + encodeURIComponent(s.sessionId) + '/share', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrfToken, 'Accept': 'application/json' },
-                body: JSON.stringify({ access: allowWrite ? 'rw' : 'ro', ttl_minutes: 30 }),
+                body: JSON.stringify({ access: mode, ttl_minutes: 30 }),
             });
             const data = await resp.json();
             if (!resp.ok || !data.share_url) {
                 showToast(data.error || 'Unable to create share link');
+                if (shareStatusEl) shareStatusEl.textContent = data.error || 'Unable to create share link';
+                if (shareResultEl) shareResultEl.hidden = false;
                 return;
             }
+            if (shareUrlInput) shareUrlInput.value = data.share_url;
+            if (shareStatusEl) shareStatusEl.textContent = 'Share link created (' + (mode === 'rw' ? 'Read-Write' : 'Read-Only') + ', expires in 30 min):';
+            if (shareResultEl) shareResultEl.hidden = false;
+            if (shareCopyBtn) shareCopyBtn.textContent = 'Copy';
             copyTextFallback(data.share_url);
-            window.prompt('Share this temporary link (valid 30 min; you must approve each join request):', data.share_url);
-            showToast('Share link created (' + (allowWrite ? 'Read-Write' : 'Read-Only') + ')');
+            showToast('Share link created (' + (mode === 'rw' ? 'Read-Write' : 'Read-Only') + ')');
         } catch (_) {
             showToast('Failed to create share link');
+        } finally {
+            if (shareRoBtn) shareRoBtn.disabled = false;
+            if (shareRwBtn) shareRwBtn.disabled = false;
         }
+    }
+    document.getElementById('wssh-ws-share-btn')?.addEventListener('click', () => {
+        const s = getActive();
+        if (!s || s.state !== 'connected' || !s.sessionId || !shareModal) return;
+        if (shareHostEl) shareHostEl.textContent = s.customLabel || s.device.hostname || 'active device';
+        if (shareResultEl) shareResultEl.hidden = true;
+        if (shareUrlInput) shareUrlInput.value = '';
+        shareModal.hidden = false;
+    });
+    document.getElementById('wssh-ws-share-cancel')?.addEventListener('click', closeShareModal);
+    document.getElementById('wssh-ws-share-close')?.addEventListener('click', closeShareModal);
+    shareModal?.addEventListener('click', (e) => { if (e.target === shareModal) closeShareModal(); });
+    shareRoBtn?.addEventListener('click', () => createWorkspaceShare('ro'));
+    shareRwBtn?.addEventListener('click', () => createWorkspaceShare('rw'));
+    shareCopyBtn?.addEventListener('click', () => {
+        if (!shareUrlInput || !shareUrlInput.value) return;
+        const val = shareUrlInput.value;
+        shareUrlInput.focus();
+        shareUrlInput.select();
+        const markCopied = () => {
+            shareCopyBtn.textContent = '✓ Copied';
+            setTimeout(() => { shareCopyBtn.textContent = 'Copy'; }, 1800);
+        };
+        let syncOk = false;
+        try { syncOk = document.execCommand('copy'); } catch (_) {}
+        if (!syncOk) syncOk = execCopy(val);
+        if (navigator.clipboard && window.isSecureContext) {
+            navigator.clipboard.writeText(val).then(markCopied).catch(() => {
+                if (syncOk) markCopied();
+            });
+            if (syncOk) markCopied();
+            return;
+        }
+        if (syncOk) markCopied();
     });
     document.getElementById('wssh-ws-collab-approve')?.addEventListener('click', () => {
         const s = getActive();

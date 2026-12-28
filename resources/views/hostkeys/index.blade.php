@@ -63,11 +63,15 @@
                     </thead>
                     <tbody>
                         @forelse($keys as $row)
-                            @php $isPending = ($row['status'] ?? '') === 'pending' && !empty($row['pending_fingerprint']); @endphp
+                            @php
+                                $hkStatus = (string) ($row['status'] ?? '');
+                                $isPending = $hkStatus === 'pending' && !empty($row['pending_fingerprint']);
+                                $isTofu = ! $isPending && ($hkStatus === 'tofu' || empty($row['approved_by']));
+                            @endphp
                             <tr data-hk-row="{{ $row['key'] }}">
                                 <td>
-                                    <span class="label {{ $isPending ? 'label-warning' : 'label-success' }}">
-                                        {{ $isPending ? 'Pending change' : 'Verified' }}
+                                    <span class="label {{ $isPending ? 'label-warning' : ($isTofu ? 'label-info' : 'label-success') }}">
+                                        {{ $isPending ? 'Pending approval' : ($isTofu ? 'TOFU (first contact)' : 'Verified') }}
                                     </span>
                                 </td>
                                 <td><code>{{ ($row['host'] ?? '').':'.($row['port'] ?? 22) }}</code></td>

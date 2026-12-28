@@ -1092,4 +1092,72 @@ ok(str_contains($assetCtrlSrc, "'webssh-terminal.js'")
     && is_file($repoRoot.'/tests/integration.php'),
     'v0.25.0 shared webssh-terminal.js module, overflow menus, compact host-key badge, and tests/integration.php present');
 
+// 36. v0.26.0: command chaining, fail-closed sensitive lookup, canary auth detection, unified menu/view policies, and Workspace Share modal/ARIA.
+$allowPol26 = ['role' => 'readonly', 'allow' => '^(show|ping)\\b', 'deny' => ''];
+ok(\LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::evaluateCommand('show version', $allowPol26)['allowed'] === true
+    && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::evaluateCommand('show clock ; reload', $allowPol26)['allowed'] === false
+    && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::evaluateCommand('show ver && reboot', $allowPol26)['allowed'] === false
+    && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::evaluateCommand('show $(reload)', $allowPol26)['allowed'] === false
+    && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::evaluateCommand('show `reload`', $allowPol26)['allowed'] === false,
+    'v0.26.0 evaluateCommand blocks command chaining and substitution under allow rules');
+
+$denyPol26 = ['role' => 'operator', 'allow' => '', 'deny' => '\\b(reload|reboot|wr(?:i(?:te?)?)?\\s+er(?:a(?:se?)?)?|conf(?:i(?:g(?:u(?:re?)?)?)?)?\\s+t(?:erm(?:inal)?)?)\\b'];
+ok(\LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::evaluateCommand('wr er', $denyPol26)['allowed'] === false
+    && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::evaluateCommand('conf t', $denyPol26)['allowed'] === false
+    && \LibreNMS\Plugins\WebSsh\Services\WebSshPolicy::evaluateCommand('show ip int brief', $denyPol26)['allowed'] === true,
+    'v0.26.0 README hardened deny rule blocks Cisco abbreviations (wr er, conf t)');
+
+$origSensGroups26 = $GLOBALS['wssh_cfg']['webssh.sensitive_groups'] ?? '';
+$GLOBALS['wssh_cfg']['webssh.sensitive_groups'] = 'core,dc-spine';
+$brokenDevice = new class {
+    public int $device_id = 777;
+    public function __isset(string $name): bool
+    {
+        if ($name === 'groups') {
+            throw new RuntimeException('Simulated DB error');
+        }
+
+        return false;
+    }
+};
+$brokenIterDevice = (object) [
+    'device_id' => 778,
+    'groups' => new class implements IteratorAggregate {
+        public function getIterator(): Traversable
+        {
+            throw new RuntimeException('Simulated iterator DB error');
+        }
+    },
+];
+ok(\LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore::isSensitiveDevice($brokenDevice) === true
+    && \LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore::isSensitiveDevice($brokenIterDevice) === true,
+    'v0.26.0 isSensitiveDevice fails CLOSED (true) when group lookup throws');
+$GLOBALS['wssh_cfg']['webssh.sensitive_groups'] = $origSensGroups26;
+
+require_once $repoRoot.'/src/Http/Controllers/WebSshBulkController.php';
+ok(\LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshBulkController::isAuthFailureMessage('All configured authentication methods failed') === true
+    && \LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshBulkController::isAuthFailureMessage('Permission denied (publickey,password)') === true
+    && \LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshBulkController::isAuthFailureMessage('connect ETIMEDOUT 10.0.0.1:22') === false,
+    'v0.26.0 WebSshBulkController::isAuthFailureMessage classifies auth errors accurately');
+
+$bulkMenuSrc = (string) file_get_contents($repoRoot.'/src/Hooks/WebSshBulkMenu.php');
+$wsMenuSrc = (string) file_get_contents($repoRoot.'/src/Hooks/WebSshWorkspaceMenu.php');
+$hostkeysBlade = (string) file_get_contents($repoRoot.'/resources/views/hostkeys/index.blade.php');
+$auditDbSrc = (string) file_get_contents($repoRoot.'/src/Services/AuditDbStore.php');
+$auditReaderSrc = (string) file_get_contents($repoRoot.'/src/Services/AuditLogReader.php');
+ok(str_contains($bulkMenuSrc, "WebSshPolicy::allows(\$current, 'bulk')")
+    && str_contains($wsMenuSrc, "WebSshPolicy::allows(\$current, 'connect')")
+    && str_contains($auditDbSrc, 'function findSession(')
+    && str_contains($auditReaderSrc, 'findSession(')
+    && str_contains($tabBladeSrc, 'canWatchUser')
+    && str_contains($wsBlade, 'wssh-ws-share-modal')
+    && ! str_contains($wsBlade, 'Click OK for Read-Write')
+    && substr_count($wsBlade, 'aria-label=') >= 20
+    && str_contains($hostkeysBlade, 'TOFU (first contact)')
+    && str_contains($bulkBlade, 'wssh-bulk-allow-tofu')
+    && str_contains($bulkBlade, 'aborted_reason')
+    && str_contains($auditBlade, '$canWatch')
+    && str_contains($auditBlade, '$canKill'),
+    'v0.26.0 menus, merged audit history, Share modal, ARIA labels, TOFU Host Keys label, and Bulk safety UI present');
+
 echo "All librenms-webssh PHP unit tests passed.\n";

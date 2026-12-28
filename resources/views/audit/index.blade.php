@@ -207,6 +207,8 @@
     const killBaseUrl = @json(url('/plugin/webssh/active-sessions'));
     const csrfToken = @json(csrf_token());
     const isAdmin = @json(!empty($isAdmin));
+    const canWatch = @json(!empty($canWatch));
+    const canKill = @json(!empty($canKill));
     const bodyEl = document.getElementById('wssh-active-body');
     const countEl = document.getElementById('wssh-active-count');
     const watchModal = document.getElementById('wssh-watch-modal');
@@ -242,9 +244,14 @@
             const rows = list.map((s) => {
                 const via = s.jump_host ? '<br><small class="text-muted">via ' + esc(s.jump_host) + '</small>' : '';
                 const reason = s.reason ? '<br><small class="text-muted">' + esc(s.reason) + '</small>' : '';
-                const act = isAdmin
-                    ? `<button type="button" class="btn btn-info btn-xs" data-wssh-watch="${esc(s.session_id)}" data-label="${esc((s.user || '') + ' @ ' + (s.hostname || ''))}"><i class="fa fa-eye"></i> Watch</button> <button type="button" class="btn btn-danger btn-xs" data-wssh-kill="${esc(s.session_id)}"><i class="fa fa-power-off"></i> Disconnect</button>`
-                    : '<span class="label label-success">Active</span>';
+                const btns = [];
+                if (canWatch && s.can_watch !== false && s.session_id) {
+                    btns.push(`<button type="button" class="btn btn-info btn-xs" data-wssh-watch="${esc(s.session_id)}" data-label="${esc((s.user || '') + ' @ ' + (s.hostname || ''))}"><i class="fa fa-eye"></i> Watch</button>`);
+                }
+                if (canKill && s.can_kill !== false && s.session_id) {
+                    btns.push(`<button type="button" class="btn btn-danger btn-xs" data-wssh-kill="${esc(s.session_id)}"><i class="fa fa-power-off"></i> Disconnect</button>`);
+                }
+                const act = btns.length ? btns.join(' ') : '<span class="label label-success">Active</span>';
                 return `<tr>
                     <td>${esc(s.user || '—')}</td>
                     <td><code>${esc(s.ssh_user || '—')}</code></td>

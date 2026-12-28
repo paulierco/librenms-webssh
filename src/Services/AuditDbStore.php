@@ -128,6 +128,37 @@ final class AuditDbStore
         return $rows;
     }
 
+    /** Find a session audit record in the database by session UUID (prefers session_end over session_start). */
+    public static function findSession(string $sessionId): ?array
+    {
+        if (! self::isAvailable() || ! preg_match('/\A[a-f0-9-]{16,64}\z/i', $sessionId)) {
+            return null;
+        }
+        try {
+            $models = WebSshAuditEvent::query()
+                ->where('session_id', $sessionId)
+                ->orderByDesc('occurred_at')
+                ->orderByDesc('id')
+                ->limit(10)
+                ->get();
+            $fallback = null;
+            foreach ($models as $m) {
+                $entry = is_array($m->payload) ? $m->payload : $m->toArray();
+                $evt = (string) ($entry['event'] ?? '');
+                if ($evt === '' || $evt === 'session_end') {
+                    return $entry;
+                }
+                if ($fallback === null && $evt === 'session_start') {
+                    $fallback = $entry;
+                }
+            }
+
+            return $fallback;
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
     /** Idempotently import existing audit.jsonl records into webssh_audit_events. */
     public static function importJsonl(string $filePath): array
     {

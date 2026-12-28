@@ -28,6 +28,7 @@
     $defaultJump = is_array($target) ? ($target['jump'] ?? '') : '';
     $auditEnabled = !empty($data['auditEnabled']);
     $isAdmin = !empty($data['isAdmin']);
+    $canWatch = !empty($data['canWatch']) || $isAdmin;
     $allowShareRw = !empty($data['allowShareRw']);
     $canBreakGlass = !empty($data['canBreakGlass']);
     $isSensitiveDevice = !empty($data['isSensitiveDevice']);
@@ -817,6 +818,7 @@
     const activeSessionsUrl = @json(route('webssh.active_sessions'));
     const watchBaseUrl = @json(url('/plugin/webssh/active-sessions'));
     const isAdminUser = @json($isAdmin);
+    const canWatchUser = @json($canWatch);
     const librenmsUser = @json($librenmsUser);
     const deviceName = @json((string) $device->hostname);
     const defaultHost = @json(is_array($target) ? (string) ($target['host'] ?? '') : '');
@@ -2277,7 +2279,7 @@
             const lines = others.map((item) => {
                 const dur = fmtDuration(item.duration_s);
                 const reason = item.reason ? ' · <em>' + escHtml(item.reason) + '</em>' : '';
-                const watchBtn = (isAdminUser && item.can_watch && item.session_id)
+                const watchBtn = (canWatchUser && item.can_watch && item.session_id)
                     ? ` <button type="button" class="btn btn-info btn-xs" style="margin-left:8px" data-wssh-watch-live="${escHtml(item.session_id)}" data-label="${escHtml((item.user || '') + ' @ ' + deviceName)}"><i class="fa fa-eye"></i> Watch live (Read-only)</button>`
                     : '';
                 return `<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;margin:2px 0">

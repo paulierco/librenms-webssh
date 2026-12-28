@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.26.0
+
+### Security & Stability Hardening
+- **Malformed WebSocket Frame Crash Fix:** Attached an immediate `ws.on('error', () => {})` handler inside `wss.handleUpgrade` before all early rejections so malformed frames on rejected watch/collab/ticket sockets can never crash the proxy or drop live sessions.
+- **Command-Chaining Guardrail & Proxy Bulk Enforcement:** `WebSshPolicy::evaluateCommand()` and `proxy/src/ssh-bridge.js` `evaluateCommandPolicy()` now reject shell/CLI chaining (`;`, `&&`, `||`, newlines) and command substitution (`` ` ``, `$(`) under `allow` rules (closing `show clock ; reload`); `execSshCommand()` also enforces `cmd_policy` on `/internal/exec` and `/internal/bulk/jobs`. Updated `README.md`'s example deny rule to also match Cisco abbreviations (`wr er`, `conf t`) and RouterOS `/` rules.
+- **Bulk Host-Key Protection by Default:** Bulk `/internal/exec` and async bulk jobs now refuse unknown host keys *before* sending credentials unless an admin explicitly opts in to **Trust unknown host keys (TOFU)** (`allowTofu: true`, still blocked when `WEBSSH_STRICT_HOSTKEY=true`).
+- **Fail-Closed Sensitive-Device Lookup & Complete Bulk Auditing:** `ChangeApprovalStore::isSensitiveDevice()` now fails **closed** (`true` + warning log) if device group lookup throws an exception. Bulk jobs now invoke `ChangeApprovalStore::notifyBreakGlass()`, record `[Reason: ...]` in Eventlog, and forward `reason` into proxy `bulk_exec` audit entries.
+- **Unified Policy Enforcement Across Menus & Views:** Switched `WebSshBulkMenu` and `WebSshWorkspaceMenu` from legacy `AccessGuard` checks to `WebSshPolicy::allows()`, wired separate `canWatch` and `canKill` flags in `audit/index.blade.php` and `device/tabs/webssh.blade.php`, and wired `allowShareRw` / `canBulk` / `canShare` in `WebSshWorkspaceController` and `WebSshTab`.
+- **Prevent Password Capture in Collaborator Transcripts:** Removed raw RW collaborator input logging from `.log` and `.cast` transcripts so non-echoed `enable`/`sudo` passwords typed by collaborators are never recorded (only non-secret join/leave markers are logged; echoed output continues to be recorded through the SSH stream).
+
+### Reliability & UX Improvements
+- **Bulk First-Device Canary Lockout Protection:** Both async `createBulkJobManager()` and synchronous `WebSshBulkController::run()` now test the first target alone before fanning out and immediately abort remaining targets on authentication failure, preventing a mistyped password from locking a RADIUS/TACACS+ account across 25 devices.
+- **Prompt-Aware Bulk Shell Settling:** `runViaShell()` now captures the remote CLI prompt during banner/init, settles fast (`450 ms`) once the prompt returns, and waits `3–5 s` when the prompt has not returned yet so slow `ping` or `show tech` commands are not truncated after 1.2 s of silence.
+- **Merged DB + JSONL Session History:** `AuditLogReader::recent()` now merges and deduplicates `webssh_audit_events` rows with `audit.jsonl` (newest-first), and `findSession()` falls back to `AuditDbStore::findSession()` so partial DB imports never hide newer file-backed sessions.
+- **Honest Host-Key Trust Labels in Host Keys Admin UI:** Distinguished `TOFU (first contact)` from independently `Verified` keys in `/plugin/webssh/hostkeys`.
+- **Workspace Share Modal, Saved-Key Passphrase & Accessibility:** Replaced `window.confirm("OK for read-write, Cancel for read-only")` with an explicit accessible **Share Active SSH Session** modal (`Cancel` / `Create Read-Only link` / `Create Read-Write link` + one-click Copy); kept the optional passphrase input visible for Saved SSH Keys in both Workspace and Bulk Runner; added ARIA labels across workspace controls.
+
 ## v0.25.0
 
 ### Structural Refactor, UI Cleanup & Controller Integration Tests

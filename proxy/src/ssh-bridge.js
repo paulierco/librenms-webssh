@@ -146,13 +146,32 @@ export function evaluateCommandPolicy(line, compiled) {
   }
   const cmd = String(line || '').trim();
   if (!cmd) return { allowed: true };
+  if (compiled.allowRe && /`|\$\(/.test(cmd)) {
+    return { allowed: false, reason: `command substitution is not permitted for role "${compiled.role || 'policy'}"` };
+  }
   if (compiled.denyRe && compiled.denyRe.test(cmd)) {
     return { allowed: false, reason: `matches deny rule for role "${compiled.role || 'policy'}"` };
   }
-  if (compiled.allowRe && !compiled.allowRe.test(cmd)) {
-    return { allowed: false, reason: `not permitted by allow rule for role "${compiled.role || 'policy'}"` };
+  const segments = cmd.split(/(?:\r?\n|;|&&|\|\|)/).map((s) => s.trim()).filter(Boolean);
+  for (const seg of segments) {
+    if (compiled.denyRe && compiled.denyRe.test(seg)) {
+      return { allowed: false, reason: `matches deny rule for role "${compiled.role || 'policy'}"` };
+    }
+    if (compiled.allowRe && !compiled.allowRe.test(seg)) {
+      return { allowed: false, reason: `not permitted by allow rule for role "${compiled.role || 'policy'}"` };
+    }
   }
   return { allowed: true };
+}
+
+const SHELL_PROMPT_LINE_RE = /^[A-Za-z0-9_.()/:@\[\]~ -]{1,80}[#>$%]\s*$/;
+
+function extractShellPrompt(text) {
+  const clean = String(text || '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\r/g, '');
+  const lines = clean.split('\n').map((l) => l.trim()).filter(Boolean);
+  if (!lines.length) return '';
+  const last = lines[lines.length - 1];
+  return SHELL_PROMPT_LINE_RE.test(last) ? last : '';
 }
 
 const MAX_POLICY_LINE_LEN = 1024;
@@ -1117,12 +1136,12 @@ export function attachSshBridge(ws, ticket, options) {
         user: pending.user,
         uid: pending.uid,
         access: effectiveAccess,
-        cmdBuf: '',
-        policyState: { buf: '', inEsc: false, escKind: '', prevCr: false, warnedLineEdit: false },
+        policyState: { buf: '', overflow: false, inEsc: false, escKind: '', prevCr: false, warnedLineEdit: false },
       };
       collaborators.set(pending.ws, entry);
       options.metrics?.incCollabJoins();
       auditCollab('collab_approved', { collab_id: collabId, collab_user: entry.user, collab_uid: entry.uid, access: entry.access });
+      transcript.write(`\n[WebSSH] Collaborator ${entry.user} joined (${entry.access})\n`);
       notifyCollaborators();
       sendJson(pending.ws, {
         type: 'collab_joined',
@@ -1171,9 +1190,6 @@ export function attachSshBridge(ws, ticket, options) {
                 });
                 sendJson(pending.ws, { type: 'output', data: `\r\n\x1b[31m[WebSSH Policy] Command blocked (${act.reason}): ${act.command.slice(0, 120)}\x1b[0m\r\n` });
               } else {
-                if (act.type === 'submit' && act.command.trim()) {
-                  transcript.write(`\n[collab:${entry.user}] ${act.command.trim().slice(0, 200)}\n`);
-                }
                 bytesIn += Buffer.byteLength(act.data, 'utf8');
                 stream.write(act.data);
               }
@@ -1181,16 +1197,9 @@ export function attachSshBridge(ws, ticket, options) {
             resetIdle();
             return;
           }
+          // Do NOT write raw collaborator input to transcript — the remote device's echoed
+          // output is already recorded by stream.on('data'), avoiding plaintext password capture.
           bytesIn += Buffer.byteLength(cMsg.data, 'utf8');
-          if (cMsg.data.includes('\r') || cMsg.data.includes('\n')) {
-            const line = (entry.cmdBuf + cMsg.data).replace(/[\r\n]+/g, ' ').trim().slice(0, 200);
-            if (line) {
-              transcript.write(`\n[collab:${entry.user}] ${line}\n`);
-            }
-            entry.cmdBuf = '';
-          } else {
-            entry.cmdBuf = (entry.cmdBuf + cMsg.data).slice(0, 200);
-          }
           stream.write(cMsg.data);
           resetIdle();
         } else if (cMsg && cMsg.type === 'ping') {
@@ -1200,6 +1209,7 @@ export function attachSshBridge(ws, ticket, options) {
       const removeCollab = () => {
         if (collaborators.delete(pending.ws)) {
           auditCollab('collab_left', { collab_id: entry.id, collab_user: entry.user, collab_uid: entry.uid, access: entry.access });
+          transcript.write(`\n[WebSSH] Collaborator ${entry.user} left\n`);
           notifyCollaborators();
         }
       };
@@ -1539,6 +1549,7 @@ export function execSshCommand(params, options = {}) {
     let settled = false;
     let ssh = null;
     let jumpSsh = null;
+    let timer = null;
     let stdout = '';
     let stderr = '';
     let truncated = false;
@@ -1548,20 +1559,45 @@ export function execSshCommand(params, options = {}) {
     const finish = (result) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       try { ssh?.end(); } catch {}
       try { jumpSsh?.end(); } catch {}
       resolve({ ...result, truncated, duration_ms: Date.now() - started });
     };
 
+    const bulkPolicy = compileCommandPolicy(params.cmd_policy);
+    if (bulkPolicy) {
+      const verdict = evaluateCommandPolicy(String(params.command || ''), bulkPolicy);
+      if (!verdict.allowed) {
+        options.metrics?.incBlockedCommands();
+        finish({ ok: false, status: 'error', exit_code: null, stdout: '', stderr: `Command blocked by policy: ${verdict.reason}` });
+        return;
+      }
+    }
+
+    let hostKeyError = null;
+    // Refuse unknown host keys in unattended bulk mode before sending credentials unless
+    // explicitly opted in via allowTofu AND global WEBSSH_STRICT_HOSTKEY is disabled.
+    const strictBulk = Boolean(options.strictHostKey) || params.allowTofu !== true;
     const makeHostVerifier = (h, p, scope) => (keyMaterial) => {
       if (!options.hostKeys) return true;
-      const res = options.hostKeys.verify(h, p, keyMaterial, false, scope, Boolean(options.strictHostKey));
-      if (res.status === 'error' || res.status === 'unknown' || res.status === 'changed') return false;
+      const res = options.hostKeys.verify(h, p, keyMaterial, false, scope, strictBulk);
+      if (res.status === 'error') {
+        hostKeyError = res.error || 'Host key verification error.';
+        return false;
+      }
+      if (res.status === 'changed') {
+        hostKeyError = `Host key changed for ${h}:${p} (previous ${res.previousFingerprint || 'unknown'}, new ${res.fingerprint || 'unknown'}).`;
+        return false;
+      }
+      if (res.status === 'unknown') {
+        hostKeyError = `Untrusted SSH host key for ${h}:${p} (${res.fingerprint}). Pre-seed or connect interactively first before running Bulk commands.`;
+        return false;
+      }
       return true;
     };
 
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       finish({ ok: false, exit_code: null, stdout, stderr: stderr || 'Command timed out.' });
     }, timeoutMs);
 
@@ -1620,6 +1656,10 @@ export function execSshCommand(params, options = {}) {
         let settleTimer = null;
         let pagerAdvances = 0;
         let buf = '';
+        let bannerText = '';
+        let detectedPrompt = '';
+        const idleNoPromptMs = Math.min(5000, Math.max(3000, Math.floor(timeoutMs * 0.4)));
+        const idlePromptMs = 450;
 
         const appendOut = (text) => {
           if (stdout.length + text.length > MAX_OUT) {
@@ -1633,21 +1673,25 @@ export function execSshCommand(params, options = {}) {
         const advancePhase = () => {
           if (settled) return;
           if (phase === 'banner') {
+            if (!detectedPrompt) detectedPrompt = extractShellPrompt(bannerText);
             if (bulkInitCmd) {
               phase = 'init';
+              bannerText = '';
               sh.write(`${bulkInitCmd}\n`);
               settleTimer = setTimeout(advancePhase, 700);
             } else {
               phase = 'cmd';
               stdout = '';
               sh.write(`${bulkCmd}\n`);
-              settleTimer = setTimeout(advancePhase, 1800);
+              settleTimer = setTimeout(advancePhase, idleNoPromptMs);
             }
           } else if (phase === 'init') {
+            const p2 = extractShellPrompt(bannerText);
+            if (p2) detectedPrompt = p2;
             phase = 'cmd';
             stdout = '';
             sh.write(`${bulkCmd}\n`);
-            settleTimer = setTimeout(advancePhase, 1800);
+            settleTimer = setTimeout(advancePhase, idleNoPromptMs);
           } else if (phase === 'cmd') {
             phase = 'done';
             try { sh.write('exit\n'); } catch {}
@@ -1657,7 +1701,7 @@ export function execSshCommand(params, options = {}) {
                 .replace(/\r/g, '')
                 .replace(/--\s*more\s*--|---\(more(?:\s+\d+%)?\)---|->\s*more\s*<-|press any key to continue/gi, '')
                 .trim();
-              const cliError = /(?:%\s*(?:Invalid input|Incomplete command|Ambiguous command)|^\s*(?:ERROR:|Syntax error|Unknown command)|command not found|Permission denied)/im.test(cleaned);
+              const cliError = /(?:%\s*(?:Invalid input|Incomplete command|Ambiguous command|Unrecognized command|Unknown command)|^\s*(?:ERROR:|Syntax error|Unknown command|bad command name)|command not found|Permission denied)/im.test(cleaned);
               finish({
                 ok: !cliError,
                 status: cliError ? 'error' : 'unknown',
@@ -1674,6 +1718,11 @@ export function execSshCommand(params, options = {}) {
         sh.on('data', (chunk) => {
           const text = dec.write(chunk);
           buf = (buf + text).slice(-512);
+          if (phase === 'banner' || phase === 'init') {
+            bannerText = (bannerText + text).slice(-1024);
+            const maybePrompt = extractShellPrompt(bannerText);
+            if (maybePrompt) detectedPrompt = maybePrompt;
+          }
           if (phase === 'cmd') {
             appendOut(text);
             if (PAGER_RE.test(buf) && pagerAdvances < 120) {
@@ -1681,12 +1730,23 @@ export function execSshCommand(params, options = {}) {
               buf = '';
               sh.write(' ');
               if (settleTimer) clearTimeout(settleTimer);
-              settleTimer = setTimeout(advancePhase, 1500);
+              settleTimer = setTimeout(advancePhase, idleNoPromptMs);
               return;
             }
           }
           if (settleTimer) clearTimeout(settleTimer);
-          const delay = phase === 'cmd' ? 1200 : 450;
+          let delay = 450;
+          if (phase === 'cmd') {
+            const tailPrompt = extractShellPrompt(buf);
+            const hasNewline = stdout.includes('\n');
+            const promptReturned = Boolean(
+              tailPrompt && (
+                (detectedPrompt && tailPrompt === detectedPrompt)
+                || (!detectedPrompt && hasNewline)
+              ),
+            );
+            delay = promptReturned ? idlePromptMs : idleNoPromptMs;
+          }
           settleTimer = setTimeout(advancePhase, delay);
         });
 
@@ -1736,7 +1796,7 @@ export function execSshCommand(params, options = {}) {
         finish({ ok: false, exit_code: null, stdout, stderr: 'Interactive MFA/OTP prompt is not supported in bulk mode.' });
       }
     });
-    ssh.on('error', (err) => finish({ ok: false, exit_code: null, stdout, stderr: err.message }));
+    ssh.on('error', (err) => finish({ ok: false, exit_code: null, stdout, stderr: hostKeyError || err.message }));
     ssh.on('ready', () => {
       if (execMode === 'shell') {
         runViaShell();
@@ -1835,7 +1895,7 @@ export function execSshCommand(params, options = {}) {
           finish({ ok: false, exit_code: null, stdout, stderr: 'Jump host interactive MFA/OTP prompt is not supported in bulk mode.' });
         }
       });
-      jumpSsh.on('error', (err) => finish({ ok: false, exit_code: null, stdout, stderr: `Jump error: ${err.message}` }));
+      jumpSsh.on('error', (err) => finish({ ok: false, exit_code: null, stdout, stderr: `Jump error: ${hostKeyError || err.message}` }));
       jumpSsh.on('ready', () => {
         jumpSsh.forwardOut('127.0.0.1', 0, params.host, Number(params.port || 22), (fErr, chan) => {
           if (fErr) {

@@ -99,6 +99,7 @@ test('end-to-end WebSocket-to-SSH session, origin check, and audit/transcript lo
     secret: SECRET,
     allowedOrigin: 'https://nms.example.test',
     audit,
+    auditDir: tmpDir,
   });
   await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
   const proxyPort = httpServer.address().port;
@@ -250,7 +251,7 @@ test('2-hop ProxyJump SSH tunnel forwards through jump server to target switch',
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-jump-'));
   const audit = new AuditLogger({ auditDir: tmpDir, recordTranscripts: false });
-  const { httpServer } = createProxyServer({ secret: SECRET, audit });
+  const { httpServer } = createProxyServer({ secret: SECRET, audit, auditDir: tmpDir });
   await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
   const proxyPort = httpServer.address().port;
 
@@ -459,6 +460,7 @@ test('/internal/exec runs non-interactive SSH command and returns stdout', async
       username: 'netops',
       password: 'secret',
       command: 'show version',
+      allowTofu: true,
     }),
   });
   assert.equal(resp.status, 200);
@@ -624,7 +626,7 @@ test('/internal/exec reports ok=false when remote command exits non-zero', async
   const resp = await fetch(`http://127.0.0.1:${proxyPort}/internal/exec`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-WebSSH-Secret': SECRET },
-    body: JSON.stringify({ host: '127.0.0.1', port: sshPort, username: 'netops', password: 'pw', command: 'false' }),
+    body: JSON.stringify({ host: '127.0.0.1', port: sshPort, username: 'netops', password: 'pw', command: 'false', allowTofu: true }),
   });
   const data = await resp.json();
   assert.equal(data.ok, false);
@@ -694,6 +696,7 @@ test('classifySshError produces actionable hints and /internal/exec shell mode a
       mode: 'shell',
       initCommand: 'terminal length 0',
       command: 'show run',
+      allowTofu: true,
     }),
   });
   const data = await resp.json();
@@ -970,7 +973,7 @@ test('S3: non-admin cannot overwrite a changed pinned host key even in non-stric
     headers: { 'Content-Type': 'application/json', 'X-WebSSH-Secret': SECRET },
     body: JSON.stringify({
       host: '127.0.0.1', port: sshPort2, username: 'netops', password: 'pw',
-      command: 'show version', actor: 'admin', uid: 1, device_id: 1, hostname: 'sw1',
+      command: 'show version', actor: 'admin', uid: 1, device_id: 1, hostname: 'sw1', allowTofu: true,
     }),
   });
   assert.equal(execResp.status, 200);
@@ -1769,4 +1772,226 @@ test('v0.25.0: shared webssh-terminal.js handles Ctrl-C on cancel, compact host-
   assert.equal(confirmCalls.length, 1);
   assert.equal(T.confirmSafePaste('l1\nl2\nl3\nl4\nl5\nl6', false), false);
   assert.equal(confirmCalls.length, 2);
+});
+
+test('v0.26.0: rejected WS malformed frame survival, command chaining, bulk strict hostkey/policy/slow shell/canary, and collab no-password logging', async (t) => {
+  // 1. Command chaining & substitution blocked under allow policy.
+  const allowPol = compileCommandPolicy({ role: 'readonly', allow: '^(show|ping)\\b' });
+  assert.equal(evaluateCommandPolicy('show version', allowPol).allowed, true);
+  assert.equal(evaluateCommandPolicy('show clock ; reload', allowPol).allowed, false);
+  assert.equal(evaluateCommandPolicy('show version && reboot', allowPol).allowed, false);
+  assert.equal(evaluateCommandPolicy('show version || reload', allowPol).allowed, false);
+  assert.equal(evaluateCommandPolicy('show $(reload)', allowPol).allowed, false);
+  assert.equal(evaluateCommandPolicy('show `reload`', allowPol).allowed, false);
+
+  // 2. Bulk first-device canary aborts remaining devices on auth failure (prevents TACACS+ lockout).
+  let canaryCalls = 0;
+  const canaryMgr = createBulkJobManager({
+    maxConcurrent: 4,
+    execFn: async () => {
+      canaryCalls += 1;
+      return { ok: false, exit_code: null, stdout: '', stderr: 'All configured authentication methods failed', duration_ms: 15 };
+    },
+  });
+  const canaryJob = canaryMgr.start({
+    uid: 1, actor: 'admin', username: 'netops', command: 'show version', reason: 'CHG-500',
+    targets: [
+      { device_id: 1, hostname: 'sw1', host: '10.0.0.1', port: 22 },
+      { device_id: 2, hostname: 'sw2', host: '10.0.0.2', port: 22 },
+      { device_id: 3, hostname: 'sw3', host: '10.0.0.3', port: 22 },
+    ],
+  });
+  await new Promise((resolve) => {
+    const iv = setInterval(() => {
+      const st = canaryMgr.get(canaryJob.job_id);
+      if (st && st.status !== 'running') { clearInterval(iv); resolve(); }
+    }, 20);
+  });
+  const canaryDone = canaryMgr.get(canaryJob.job_id);
+  assert.equal(canaryCalls, 1, 'canary must stop after first device auth failure');
+  assert.equal(canaryDone.status, 'aborted');
+  assert.match(canaryDone.aborted_reason || '', /authentication failure on canary device/i);
+  assert.equal(canaryDone.results.length, 3);
+  assert.equal(canaryDone.results[1].status, 'aborted');
+  assert.equal(canaryDone.results[1].skipped, true);
+
+  // 3. Setup mock SSH server (tracks auth attempts, supports slow 1.5s shell output, and non-echoed enable password).
+  const { privateKey: rsaKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  let authAttempts = 0;
+  const sshServer = new SshServer({ hostKeys: [rsaKey] }, (client) => {
+    client.on('error', () => {});
+    client.on('authentication', (ctx) => {
+      authAttempts += 1;
+      ctx.accept();
+    });
+    client.on('ready', () => {
+      client.on('session', (accept) => {
+        const s = accept();
+        s.on('pty', (ok) => ok());
+        s.on('shell', (acceptShell) => {
+          const sh = acceptShell();
+          let awaitingEnablePw = false;
+          let lineBuf = '';
+          sh.write('CoreSW# ');
+          sh.on('data', (d) => {
+            const chunk = d.toString('utf8');
+            if (chunk.includes('slowping')) {
+              sh.write('Sending 2 ICMP Echos...\r\n');
+              setTimeout(() => {
+                sh.write('Success rate is 100 percent (2/2)\r\nCoreSW# ');
+              }, 1500);
+              return;
+            }
+            for (const ch of chunk) {
+              if (ch === '\r' || ch === '\n') {
+                const cmd = lineBuf.trim();
+                lineBuf = '';
+                if (awaitingEnablePw) {
+                  awaitingEnablePw = false;
+                  sh.write('\r\nCoreSW# ');
+                } else if (cmd === 'enable') {
+                  awaitingEnablePw = true;
+                  sh.write('\r\nPassword: ');
+                } else {
+                  sh.write('\r\nCoreSW# ');
+                }
+              } else {
+                lineBuf += ch;
+                if (!awaitingEnablePw) sh.write(ch);
+              }
+            }
+          });
+        });
+      });
+    });
+  });
+  await new Promise((r) => sshServer.listen(0, '127.0.0.1', r));
+  const sshPort = sshServer.address().port;
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-v26-'));
+  const hk = new HostKeyStore({ auditDir: tmpDir });
+  const { httpServer } = createProxyServer({
+    secret: SECRET, auditDir: tmpDir, recordTranscripts: true, hostKeys: hk, strictHostKey: false, allowShareRw: true,
+  });
+  await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
+  const proxyPort = httpServer.address().port;
+  t.after(() => {
+    httpServer.closeAllConnections?.(); httpServer.close();
+    sshServer.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  // 4. Malformed WS frame on rejected watch socket must NOT crash proxy.
+  const net = await import('node:net');
+  const now = Math.floor(Date.now() / 1000);
+  const badWatchTok = signTicket({
+    typ: 'watch', mode: 'watch', jti: 'jti-badwatch-v26-1', uid: 1, user: 'admin',
+    watch_session_id: '00000000-0000-4000-8000-000000000000',
+    iat: now, exp: now + 30,
+  }, SECRET);
+  await new Promise((resolve) => {
+    const sock = net.connect(proxyPort, '127.0.0.1', () => {
+      const wsKey = crypto.randomBytes(16).toString('base64');
+      sock.write(
+        `GET /plugin/webssh/ws?ticket=${encodeURIComponent(badWatchTok)} HTTP/1.1\r\n` +
+        'Host: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
+        `Sec-WebSocket-Key: ${wsKey}\r\nSec-WebSocket-Version: 13\r\n\r\n`
+      );
+      sock.write(Buffer.from([0xff, 0x80, 0x00, 0x00, 0x00, 0x00]));
+      setTimeout(() => { sock.destroy(); resolve(); }, 100);
+    });
+    sock.on('error', () => resolve());
+  });
+  assert.equal((await fetch(`http://127.0.0.1:${proxyPort}/healthz`)).status, 200, 'proxy must survive malformed WS frame on rejected socket');
+
+  // 5. Bulk /internal/exec refuses unknown host key BEFORE sending credentials when allowTofu is not true.
+  const beforeAuth = authAttempts;
+  const untrustedBulk = await (await fetch(`http://127.0.0.1:${proxyPort}/internal/exec`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-WebSSH-Secret': SECRET },
+    body: JSON.stringify({ host: '127.0.0.1', port: sshPort, username: 'admin', password: 'secret', command: 'show version' }),
+  })).json();
+  assert.equal(untrustedBulk.ok, false);
+  assert.match(untrustedBulk.stderr || '', /Host key/i);
+  assert.equal(authAttempts, beforeAuth, 'Bulk must abort unknown host key before sending credentials');
+
+  // 6. Bulk /internal/exec enforces cmd_policy before connecting.
+  const policyBlockedBulk = await (await fetch(`http://127.0.0.1:${proxyPort}/internal/exec`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-WebSSH-Secret': SECRET },
+    body: JSON.stringify({
+      host: '127.0.0.1', port: sshPort, username: 'admin', password: 'secret', allowTofu: true,
+      command: 'show clock ; reload', cmd_policy: { role: 'readonly', allow: '^show\\b' },
+    }),
+  })).json();
+  assert.equal(policyBlockedBulk.ok, false);
+  assert.match(policyBlockedBulk.stderr || '', /policy/i);
+
+  // 7. Bulk shell mode survives 1.5s mid-output pause (slow ping/show tech) and records reason in audit.jsonl.
+  const slowShellRes = await (await fetch(`http://127.0.0.1:${proxyPort}/internal/exec`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-WebSSH-Secret': SECRET },
+    body: JSON.stringify({
+      host: '127.0.0.1', port: sshPort, username: 'admin', password: 'secret', allowTofu: true,
+      mode: 'shell', command: 'slowping', timeoutMs: 8000, actor: 'admin', uid: 1, hostname: 'coresw', reason: 'CHG-2601',
+    }),
+  })).json();
+  assert.equal(slowShellRes.ok, true);
+  assert.match(slowShellRes.stdout, /Success rate is 100 percent/, 'slow shell command must not truncate at 1.2s');
+  const bulkAudit = fs.readFileSync(path.join(tmpDir, 'audit.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.ok(bulkAudit.some((r) => r.event === 'bulk_exec' && r.reason === 'CHG-2601'), 'bulk_exec audit must include reason');
+
+  // 8. RW collaborator non-echoed enable password must NEVER appear in .log or .cast transcripts.
+  const ownerTok = signTicket({
+    typ: 'ssh', jti: 'jti-owner-v26-1', uid: 1, user: 'paul', device_id: 5,
+    hostname: 'coresw', host: '127.0.0.1', port: sshPort, legacy: false,
+    iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 30,
+  }, SECRET);
+  const ownerWs = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(ownerTok)}`);
+  let ownerSid = '';
+  await new Promise((resolve) => {
+    ownerWs.on('message', (raw) => {
+      const m = JSON.parse(raw.toString('utf8'));
+      if (m.type === 'ready') {
+        ownerSid = m.session_id;
+        ownerWs.send(JSON.stringify({ type: 'auth', username: 'admin', password: 'secret', cols: 80, rows: 24 }));
+      } else if (m.type === 'connected') {
+        resolve();
+      }
+    });
+  });
+
+  const collabTok = signTicket({
+    typ: 'collab', mode: 'collab', jti: 'jti-collab-v26-1', uid: 2, user: 'alice',
+    collab_session_id: ownerSid, access: 'rw',
+    iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 30,
+  }, SECRET);
+  const collabWs = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(collabTok)}`);
+  const collabJoined = new Promise((resolve) => {
+    collabWs.on('message', (raw) => {
+      const m = JSON.parse(raw.toString('utf8'));
+      if (m.type === 'collab_joined') resolve();
+    });
+  });
+  ownerWs.on('message', (raw) => {
+    const m = JSON.parse(raw.toString('utf8'));
+    if (m.type === 'collab_request') {
+      ownerWs.send(JSON.stringify({ type: 'collab_decision', req_id: m.req_id, approve: true }));
+    }
+  });
+  await collabJoined;
+  collabWs.send(JSON.stringify({ type: 'input', data: 'enable\r' }));
+  await new Promise((r) => setTimeout(r, 80));
+  collabWs.send(JSON.stringify({ type: 'input', data: 'SuperSecretEnablePass99!\r' }));
+  await new Promise((r) => setTimeout(r, 120));
+  collabWs.close();
+  ownerWs.close();
+  await new Promise((r) => setTimeout(r, 120));
+
+  const txLog = fs.readFileSync(path.join(tmpDir, 'transcripts', `${ownerSid}.log`), 'utf8');
+  const txCast = fs.readFileSync(path.join(tmpDir, 'transcripts', `${ownerSid}.cast`), 'utf8');
+  assert.ok(!txLog.includes('SuperSecretEnablePass99!'), 'non-echoed RW collaborator password must never appear in .log');
+  assert.ok(!txCast.includes('SuperSecretEnablePass99!'), 'non-echoed RW collaborator password must never appear in .cast');
 });

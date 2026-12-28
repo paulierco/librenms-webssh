@@ -120,6 +120,7 @@ final class WebSshBulkController
             'savedKeys' => config('webssh.allow_saved_keys', true) ? $vault->listForUser($user) : [],
             'jumpHosts' => $jumps->allForUser($user),
             'allowLegacyCrypto' => (bool) config('webssh.allow_legacy_crypto', false),
+            'canTrustHostKey' => WebSshPolicy::allows($user, 'trust_hostkey'),
             'maxDevices' => self::MAX_DEVICES,
         ]);
     }
@@ -252,6 +253,13 @@ final class WebSshBulkController
                 'sensitive_devices' => $sensitiveBlocked,
             ], 403);
         }
+        $reason = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', (string) $request->input('reason', '')));
+        if (strlen($reason) > 120) {
+            $reason = substr($reason, 0, 120);
+        }
+        $allowTofu = WebSshPolicy::allows($user, 'trust_hostkey')
+            && filter_var($request->input('allow_tofu', false), FILTER_VALIDATE_BOOLEAN);
+
         if ($sensitiveDevs !== []) {
             if (config('webssh.require_second_person', false)) {
                 $wantBg = filter_var($request->input('break_glass', false), FILTER_VALIDATE_BOOLEAN);
@@ -262,11 +270,11 @@ final class WebSshBulkController
                         'sensitive_device' => true,
                     ], 422);
                 }
+                $reason = substr('[BULK BREAK-GLASS] '.$bgReason, 0, 120);
                 foreach ($sensitiveDevs as $sDev) {
-                    ChangeApprovalStore::notifyBreakGlass($sDev, $user, '[BULK BREAK-GLASS] '.$bgReason);
+                    ChangeApprovalStore::notifyBreakGlass($sDev, $user, $reason);
                 }
             } else {
-                $reason = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', (string) $request->input('reason', '')));
                 if (! ChangeApprovalStore::reasonMatchesPattern($reason)) {
                     return response()->json([
                         'error' => 'Sensitive-group device(s) selected. Provide a reason matching '.config('webssh.sensitive_reason_pattern', '^CHG-\d+').'.',
@@ -276,14 +284,46 @@ final class WebSshBulkController
             }
         }
 
-        // Execute in bounded parallel batches (default 10 x 15s) to stay safely under 60s PHP-FPM/Nginx timeouts.
+        // Run first device as a canary before parallel batches to prevent RADIUS/TACACS+ account lockouts.
         $concurrency = max(1, min(20, (int) config('webssh.bulk_concurrency', 10)));
         $bulkTimeout = max(5, min(30, (int) config('webssh.bulk_timeout_seconds', 15)));
         $proxyTimeoutMs = max(3000, ($bulkTimeout - 2) * 1000);
         $cmdSummary = substr(str_replace("\n", '; ', $command), 0, 120);
         $actorName = (string) ($user->username ?? 'user');
         $actorUid = (int) ($user->user_id ?? $user->id ?? 0);
-        foreach (array_chunk($jobs, $concurrency) as $batch) {
+        $abortedReason = null;
+
+        $batches = [];
+        if ($jobs !== []) {
+            $batches[] = [$jobs[0]];
+            if (count($jobs) > 1) {
+                foreach (array_chunk(array_slice($jobs, 1), $concurrency) as $chunk) {
+                    $batches[] = $chunk;
+                }
+            }
+        }
+
+        foreach ($batches as $batchIdx => $batch) {
+            if ($abortedReason !== null) {
+                foreach ($batch as $job) {
+                    $dev = $job['device'];
+                    $target = $job['target'];
+                    $results[] = [
+                        'device_id' => (int) $dev->device_id,
+                        'hostname' => (string) $dev->hostname,
+                        'host' => $target['host'].':'.$target['port'],
+                        'ok' => false,
+                        'status' => 'aborted',
+                        'exit_code' => null,
+                        'stdout' => '',
+                        'stderr' => $abortedReason,
+                        'skipped' => true,
+                        'truncated' => false,
+                        'duration_ms' => 0,
+                    ];
+                }
+                continue;
+            }
             $responses = Http::pool(static function (Pool $pool) use (
                 $batch,
                 $proxyUrl,
@@ -296,6 +336,9 @@ final class WebSshBulkController
                 $batchJti,
                 $passphrase,
                 $command,
+                $cmdPolicy,
+                $allowTofu,
+                $reason,
                 $jumpClaim,
                 $execMode,
                 $autoDisablePaging,
@@ -325,6 +368,9 @@ final class WebSshBulkController
                             'jti' => $batchJti,
                             'passphrase' => $passphrase,
                             'command' => $command,
+                            'cmd_policy' => $cmdPolicy,
+                            'allowTofu' => $allowTofu,
+                            'reason' => $reason,
                             'timeoutMs' => $proxyTimeoutMs,
                             'jump' => $jumpClaim,
                             'jumpAuth' => ['sameAsTarget' => true],
@@ -375,14 +421,19 @@ final class WebSshBulkController
 
                 $results[] = $row;
 
-                // Log Eventlog AFTER execution with actual outcome.
+                if ($batchIdx === 0 && ! $row['ok'] && count($jobs) > 1 && self::isAuthFailureMessage($row['stderr'])) {
+                    $abortedReason = 'Aborted remaining '.(count($jobs) - 1).' device(s) after authentication failure on canary device '.$row['hostname'].' (TACACS+/RADIUS lockout protection).';
+                }
+
+                // Log Eventlog AFTER execution with actual outcome + reason.
                 if (config('webssh.eventlog_enabled', true) && class_exists(Eventlog::class)) {
                     try {
                         $outcome = $row['ok']
                             ? 'succeeded'
                             : ('failed'.($row['exit_code'] !== null ? ' (exit '.$row['exit_code'].')' : ''));
+                        $reasonPart = $reason !== '' ? ' [Reason: '.$reason.']' : '';
                         Eventlog::log(
-                            'WebSSH bulk command by '.$actorName.' '.$outcome.': '.$cmdSummary,
+                            'WebSSH bulk command by '.$actorName.' '.$outcome.$reasonPart.': '.$cmdSummary,
                             $dev,
                             'webssh'
                         );
@@ -393,7 +444,8 @@ final class WebSshBulkController
         }
 
         return response()->json([
-            'ok' => true,
+            'ok' => $abortedReason === null,
+            'aborted_reason' => $abortedReason,
             'concurrency' => $concurrency,
             'timeout_seconds' => $bulkTimeout,
             'results' => $results,
@@ -482,14 +534,15 @@ final class WebSshBulkController
         }
 
         $targets = [];
+        $targetDevices = [];
         $sensitiveBlocked = [];
-        $hasSensitive = false;
+        $sensitiveDevs = [];
         foreach (Device::query()->whereIn('device_id', $deviceIds)->where('disabled', 0)->orderBy('hostname')->get() as $dev) {
             if (! Gate::allows('view', $dev)) {
                 continue;
             }
             if (ChangeApprovalStore::isSensitiveDevice($dev)) {
-                $hasSensitive = true;
+                $sensitiveDevs[] = $dev;
                 if (! WebSshPolicy::allows($user, 'bulk.sensitive')) {
                     $sensitiveBlocked[] = (string) $dev->hostname;
                     continue;
@@ -499,6 +552,7 @@ final class WebSshBulkController
             if ($t === null) {
                 continue;
             }
+            $targetDevices[] = $dev;
             $targets[] = [
                 'device_id' => (int) $dev->device_id,
                 'hostname' => (string) $dev->hostname,
@@ -515,7 +569,14 @@ final class WebSshBulkController
                 'sensitive_devices' => $sensitiveBlocked,
             ], 403);
         }
-        if ($hasSensitive) {
+        $reason = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', (string) $request->input('reason', '')));
+        if (strlen($reason) > 120) {
+            $reason = substr($reason, 0, 120);
+        }
+        $allowTofu = WebSshPolicy::allows($user, 'trust_hostkey')
+            && filter_var($request->input('allow_tofu', false), FILTER_VALIDATE_BOOLEAN);
+
+        if ($sensitiveDevs !== []) {
             if (config('webssh.require_second_person', false)) {
                 $wantBg = filter_var($request->input('break_glass', false), FILTER_VALIDATE_BOOLEAN);
                 $bgReason = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', (string) $request->input('break_glass_reason', '')));
@@ -525,8 +586,11 @@ final class WebSshBulkController
                         'sensitive_device' => true,
                     ], 422);
                 }
+                $reason = substr('[BULK BREAK-GLASS] '.$bgReason, 0, 120);
+                foreach ($sensitiveDevs as $sDev) {
+                    ChangeApprovalStore::notifyBreakGlass($sDev, $user, $reason);
+                }
             } else {
-                $reason = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', (string) $request->input('reason', '')));
                 if (! ChangeApprovalStore::reasonMatchesPattern($reason)) {
                     return response()->json([
                         'error' => 'Sensitive-group device(s) selected. Provide a reason matching '.config('webssh.sensitive_reason_pattern', '^CHG-\d+').'.',
@@ -543,13 +607,14 @@ final class WebSshBulkController
         $bulkTimeout = max(5, min(30, (int) config('webssh.bulk_timeout_seconds', 15)));
         $proxyUrl = (string) config('webssh.proxy_internal_url', 'http://127.0.0.1:8765');
         $internalToken = TicketSigner::internalToken();
+        $actorName = (string) ($user->username ?? 'user');
 
         try {
             $resp = Http::timeout(6)
                 ->withHeaders(['X-WebSSH-Internal-Token' => $internalToken])
                 ->post($proxyUrl.'/internal/bulk/jobs', [
                     'uid' => (int) ($user->user_id ?? $user->id ?? 0),
-                    'actor' => (string) ($user->username ?? 'user'),
+                    'actor' => $actorName,
                     'username' => $username,
                     'password' => $password,
                     'privateKey' => $privateKey,
@@ -557,6 +622,9 @@ final class WebSshBulkController
                     'jti' => $batchJti,
                     'passphrase' => $passphrase,
                     'command' => $command,
+                    'cmd_policy' => $cmdPolicy,
+                    'allowTofu' => $allowTofu,
+                    'reason' => $reason,
                     'mode' => $execMode,
                     'jump' => $jumpClaim,
                     'jumpAuth' => ['sameAsTarget' => true],
@@ -566,6 +634,21 @@ final class WebSshBulkController
                 ]);
             if (! $resp->successful()) {
                 return response()->json(['error' => 'Proxy failed to start bulk job (HTTP '.$resp->status().').'], 502);
+            }
+
+            if (config('webssh.eventlog_enabled', true) && class_exists(Eventlog::class)) {
+                $cmdSummary = substr(str_replace("\n", '; ', $command), 0, 120);
+                $reasonPart = $reason !== '' ? ' [Reason: '.$reason.']' : '';
+                foreach ($targetDevices as $dev) {
+                    try {
+                        Eventlog::log(
+                            'WebSSH bulk job started by '.$actorName.$reasonPart.': '.$cmdSummary,
+                            $dev,
+                            'webssh'
+                        );
+                    } catch (Throwable) {
+                    }
+                }
             }
 
             return response()->json($resp->json(), 202);
@@ -670,5 +753,10 @@ final class WebSshBulkController
         } catch (Throwable) {
             return response()->json(['error' => 'Unable to save snapshot.'], 502);
         }
+    }
+
+    public static function isAuthFailureMessage(string $stderr): bool
+    {
+        return preg_match('/all configured authentication methods failed|authentication failed|permission denied|access denied|bad password|invalid credentials|interactive mfa\/otp/i', $stderr) === 1;
     }
 }

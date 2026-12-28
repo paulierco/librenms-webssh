@@ -54,6 +54,8 @@ final class WebSshAuditController
             'search' => $filter,
             'eventFilter' => $eventFilter,
             'isAdmin' => AccessGuard::isAdmin($request->user()),
+            'canWatch' => WebSshPolicy::allows($request->user(), 'watch'),
+            'canKill' => WebSshPolicy::allows($request->user(), 'kill'),
         ]);
     }
 

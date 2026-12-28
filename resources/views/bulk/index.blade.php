@@ -90,7 +90,9 @@
 
                         <div data-bulk-key hidden style="margin-bottom:10px">
                             <textarea id="wssh-bulk-privkey" class="form-control input-sm" rows="3" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
-                            <input id="wssh-bulk-passphrase" type="password" class="form-control input-sm" placeholder="Key passphrase (optional)" style="margin-top:6px;max-width:240px">
+                        </div>
+                        <div data-bulk-passphrase hidden style="margin-bottom:10px">
+                            <input id="wssh-bulk-passphrase" type="password" class="form-control input-sm" placeholder="Key passphrase (optional)" style="max-width:240px">
                         </div>
 
                         <div style="margin-bottom:10px">
@@ -121,6 +123,11 @@
                             @if($allowLegacyCrypto)
                                 <label style="font-size:12px;font-weight:normal;margin:0">
                                     <input id="wssh-bulk-legacy" type="checkbox" checked> Legacy switch crypto
+                                </label>
+                            @endif
+                            @if(!empty($canTrustHostKey))
+                                <label style="font-size:12px;font-weight:normal;margin:0" title="By default, Bulk Runner refuses unknown SSH host keys before sending credentials. Check only if you explicitly want to trust first-contact host keys.">
+                                    <input id="wssh-bulk-allow-tofu" type="checkbox"> Trust unknown host keys (TOFU)
                                 </label>
                             @endif
                             <button type="submit" id="wssh-bulk-run-btn" class="btn btn-primary btn-sm"><i class="fa fa-play"></i> Run on selected devices</button>
@@ -158,6 +165,7 @@
     const pwWrap = root.querySelector('[data-bulk-pw]');
     const savedWrap = root.querySelector('[data-bulk-saved]');
     const keyWrap = root.querySelector('[data-bulk-key]');
+    const passWrap = root.querySelector('[data-bulk-passphrase]');
     const selCountEl = document.getElementById('wssh-bulk-sel-count');
     const resultsEl = document.getElementById('wssh-bulk-results');
     const exportBtn = document.getElementById('wssh-bulk-export');
@@ -177,6 +185,7 @@
         if (pwWrap) pwWrap.hidden = m !== 'password';
         if (savedWrap) savedWrap.hidden = m !== 'saved_key';
         if (keyWrap) keyWrap.hidden = m !== 'key';
+        if (passWrap) passWrap.hidden = m !== 'key' && m !== 'saved_key';
     });
 
     document.getElementById('wssh-bulk-devices')?.addEventListener('change', updateCount);
@@ -383,9 +392,10 @@
                     password: mode === 'password' ? document.getElementById('wssh-bulk-pass').value : '',
                     saved_key_id: mode === 'saved_key' ? (document.getElementById('wssh-bulk-saved-key')?.value || '') : '',
                     private_key: mode === 'key' ? (document.getElementById('wssh-bulk-privkey')?.value || '').trim() : '',
-                    passphrase: mode === 'key' ? (document.getElementById('wssh-bulk-passphrase')?.value || '') : '',
+                    passphrase: (mode === 'key' || mode === 'saved_key') ? (document.getElementById('wssh-bulk-passphrase')?.value || '') : '',
                     jump_id: document.getElementById('wssh-bulk-jump')?.value || '',
                     legacy: document.getElementById('wssh-bulk-legacy')?.checked ?? false,
+                    allow_tofu: document.getElementById('wssh-bulk-allow-tofu')?.checked ?? false,
                     exec_mode: document.getElementById('wssh-bulk-mode')?.value || 'auto',
                     auto_disable_paging: document.getElementById('wssh-bulk-autopaging')?.checked ?? true,
                 }),
@@ -436,7 +446,11 @@
                         pollTimer = null;
                         if (cancelBtn) cancelBtn.hidden = true;
                         runBtn.disabled = false;
-                        const label = job.status === 'cancelled' ? 'Cancelled' : 'Done';
+                        if (job.aborted_reason && errEl) {
+                            errEl.textContent = job.aborted_reason;
+                            errEl.hidden = false;
+                        }
+                        const label = job.status === 'cancelled' ? 'Cancelled' : (job.status === 'aborted' ? 'Aborted' : 'Done');
                         if (statusEl) statusEl.textContent = label + ': ' + okCount + '/' + lastResults.length + ' succeeded.';
                     }
                 } catch (_) {

@@ -3,9 +3,17 @@ import crypto from 'node:crypto';
 const DEFAULT_RETENTION_MS = 4 * 60 * 60 * 1000;
 const MAX_JOBS = 100;
 
+export function isAuthFailureError(stderr) {
+  const s = String(stderr || '');
+  if (!s) return false;
+  return /(all configured authentication methods failed|authentication failed|permission denied|access denied|bad password|invalid credentials|interactive mfa\/otp)/i.test(s);
+}
+
 /**
  * In-memory bounded background Bulk Command job manager (Issue #3).
  * Works on any LibreNMS deployment with zero Laravel queue worker setup.
+ * Executes the first target as a canary before fanning out so a mistyped
+ * password aborts immediately instead of locking RADIUS/TACACS+ accounts.
  */
 export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 10, retentionMs = DEFAULT_RETENTION_MS }) {
   /** @type {Map<string, any>} */
@@ -58,7 +66,9 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
       uid: Number(payload.uid || 0),
       actor: String(payload.actor || 'internal'),
       command: String(payload.command || ''),
+      reason: payload.reason ? String(payload.reason).slice(0, 120) : null,
       status: targets.length === 0 ? 'done' : 'running',
+      aborted_reason: null,
       cancelled: false,
       total: targets.length,
       completed: 0,
@@ -69,96 +79,143 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
     };
     jobs.set(jobId, job);
 
+    const runTarget = async (t) => {
+      await acquireSlot();
+      if (job.cancelled) {
+        releaseSlot();
+        return null;
+      }
+      metrics?.incBulk();
+      let row;
+      try {
+        const res = await execFn({
+          ...t,
+          username: payload.username,
+          password: payload.password,
+          privateKey: payload.privateKey,
+          sealedKey: payload.sealedKey,
+          jti: payload.jti,
+          passphrase: payload.passphrase,
+          command: payload.command,
+          cmd_policy: payload.cmd_policy || null,
+          allowTofu: Boolean(payload.allowTofu),
+          mode: payload.mode || 'auto',
+          jump: payload.jump || null,
+          jumpAuth: payload.jumpAuth || { sameAsTarget: true },
+          timeoutMs: payload.timeoutMs || 15000,
+        });
+        row = {
+          device_id: Number(t.device_id || 0),
+          hostname: String(t.hostname || t.host || ''),
+          host: `${t.host}:${Number(t.port || 22)}`,
+          os: String(t.os || ''),
+          ok: Boolean(res.ok),
+          status: res.status || (res.ok ? 'ok' : 'error'),
+          exit_code: res.exit_code ?? null,
+          stdout: String(res.stdout || ''),
+          stderr: String(res.stderr || ''),
+          truncated: Boolean(res.truncated),
+          duration_ms: Number(res.duration_ms || 0),
+          exec_mode: res.exec_mode || String(payload.mode || 'auto'),
+        };
+      } catch (err) {
+        row = {
+          device_id: Number(t.device_id || 0),
+          hostname: String(t.hostname || t.host || ''),
+          host: `${t.host}:${Number(t.port || 22)}`,
+          os: String(t.os || ''),
+          ok: false,
+          status: 'error',
+          exit_code: null,
+          stdout: '',
+          stderr: err instanceof Error ? err.message : 'Execution error',
+          truncated: false,
+          duration_ms: 0,
+        };
+      } finally {
+        releaseSlot();
+      }
+      audit?.record({
+        event: 'bulk_exec',
+        job_id: jobId,
+        uid: job.uid,
+        user: job.actor,
+        ssh_user: String(payload.username || ''),
+        device_id: row.device_id,
+        hostname: row.hostname,
+        host: String(t.host || ''),
+        port: Number(t.port || 22),
+        reason: job.reason,
+        command: job.command,
+        exec_mode: row.exec_mode || String(payload.mode || 'auto'),
+        ok: row.ok,
+        exit_code: row.exit_code,
+        truncated: row.truncated,
+        duration_ms: row.duration_ms,
+        stdout_bytes: Buffer.byteLength(row.stdout, 'utf8'),
+        stdout_sha256: crypto.createHash('sha256').update(row.stdout, 'utf8').digest('hex'),
+        stderr_sha256: crypto.createHash('sha256').update(row.stderr, 'utf8').digest('hex'),
+        at: new Date().toISOString(),
+      });
+      job.results.push(row);
+      job.completed += 1;
+      return row;
+    };
+
     if (targets.length > 0) {
-      let nextIdx = 0;
-      const worker = async () => {
-        while (nextIdx < targets.length && !job.cancelled) {
-          const t = targets[nextIdx++];
-          await acquireSlot();
-          if (job.cancelled) {
-            releaseSlot();
-            break;
-          }
-          metrics?.incBulk();
-          let row;
-          try {
-            const res = await execFn({
-              ...t,
-              username: payload.username,
-              password: payload.password,
-              privateKey: payload.privateKey,
-              sealedKey: payload.sealedKey,
-              jti: payload.jti,
-              passphrase: payload.passphrase,
-              command: payload.command,
-              mode: payload.mode || 'auto',
-              jump: payload.jump || null,
-              jumpAuth: payload.jumpAuth || { sameAsTarget: true },
-              timeoutMs: payload.timeoutMs || 15000,
-            });
-            row = {
-              device_id: Number(t.device_id || 0),
-              hostname: String(t.hostname || t.host || ''),
-              host: `${t.host}:${Number(t.port || 22)}`,
-              os: String(t.os || ''),
-              ok: Boolean(res.ok),
-              status: res.status || (res.ok ? 'ok' : 'error'),
-              exit_code: res.exit_code ?? null,
-              stdout: String(res.stdout || ''),
-              stderr: String(res.stderr || ''),
-              truncated: Boolean(res.truncated),
-              duration_ms: Number(res.duration_ms || 0),
-              exec_mode: res.exec_mode || String(payload.mode || 'auto'),
-            };
-          } catch (err) {
-            row = {
+      (async () => {
+        const canary = await runTarget(targets[0]);
+        if (job.cancelled || !canary) {
+          job.status = 'cancelled';
+          job.finished_at = new Date().toISOString();
+          job.finishedMs = Date.now();
+          return;
+        }
+        if (!canary.ok && targets.length > 1 && payload.skipCanary !== true && isAuthFailureError(canary.stderr)) {
+          const abortMsg = `Aborted remaining ${targets.length - 1} device(s) after authentication failure on canary device ${canary.hostname} (TACACS+/RADIUS lockout protection).`;
+          job.aborted_reason = abortMsg;
+          for (let i = 1; i < targets.length; i += 1) {
+            const t = targets[i];
+            job.results.push({
               device_id: Number(t.device_id || 0),
               hostname: String(t.hostname || t.host || ''),
               host: `${t.host}:${Number(t.port || 22)}`,
               os: String(t.os || ''),
               ok: false,
-              status: 'error',
+              status: 'aborted',
               exit_code: null,
               stdout: '',
-              stderr: err instanceof Error ? err.message : 'Execution error',
+              stderr: abortMsg,
+              skipped: true,
               truncated: false,
               duration_ms: 0,
-            };
-          } finally {
-            releaseSlot();
+              exec_mode: String(payload.mode || 'auto'),
+            });
+            job.completed += 1;
           }
-          audit?.record({
-            event: 'bulk_exec',
-            job_id: jobId,
-            uid: job.uid,
-            user: job.actor,
-            ssh_user: String(payload.username || ''),
-            device_id: row.device_id,
-            hostname: row.hostname,
-            host: String(t.host || ''),
-            port: Number(t.port || 22),
-            command: job.command,
-            exec_mode: row.exec_mode || String(payload.mode || 'auto'),
-            ok: row.ok,
-            exit_code: row.exit_code,
-            truncated: row.truncated,
-            duration_ms: row.duration_ms,
-            stdout_bytes: Buffer.byteLength(row.stdout, 'utf8'),
-            stdout_sha256: crypto.createHash('sha256').update(row.stdout, 'utf8').digest('hex'),
-            stderr_sha256: crypto.createHash('sha256').update(row.stderr, 'utf8').digest('hex'),
-            at: new Date().toISOString(),
-          });
-          job.results.push(row);
-          job.completed += 1;
+          job.status = 'aborted';
+          job.finished_at = new Date().toISOString();
+          job.finishedMs = Date.now();
+          return;
         }
-      };
 
-      const workers = Array.from({ length: Math.min(concurrency, targets.length) }, () => worker());
-      Promise.allSettled(workers).then(() => {
+        if (targets.length > 1) {
+          let nextIdx = 1;
+          const worker = async () => {
+            while (nextIdx < targets.length && !job.cancelled) {
+              const t = targets[nextIdx++];
+              await runTarget(t);
+            }
+          };
+          const remaining = targets.length - 1;
+          const workers = Array.from({ length: Math.min(concurrency, remaining) }, () => worker());
+          await Promise.allSettled(workers);
+        }
+
         job.status = job.cancelled ? 'cancelled' : 'done';
         job.finished_at = new Date().toISOString();
         job.finishedMs = Date.now();
-      });
+      })();
     }
 
     return snapshot(job);
@@ -170,7 +227,9 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
       uid: job.uid,
       actor: job.actor,
       command: job.command,
+      reason: job.reason,
       status: job.status,
+      aborted_reason: job.aborted_reason,
       total: job.total,
       completed: job.completed,
       results: job.results,
