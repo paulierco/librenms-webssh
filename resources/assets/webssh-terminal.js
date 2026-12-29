@@ -28,7 +28,7 @@
         } catch (_) {}
     }
 
-    const SECRET_PROMPT_RE = /\b(?:password|passcode|passphrase|secret|pin|otp|token|verification\s+code)\b[^\r\n]*:\s*$/i;
+    const SECRET_PROMPT_RE = /(?:\b(?:password|passcode|passphrase|secret|pin|otp|token|verification\s+code)\b[^\r\n]*:|(?:^|\s)password\s*>)\s*$/i;
 
     function stripTerminalEscapes(str) {
         return String(str || '')

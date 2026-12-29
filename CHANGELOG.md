@@ -2,12 +2,16 @@
 
 ## v0.30.1
 
-### Security
+### Security & Reliability
 - Command policies can no longer be bypassed by typing text that looks like a password prompt.
 - Command policies now check the whole command line when an owner and a collaborator type on it together.
-- Scanning a host no longer re-trusts a host key that an administrator rejected.
+- Scanning a host no longer re-trusts a host key that an administrator rejected (returns HTTP `409` across both proxy scan and `ssh-keyscan` fallback).
 - The browser warning for dangerous commands stays active after typing text that looks like a password prompt.
 - Possible passwords in blocked input are hidden in the audit log.
+- Bulk commands (`/internal/bulk/jobs` and `/internal/exec`) now write `bulk_start` before each device and record `bulk_exec` with `proxy_shutdown` (in-progress) or `aborted` (waiting) on `SIGTERM`/`SIGINT` within the 5-second shutdown window, including `reason` and `break_glass`; `bulk_start` is included in the `bulk_exec` filter in `AuditLogReader` and `AuditDbStore`.
+- RouterOS v7 slash-separated paths (`/snmp/community/add`, `/snmp/community/set`), `/snmp/community` section headers, and `[admin@R] /snmp/community>` prompts are now redacted in both proxy transcripts and PHP diagnostic snapshots without affecting other sections such as `[admin@R] /interface/bridge> add name=bridge1`.
+- Secret-prompt detection now recognizes `new password>` and `repeat new password>` prompts alongside `secret` prompts in both proxy and browser (`tests/fixtures/secret-prompts.json`).
+- Quick Connect sensitive-device DNS caching now uses Laravel's `Cache` facade (60-second TTL, skipping empty results and falling back to direct resolution when cache is unavailable) so it persists across PHP-FPM requests.
 
 ## v0.30.0
 

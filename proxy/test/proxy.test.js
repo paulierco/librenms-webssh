@@ -10,8 +10,25 @@ import { AuditLogger, redactSecrets, stripAnsi } from '../src/audit.js';
 import { createBulkJobManager } from '../src/bulk-jobs.js';
 import { HostKeyStore } from '../src/hostkeys.js';
 import { createProxyServer } from '../src/server.js';
-import { classifySshError, compileCommandPolicy, evaluateCommandPolicy, filterPolicyInput, isReadOnlyCommand, isSimplePasswordPrompt, scanHostKeys } from '../src/ssh-bridge.js';
+import { classifySshError, compileCommandPolicy, evaluateCommandPolicy, filterPolicyInput, isReadOnlyCommand, isSecretPrompt, isSimplePasswordPrompt, scanHostKeys } from '../src/ssh-bridge.js';
 import { ReplayGuard, signTicket, unsealKey, verifyTicket } from '../src/ticket.js';
+
+/** Poll a predicate up to timeoutMs (default 5s) instead of relying on fixed sleeps. */
+async function waitForCondition(predicate, timeoutMs = 5000, intervalMs = 15, desc = 'condition') {
+  const deadline = Date.now() + timeoutMs;
+  let lastErr = null;
+  while (Date.now() < deadline) {
+    try {
+      const val = await predicate();
+      if (val) return val;
+      lastErr = null;
+    } catch (err) {
+      lastErr = err;
+    }
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+  throw lastErr || new Error(`Timed out after ${timeoutMs}ms waiting for ${desc}`);
+}
 
 const { Server: RawSshServer } = ssh2;
 
@@ -3880,4 +3897,163 @@ test('v0.30.1: scanning or seeding a host never re-trusts a rejected key', async
   assert.equal((await post('approve', { key, fingerprint: fp })).status, 200);
   assert.equal(row().fingerprint, fp);
   assert.equal((await post('scan', { host: '127.0.0.1', port })).status, 200);
+});
+
+test('v0.30.1: bulk jobs and /internal/exec write bulk_start and record proxy_shutdown/aborted bulk_exec on SIGTERM with exit 0', async (t) => {
+  const { spawn } = await import('node:child_process');
+  const net = await import('node:net');
+  const { privateKey: hk } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  const startedCmds = [];
+  const fakeSsh = new SshServer({ hostKeys: [hk] }, (client) => {
+    client.on('error', () => {});
+    client.on('authentication', (ctx) => ctx.accept());
+    client.on('ready', () => {
+      client.on('session', (accept) => {
+        const s = accept();
+        s.on('exec', (acceptExec, _reject, info) => {
+          acceptExec();
+          startedCmds.push(info.command);
+        });
+      });
+    });
+  });
+  await new Promise((r) => fakeSsh.listen(0, '127.0.0.1', r));
+  const sshPort = fakeSsh.address().port;
+
+  const freePort = await new Promise((resolve) => {
+    const probe = net.createServer();
+    probe.listen(0, '127.0.0.1', () => {
+      const p = probe.address().port;
+      probe.close(() => resolve(p));
+    });
+  });
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-v301-bulk-'));
+  const child = spawn(process.execPath, [path.resolve(import.meta.dirname, '../src/server.js')], {
+    env: {
+      ...process.env,
+      WEBSSH_BIND: '127.0.0.1',
+      WEBSSH_PORT: String(freePort),
+      WEBSSH_SECRET: SECRET,
+      WEBSSH_ALLOW_UNRESTRICTED_ORIGIN: 'true',
+      WEBSSH_AUDIT_DIR: tmpDir,
+      WEBSSH_RECORD_TRANSCRIPTS: 'false',
+      WEBSSH_STRICT_HOSTKEY: 'false',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  t.after(() => {
+    try { child.kill('SIGKILL'); } catch {}
+    fakeSsh.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('server.js did not start in time')), 5000);
+    child.stdout.on('data', (d) => {
+      if (d.toString('utf8').includes('Listening on')) { clearTimeout(timer); resolve(); }
+    });
+    child.on('exit', (code) => { clearTimeout(timer); reject(new Error(`server.js exited early with ${code}`)); });
+  });
+
+  const startResp = await fetch(`http://127.0.0.1:${freePort}/internal/bulk/jobs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-WebSSH-Internal-Token': SECRET },
+    body: JSON.stringify({
+      uid: 7, actor: 'netops', username: 'ops', password: 'pw',
+      command: 'show slow-running', mode: 'exec', allowTofu: true,
+      reason: 'CHG-301-BULK', break_glass: true, concurrency: 1, timeoutMs: 25000,
+      targets: [
+        { device_id: 101, hostname: 'sw-run-1', host: '127.0.0.1', port: sshPort },
+        { device_id: 102, hostname: 'sw-wait-2', host: '127.0.0.1', port: sshPort },
+        { device_id: 103, hostname: 'sw-wait-3', host: '127.0.0.1', port: sshPort },
+      ],
+    }),
+  });
+  assert.equal(startResp.status, 202);
+  const execFetch = fetch(`http://127.0.0.1:${freePort}/internal/exec`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-WebSSH-Internal-Token': SECRET },
+    body: JSON.stringify({
+      uid: 8, actor: 'execops', username: 'ops', password: 'pw',
+      device_id: 201, hostname: 'sw-exec-1', host: '127.0.0.1', port: sshPort,
+      command: 'show exec-slow', mode: 'exec', allowTofu: true,
+      reason: 'CHG-301-EXEC', break_glass: true, timeoutMs: 25000,
+    }),
+  }).catch(() => null);
+
+  await waitForCondition(
+    () => startedCmds.includes('show slow-running') && startedCmds.includes('show exec-slow'),
+    5000,
+    15,
+    'both bulk job target 1 and /internal/exec reaching device'
+  );
+
+  const exitInfo = await new Promise((resolve) => {
+    const timer = setTimeout(() => { child.kill('SIGKILL'); resolve({ code: -1, signal: 'TIMEOUT' }); }, 6000);
+    child.once('exit', (code, signal) => { clearTimeout(timer); resolve({ code, signal }); });
+    child.kill('SIGTERM');
+  });
+  await execFetch;
+
+  assert.equal(exitInfo.code, 0, `expected exit code 0 on SIGTERM during bulk, got ${JSON.stringify(exitInfo)}`);
+  const recs = fs.readFileSync(path.join(tmpDir, 'audit.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  const start101 = recs.find((r) => r.event === 'bulk_start' && r.device_id === 101);
+  const start201 = recs.find((r) => r.event === 'bulk_start' && r.device_id === 201);
+  assert.ok(start101 && start101.reason === 'CHG-301-BULK' && start101.break_glass === true);
+  assert.ok(start201 && start201.reason === 'CHG-301-EXEC' && start201.break_glass === true);
+  assert.equal(recs.some((r) => r.event === 'bulk_start' && (r.device_id === 102 || r.device_id === 103)), false);
+
+  const exec101 = recs.filter((r) => r.event === 'bulk_exec' && r.device_id === 101);
+  const exec102 = recs.filter((r) => r.event === 'bulk_exec' && r.device_id === 102);
+  const exec103 = recs.filter((r) => r.event === 'bulk_exec' && r.device_id === 103);
+  const exec201 = recs.filter((r) => r.event === 'bulk_exec' && r.device_id === 201);
+  assert.equal(exec101.length, 1);
+  assert.equal(exec101[0].ok, false);
+  assert.equal(exec101[0].status, 'proxy_shutdown');
+  assert.equal(exec101[0].reason, 'CHG-301-BULK');
+  assert.equal(exec101[0].break_glass, true);
+  for (const arr of [exec102, exec103]) {
+    assert.equal(arr.length, 1);
+    assert.equal(arr[0].ok, false);
+    assert.equal(arr[0].status, 'aborted');
+    assert.equal(arr[0].reason, 'CHG-301-BULK');
+    assert.equal(arr[0].break_glass, true);
+  }
+  assert.equal(exec201.length, 1);
+  assert.equal(exec201[0].ok, false);
+  assert.equal(exec201[0].status, 'proxy_shutdown');
+  assert.equal(exec201[0].reason, 'CHG-301-EXEC');
+  assert.equal(exec201[0].break_glass, true);
+});
+
+test('v0.30.1: streaming transcript redacts RouterOS v7 /snmp/community paths and prompts while preserving /interface/bridge', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-v301-ros7-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const audit = new AuditLogger({ auditDir: tmpDir, recordTranscripts: true, redactSecrets: true });
+  const sid = '22222222-3333-4444-8555-666666666666';
+  const tx = audit.createTranscript(sid, { user: 'ops', hostname: 'mt7', host: '10.0.0.7', port: 22, started_at: new Date().toISOString() });
+  tx.write('[admin@R] > /snmp/community/add name=s3cret\r\n');
+  tx.write('/snmp/community/set 0 name=s3cret\r\n');
+  tx.write('[admin@R] /snmp/community> set 0 name=s3cret\r\n');
+  tx.write('[admin@R] /interface/bridge> add name=bridge1\r\n');
+  await tx.close();
+  const log = fs.readFileSync(path.join(tmpDir, 'transcripts', `${sid}.log`), 'utf8');
+  assert.ok(!log.includes('s3cret'), `RouterOS v7 secrets leaked into transcript:\n${log}`);
+  assert.ok(log.includes('[admin@R] /interface/bridge> add name=bridge1'));
+});
+
+test('v0.30.1: shared secret-prompts.json fixture matches identically in proxy and frontend isSecretPrompt()', async () => {
+  const vm = await import('node:vm');
+  const fixture = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, '../../tests/fixtures/secret-prompts.json'), 'utf8'));
+  const termSrc = fs.readFileSync(path.resolve(import.meta.dirname, '../../resources/assets/webssh-terminal.js'), 'utf8');
+  const ctx = { window: {}, document: { addEventListener() {} } };
+  vm.runInNewContext(termSrc, ctx);
+  const feIsSecretPrompt = ctx.window.WebSshTerminal.isSecretPrompt;
+
+  for (const row of fixture) {
+    assert.equal(isSecretPrompt(row.input), row.expected, `proxy isSecretPrompt failed for ${row.name}: ${JSON.stringify(row.input)}`);
+    assert.equal(feIsSecretPrompt(row.input), row.expected, `frontend isSecretPrompt failed for ${row.name}: ${JSON.stringify(row.input)}`);
+  }
 });

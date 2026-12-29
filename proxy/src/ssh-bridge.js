@@ -231,7 +231,7 @@ function extractShellPrompt(text) {
 
 const MAX_POLICY_LINE_LEN = 1024;
 const SECRET_PROMPT_ANSI_RE = /(?:\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bO[A-Za-z]|\x1b[@-Z\\-_])/g;
-const SECRET_PROMPT_RE = /\b(?:password|passcode|passphrase|secret|pin|otp|token|verification\s+code)\b[^\r\n]*:\s*$/i;
+const SECRET_PROMPT_RE = /(?:\b(?:password|passcode|passphrase|secret|pin|otp|token|verification\s+code)\b[^\r\n]*:|(?:^|\s)password\s*>)\s*$/i;
 
 export function updateOutputTail(prevTail, chunk) {
   const clean = String(chunk || '').replace(SECRET_PROMPT_ANSI_RE, '');
@@ -1836,6 +1836,9 @@ export function execSshCommand(params, options = {}) {
     const finish = (result) => {
       if (settled) return;
       settled = true;
+      if (options.signal && onAbort) {
+        try { options.signal.removeEventListener('abort', onAbort); } catch {}
+      }
       if (timer) { clearTimeout(timer); timer = null; }
       if (shellSettleTimer) { clearTimeout(shellSettleTimer); shellSettleTimer = null; }
       if (shellExitTimer) { clearTimeout(shellExitTimer); shellExitTimer = null; }
@@ -1851,6 +1854,17 @@ export function execSshCommand(params, options = {}) {
         duration_ms: Date.now() - started,
       });
     };
+
+    const onAbort = () => {
+      finish({ ok: false, status: 'proxy_shutdown', exit_code: null, stdout, stderr: stderr || 'Proxy shutting down.' });
+    };
+    if (options.signal) {
+      if (options.signal.aborted) {
+        onAbort();
+        return;
+      }
+      options.signal.addEventListener('abort', onAbort, { once: true });
+    }
 
     const bulkPolicy = compileCommandPolicy(params.cmd_policy);
     if (bulkPolicy) {

@@ -50,13 +50,15 @@ export function createProxyServer(options = {}) {
   const hostKeys = options.hostKeys ?? new HostKeyStore({ auditDir });
   const metrics = options.metrics ?? createMetrics();
   const bulkJobs = options.bulkJobs ?? createBulkJobManager({
-    execFn: (params) => execSshCommand(params, { secret, secretPrevious, allowLegacyCrypto, hostKeys, strictHostKey, metrics }),
+    execFn: (params) => execSshCommand(params, { secret, secretPrevious, allowLegacyCrypto, hostKeys, strictHostKey, metrics, signal: params.signal }),
     audit,
     metrics,
     maxConcurrent: maxConcurrentBulk,
   });
   const replayGuard = new ReplayGuard();
   const activeSessions = new Map();
+  const activeExecs = new Map();
+  let serverClosing = false;
 
   // Adding a host key by scan or seed must never undo an administrator's rejection.
   const refuseRejectedKeys = (res, host, port, fingerprints, scope) => {
@@ -148,6 +150,11 @@ export function createProxyServer(options = {}) {
           res.end(JSON.stringify({ error: 'Invalid JSON' }));
           return;
         }
+        if (serverClosing) {
+          res.writeHead(503, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, error: 'Proxy is shutting down.' }));
+          return;
+        }
         if (activeBulkCount >= maxConcurrentBulk) {
           res.writeHead(429, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ok: false, error: `Proxy bulk concurrency limit reached (${maxConcurrentBulk}). Try again shortly.` }));
@@ -155,53 +162,125 @@ export function createProxyServer(options = {}) {
         }
         activeBulkCount += 1;
         metrics.incBulk();
+        const execId = crypto.randomUUID();
+        const execAc = new AbortController();
+        const jumpHostLabel = body.jump && body.jump.host ? `${body.jump.host}:${Number(body.jump.port || 22)}` : null;
+        const reasonLabel = body.reason ? String(body.reason).slice(0, 120) : null;
+        const breakGlass = Boolean(body.break_glass);
+        const execEntry = {
+          ac: execAc,
+          audited: false,
+          shutdown: (recordAudit = true) => {
+            if (execEntry.audited) return;
+            execEntry.audited = true;
+            try { execAc.abort(); } catch {}
+            if (recordAudit) {
+              const emptyHash = crypto.createHash('sha256').update('', 'utf8').digest('hex');
+              audit.record({
+                event: 'bulk_exec',
+                uid: Number(body.uid || 0),
+                user: String(body.actor || 'internal'),
+                ssh_user: String(body.username || ''),
+                device_id: Number(body.device_id || 0),
+                hostname: String(body.hostname || body.host || ''),
+                host: String(body.host || ''),
+                port: Number(body.port || 22),
+                jump_host: jumpHostLabel,
+                reason: reasonLabel,
+                break_glass: breakGlass,
+                command: String(body.command || ''),
+                exec_mode: String(body.mode || 'exec'),
+                ok: false,
+                status: 'proxy_shutdown',
+                exit_code: null,
+                truncated: false,
+                duration_ms: 0,
+                stdout_bytes: 0,
+                stdout_sha256: emptyHash,
+                stderr_sha256: emptyHash,
+                at: new Date().toISOString(),
+              });
+            }
+          },
+        };
+        activeExecs.set(execId, execEntry);
+        audit.record({
+          event: 'bulk_start',
+          uid: Number(body.uid || 0),
+          user: String(body.actor || 'internal'),
+          ssh_user: String(body.username || ''),
+          device_id: Number(body.device_id || 0),
+          hostname: String(body.hostname || body.host || ''),
+          host: String(body.host || ''),
+          port: Number(body.port || 22),
+          jump_host: jumpHostLabel,
+          reason: reasonLabel,
+          break_glass: breakGlass,
+          command: String(body.command || ''),
+          exec_mode: String(body.mode || 'exec'),
+          at: new Date().toISOString(),
+        });
         try {
-          const result = await execSshCommand(body, { secret, secretPrevious, allowLegacyCrypto, hostKeys, strictHostKey, metrics });
-          audit.record({
-            event: 'bulk_exec',
-            uid: Number(body.uid || 0),
-            user: String(body.actor || 'internal'),
-            ssh_user: String(body.username || ''),
-            device_id: Number(body.device_id || 0),
-            hostname: String(body.hostname || body.host || ''),
-            host: String(body.host || ''),
-            port: Number(body.port || 22),
-            jump_host: body.jump && body.jump.host ? `${body.jump.host}:${Number(body.jump.port || 22)}` : null,
-            reason: body.reason ? String(body.reason).slice(0, 120) : null,
-            break_glass: Boolean(body.break_glass),
-            command: String(body.command || ''),
-            exec_mode: result.exec_mode || String(body.mode || 'exec'),
-            ok: Boolean(result.ok),
-            exit_code: result.exit_code ?? null,
-            truncated: Boolean(result.truncated),
-            duration_ms: Number(result.duration_ms || 0),
-            stdout_bytes: Buffer.byteLength(String(result.stdout || ''), 'utf8'),
-            stdout_sha256: crypto.createHash('sha256').update(String(result.stdout || ''), 'utf8').digest('hex'),
-            stderr_sha256: crypto.createHash('sha256').update(String(result.stderr || ''), 'utf8').digest('hex'),
-            at: new Date().toISOString(),
-          });
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify(result));
+          const result = await execSshCommand(body, { secret, secretPrevious, allowLegacyCrypto, hostKeys, strictHostKey, metrics, signal: execAc.signal });
+          if (!execEntry.audited) {
+            execEntry.audited = true;
+            audit.record({
+              event: 'bulk_exec',
+              uid: Number(body.uid || 0),
+              user: String(body.actor || 'internal'),
+              ssh_user: String(body.username || ''),
+              device_id: Number(body.device_id || 0),
+              hostname: String(body.hostname || body.host || ''),
+              host: String(body.host || ''),
+              port: Number(body.port || 22),
+              jump_host: jumpHostLabel,
+              reason: reasonLabel,
+              break_glass: breakGlass,
+              command: String(body.command || ''),
+              exec_mode: result.exec_mode || String(body.mode || 'exec'),
+              ok: Boolean(result.ok),
+              status: result.status || (result.ok ? 'ok' : 'error'),
+              exit_code: result.exit_code ?? null,
+              truncated: Boolean(result.truncated),
+              duration_ms: Number(result.duration_ms || 0),
+              stdout_bytes: Buffer.byteLength(String(result.stdout || ''), 'utf8'),
+              stdout_sha256: crypto.createHash('sha256').update(String(result.stdout || ''), 'utf8').digest('hex'),
+              stderr_sha256: crypto.createHash('sha256').update(String(result.stderr || ''), 'utf8').digest('hex'),
+              at: new Date().toISOString(),
+            });
+          }
+          if (!res.writableEnded) {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify(result));
+          }
         } catch (err) {
-          audit.record({
-            event: 'bulk_exec',
-            uid: Number(body.uid || 0),
-            user: String(body.actor || 'internal'),
-            ssh_user: String(body.username || ''),
-            device_id: Number(body.device_id || 0),
-            hostname: String(body.hostname || body.host || ''),
-            host: String(body.host || ''),
-            port: Number(body.port || 22),
-            reason: body.reason ? String(body.reason).slice(0, 120) : null,
-            break_glass: Boolean(body.break_glass),
-            command: String(body.command || ''),
-            ok: false,
-            error: err instanceof Error ? err.message : 'Internal exec error',
-            at: new Date().toISOString(),
-          });
-          res.writeHead(500, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'Internal exec error' }));
+          if (!execEntry.audited) {
+            execEntry.audited = true;
+            audit.record({
+              event: 'bulk_exec',
+              uid: Number(body.uid || 0),
+              user: String(body.actor || 'internal'),
+              ssh_user: String(body.username || ''),
+              device_id: Number(body.device_id || 0),
+              hostname: String(body.hostname || body.host || ''),
+              host: String(body.host || ''),
+              port: Number(body.port || 22),
+              jump_host: jumpHostLabel,
+              reason: reasonLabel,
+              break_glass: breakGlass,
+              command: String(body.command || ''),
+              ok: false,
+              status: 'error',
+              error: err instanceof Error ? err.message : 'Internal exec error',
+              at: new Date().toISOString(),
+            });
+          }
+          if (!res.writableEnded) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'Internal exec error' }));
+          }
         } finally {
+          activeExecs.delete(execId);
           activeBulkCount = Math.max(0, activeBulkCount - 1);
         }
       });
@@ -227,6 +306,11 @@ export function createProxyServer(options = {}) {
         } catch {
           res.writeHead(400, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: 'Invalid JSON' }));
+          return;
+        }
+        if (serverClosing) {
+          res.writeHead(503, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Proxy is shutting down.' }));
           return;
         }
         const job = bulkJobs.start(body);
@@ -378,6 +462,11 @@ export function createProxyServer(options = {}) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
   const teardownServer = (useShutdownStatus = false) => {
     const flushPromises = [];
+    try { bulkJobs.shutdown?.(useShutdownStatus); } catch {}
+    for (const execEntry of Array.from(activeExecs.values())) {
+      try { execEntry.shutdown(useShutdownStatus); } catch {}
+    }
+    activeExecs.clear();
     for (const sess of Array.from(activeSessions.values())) {
       try {
         const p = (useShutdownStatus && typeof sess.shutdown === 'function')
@@ -397,7 +486,6 @@ export function createProxyServer(options = {}) {
     return Promise.allSettled(flushPromises);
   };
   const origClose = httpServer.close.bind(httpServer);
-  let serverClosing = false;
   httpServer.close = (cb) => {
     if (!serverClosing) {
       serverClosing = true;

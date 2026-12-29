@@ -9,6 +9,7 @@ use App\Models\DeviceGroup;
 use App\Models\Link;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Log;
 use InvalidArgumentException;
@@ -32,14 +33,6 @@ final class WebSshWorkspaceController
 {
     private const SENSITIVE_DNS_TTL_SECONDS = 60;
 
-    /** @var array<string, array{ips:list<string>,expires:int}> */
-    private static array $sensitiveDnsCache = [];
-
-    public static function resetSensitiveDnsCache(): void
-    {
-        self::$sensitiveDnsCache = [];
-    }
-
     /** @return list<string> */
     private static function resolveSensitiveHostnameCached(string $hostname): array
     {
@@ -47,15 +40,27 @@ final class WebSshWorkspaceController
         if ($key === '') {
             return [];
         }
-        $now = time();
-        if (isset(self::$sensitiveDnsCache[$key]) && self::$sensitiveDnsCache[$key]['expires'] > $now) {
-            return self::$sensitiveDnsCache[$key]['ips'];
+        $cacheKey = 'webssh:sensitive_dns:'.sha1($key);
+        $cacheAvailable = class_exists(Cache::class);
+        if ($cacheAvailable) {
+            try {
+                $cached = Cache::get($cacheKey);
+                if (is_array($cached) && $cached !== []) {
+                    return array_values(array_filter(array_map('strval', $cached), static fn (string $v): bool => $v !== ''));
+                }
+            } catch (Throwable) {
+                $cacheAvailable = false;
+            }
         }
+
         $ips = JumpHostStore::resolveHostIps($hostname);
-        self::$sensitiveDnsCache[$key] = [
-            'ips' => $ips,
-            'expires' => $now + self::SENSITIVE_DNS_TTL_SECONDS,
-        ];
+        if ($ips !== [] && $cacheAvailable) {
+            try {
+                Cache::put($cacheKey, $ips, self::SENSITIVE_DNS_TTL_SECONDS);
+            } catch (Throwable) {
+                // Cache unavailable; return resolved IPs directly.
+            }
+        }
 
         return $ips;
     }

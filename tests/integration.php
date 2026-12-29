@@ -339,6 +339,38 @@ namespace Illuminate\Support\Facades {
             };
         }
     }
+
+    class Cache
+    {
+        public static function get(string $key, mixed $default = null): mixed
+        {
+            if (! empty($GLOBALS['wssh_cache_throw'])) {
+                throw new \RuntimeException('Simulated cache unavailable');
+            }
+            $entry = $GLOBALS['wssh_cache'][$key] ?? null;
+            if (! is_array($entry)) {
+                return $default;
+            }
+            if (($entry['expires'] ?? 0) <= time()) {
+                unset($GLOBALS['wssh_cache'][$key]);
+
+                return $default;
+            }
+
+            return $entry['value'];
+        }
+
+        public static function put(string $key, mixed $value, int $ttl): bool
+        {
+            if (! empty($GLOBALS['wssh_cache_throw'])) {
+                throw new \RuntimeException('Simulated cache unavailable');
+            }
+            $GLOBALS['wssh_cache'][$key] = ['value' => $value, 'ttl' => $ttl, 'expires' => time() + $ttl];
+            $GLOBALS['wssh_cache_puts'][] = ['key' => $key, 'value' => $value, 'ttl' => $ttl];
+
+            return true;
+        }
+    }
 }
 
 namespace LibreNMS\Interfaces\UI {
@@ -381,8 +413,28 @@ namespace LibreNMS\Plugins\WebSsh\Models {
                 /** @param list<array<string, mixed>> $rows */
                 public function __construct(array $rows) { $this->rows = $rows; }
                 public function orderByDesc(string $col): self { return $this; }
-                public function where(mixed ...$args): self { return $this; }
-                public function whereIn(string $col, array $vals): self { return $this; }
+                public function where(mixed ...$args): self
+                {
+                    if (count($args) === 2 && is_string($args[0])) {
+                        $col = $args[0];
+                        $val = $args[1];
+                        $this->rows = array_values(array_filter(
+                            $this->rows,
+                            static fn (array $r): bool => ($r[$col] ?? null) === $val
+                        ));
+                    }
+
+                    return $this;
+                }
+                public function whereIn(string $col, array $vals): self
+                {
+                    $this->rows = array_values(array_filter(
+                        $this->rows,
+                        static fn (array $r): bool => in_array($r[$col] ?? '', $vals, true)
+                    ));
+
+                    return $this;
+                }
                 public function limit(int $n): self { $this->rows = array_slice($this->rows, 0, $n); return $this; }
                 /** @return list<WebSshAuditEvent> */
                 public function get(): array
@@ -1410,12 +1462,15 @@ namespace {
     }
     $GLOBALS['wssh_devices'][999] = new Device(999, 'core-sens-ip.corp.test', '10.99.1.1', 'ios', 0, '', [(object) ['id' => 5, 'name' => 'Core-Prod']]);
     $GLOBALS['wssh_devices'][1000] = new Device(1000, 'core-sens-dns.corp.test', '', 'ios', 0, '', [(object) ['id' => 5, 'name' => 'Core-Prod']]);
-    if (method_exists(WebSshWorkspaceController::class, 'resetSensitiveDnsCache')) {
-        WebSshWorkspaceController::resetSensitiveDnsCache();
-    }
+    $GLOBALS['wssh_cache'] = [];
+    $GLOBALS['wssh_cache_puts'] = [];
+    $GLOBALS['wssh_cache_throw'] = false;
     $dnsCalls7 = 0;
     JumpHostStore::setDnsResolver(static function (string $h) use (&$dnsCalls7): array {
         $dnsCalls7++;
+        if ($h === 'core-sens-ip.corp.test') {
+            return ['10.99.1.1'];
+        }
         if ($h === 'core-sens-dns.corp.test') {
             return ['10.99.1.2'];
         }
@@ -1440,9 +1495,8 @@ namespace {
 
     // Pass 3: unresolvable sensitive device with no stored IP logs a warning.
     $GLOBALS['wssh_devices'][1000] = new Device(1000, 'core-unresolvable.corp.test', '', 'ios', 0, '', [(object) ['id' => 5, 'name' => 'Core-Prod']]);
-    if (method_exists(WebSshWorkspaceController::class, 'resetSensitiveDnsCache')) {
-        WebSshWorkspaceController::resetSensitiveDnsCache();
-    }
+    $GLOBALS['wssh_cache'] = [];
+    $GLOBALS['wssh_cache_puts'] = [];
     $GLOBALS['wssh_logs'] = [];
     $rScaleUnres = callCtrl(fn () => $wsCtrl->adhocTicket(new Request($admin, ['host' => '10.99.9.11', 'port' => 22]), $adhocStore, $jumps, $vault));
     $warnedUnres = count(array_filter($GLOBALS['wssh_logs'], static fn (array $l): bool => $l['level'] === 'warning')) > 0;
@@ -1569,6 +1623,72 @@ namespace {
         && $rWatchProxyFail['status'] >= 500 && $rKillProxyFail['status'] >= 500,
         'v0.29.0 Item 2b: watchTicket() and killSession() enforce device Gate, ad-hoc ownership, 404 unknown, 403 forbidden, and fail closed on proxy error'
     );
+
+    // ── 24. v0.30.1: bulk_start matches bulk_exec filter in AuditLogReader and AuditDbStore ──
+    $bulkStartRec = ['event' => 'bulk_start', 'device_id' => 1, 'hostname' => 'sw1', 'reason' => 'CHG-301', 'break_glass' => true, 'at' => gmdate('c')];
+    $bulkExecRec = ['event' => 'bulk_exec', 'device_id' => 1, 'hostname' => 'sw1', 'status' => 'proxy_shutdown', 'ok' => false, 'reason' => 'CHG-301', 'break_glass' => true, 'at' => gmdate('c')];
+    $GLOBALS['wssh_tables']['webssh_audit_events'] = true;
+    $GLOBALS['wssh_db_audit_rows'] = [$bulkStartRec, $bulkExecRec];
+    \LibreNMS\Plugins\WebSsh\Services\AuditDbStore::resetCache();
+    $dbBulkRows = \LibreNMS\Plugins\WebSsh\Services\AuditDbStore::recent(null, 20, $admin, 'bulk_exec');
+    $GLOBALS['wssh_tables']['webssh_audit_events'] = false;
+    $GLOBALS['wssh_db_audit_rows'] = [];
+    \LibreNMS\Plugins\WebSsh\Services\AuditDbStore::resetCache();
+    itOk(AuditLogReader::matchesEventFilter($bulkStartRec, 'bulk_exec') === true
+        && count($dbBulkRows) === 2,
+        'v0.30.1: AuditLogReader and AuditDbStore include bulk_start in bulk_exec filter');
+
+    // ── 25. v0.30.1: Quick Connect DNS cache uses Laravel Cache facade (60s TTL), skips empty results, and falls back when Cache unavailable ──
+    $savedDevs6 = $GLOBALS['wssh_devices'];
+    $GLOBALS['wssh_devices'] = [
+        601 => new Device(601, 'fpm-sens-dns.corp.test', '', 'ios', 0, '', [(object) ['id' => 5, 'name' => 'Core-Prod']]),
+    ];
+    $GLOBALS['wssh_cache'] = [];
+    $GLOBALS['wssh_cache_puts'] = [];
+    $GLOBALS['wssh_cache_throw'] = false;
+    $dnsCalls6 = 0;
+    JumpHostStore::setDnsResolver(static function (string $h) use (&$dnsCalls6): array {
+        $dnsCalls6++;
+        if ($h === 'fpm-sens-dns.corp.test') {
+            return ['10.88.1.5'];
+        }
+
+        return [];
+    });
+    $wsCtrlA = new WebSshWorkspaceController();
+    $wsCtrlB = new WebSshWorkspaceController();
+    $rFpm1 = callCtrl(fn () => $wsCtrlA->adhocTicket(new Request($admin, ['host' => '10.88.9.1', 'port' => 22]), $adhocStore, $jumps, $vault));
+    $rFpm2 = callCtrl(fn () => $wsCtrlB->adhocTicket(new Request($admin, ['host' => '10.88.9.2', 'port' => 22]), $adhocStore, $jumps, $vault));
+    $putsAfterFpm = $GLOBALS['wssh_cache_puts'];
+    $dnsAfterTwoRequests = $dnsCalls6;
+
+    $GLOBALS['wssh_devices'] = [
+        602 => new Device(602, 'fpm-empty-dns.corp.test', '', 'ios', 0, '', [(object) ['id' => 5, 'name' => 'Core-Prod']]),
+    ];
+    $GLOBALS['wssh_cache'] = [];
+    $GLOBALS['wssh_cache_puts'] = [];
+    $dnsCallsEmptyStart = $dnsCalls6;
+    $rEmpty1 = callCtrl(fn () => $wsCtrlA->adhocTicket(new Request($admin, ['host' => '10.88.9.3', 'port' => 22]), $adhocStore, $jumps, $vault));
+    $rEmpty2 = callCtrl(fn () => $wsCtrlB->adhocTicket(new Request($admin, ['host' => '10.88.9.4', 'port' => 22]), $adhocStore, $jumps, $vault));
+    $dnsEmptyCalls = $dnsCalls6 - $dnsCallsEmptyStart;
+    $emptyCachePuts = count($GLOBALS['wssh_cache_puts']);
+
+    $GLOBALS['wssh_devices'] = [
+        601 => new Device(601, 'fpm-sens-dns.corp.test', '', 'ios', 0, '', [(object) ['id' => 5, 'name' => 'Core-Prod']]),
+    ];
+    $GLOBALS['wssh_cache_throw'] = true;
+    $rCacheDown = callCtrl(fn () => $wsCtrlA->adhocTicket(new Request($admin, ['host' => '10.88.1.5', 'port' => 22]), $adhocStore, $jumps, $vault));
+    $GLOBALS['wssh_cache_throw'] = false;
+
+    JumpHostStore::setDnsResolver(null);
+    $GLOBALS['wssh_devices'] = $savedDevs6;
+    itOk($rFpm1['status'] === 200 && $rFpm2['status'] === 200
+        && $dnsAfterTwoRequests === 1
+        && count($putsAfterFpm) === 1 && ($putsAfterFpm[0]['ttl'] ?? 0) === 60
+        && $rEmpty1['status'] === 200 && $rEmpty2['status'] === 200
+        && $dnsEmptyCalls === 2 && $emptyCachePuts === 0
+        && $rCacheDown['status'] === 403,
+        'v0.30.1: Quick Connect DNS cache uses Laravel Cache (60s TTL) across controller instances, skips empty results, and resolves directly when Cache throws');
 
     // Cleanup temp directory.
     foreach (glob($tmpBase.'/*/*') ?: [] as $f) { @unlink($f); }

@@ -100,7 +100,7 @@ final class AuditDbStore
         }
         match ($eventFilter) {
             'session_start' => $q->where('event', 'session_start'),
-            'bulk_exec' => $q->where('event', 'bulk_exec'),
+            'bulk_exec' => $q->whereIn('event', ['bulk_exec', 'bulk_start']),
             'sftp' => $q->whereIn('event', ['sftp_upload', 'sftp_download']),
             'collab' => $q->where('event', 'like', 'collab_%'),
             'hostkey' => $q->where('event', 'hostkey_replaced'),
