@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.30.3
+
+- When a connection fails, the SSH tab and the Workspace now say whether the proxy is running.
+- Admins see a warning when the proxy is down or its version differs from the plugin.
+- The upgrade guide now checks that the proxy's system user exists.
+
 ## v0.30.2
 
 - Redact RouterOS SNMP community print tables/terse output, Cisco `snmp-server host`/`user` secrets, multi-line `tacacs`/`radius server` keys, and BGP neighbor passwords in transcripts and snapshots.

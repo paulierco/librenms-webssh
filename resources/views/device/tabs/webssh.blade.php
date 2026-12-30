@@ -111,6 +111,9 @@
                     @if($target === null)
                         <div class="alert alert-warning">No resolvable management IP or hostname is configured for this device.</div>
                     @else
+                        @if($isAdmin)
+                            @include('webssh::partials.proxy-warning')
+                        @endif
                         <div id="wssh-device-active-banner" class="wssh-banner" role="status" hidden></div>
                         @if($ctxNotes !== '' || $ctxAlerts > 0)
                             @php
@@ -681,7 +684,7 @@
 <script src="{{ route('webssh.asset', ['file' => 'xterm.min.js']) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'xterm-addon-fit.min.js']) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'xterm-addon-search.min.js']) }}"></script>
-<script src="{{ route('webssh.asset', ['file' => 'webssh-common.js']) }}?v=0.30.1"></script>
+<script src="{{ route('webssh.asset', ['file' => 'webssh-common.js']) }}?v=0.30.3"></script>
 <script src="{{ route('webssh.asset', ['file' => 'webssh-core.js']) }}?v=0.19.0"></script>
 <script src="{{ route('webssh.asset', ['file' => 'webssh-terminal.js']) }}?v=0.30.1"></script>
 <script>
@@ -703,6 +706,7 @@
     const deleteOsUserBaseUrl = @json(url('/plugin/webssh/os-usernames'));
     const searchDevicesUrl = @json(route('webssh.devices.search'));
     const activeSessionsUrl = @json(route('webssh.active_sessions'));
+    const proxyStatusUrl = @json(route('webssh.proxy_status'));
     const watchBaseUrl = @json(url('/plugin/webssh/active-sessions'));
     const isAdminUser = @json($isAdmin);
     const canWatchUser = @json($canWatch);
@@ -2042,7 +2046,11 @@
 
             sock.onerror = () => {
                 if (s.ws !== sock) return;
-                showError('WebSocket connection failed. Verify librenms-webssh-proxy and Nginx/Apache proxy config.');
+                const checking = 'Connection failed. Checking the WebSSH proxy…';
+                showError(checking);
+                WSSH.explainConnectionFailure(proxyStatusUrl).then((message) => {
+                    if (errEl && !errEl.hidden && errEl.textContent === checking) showError(message);
+                });
                 setSessionStatus(s, 'error', 'Connection failed');
             };
             sock.onclose = () => {

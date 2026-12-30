@@ -148,6 +148,15 @@
         }, typeof delayMs === 'number' ? delayMs : 1000);
     }
 
+    /** Ask LibreNMS why a connection failed. Always resolves to a readable message. */
+    function explainConnectionFailure(statusUrl) {
+        const fallback = 'Could not connect to the WebSSH proxy. Ask your LibreNMS administrator to check it.';
+        return root.fetch(statusUrl, { headers: { 'Accept': 'application/json' } })
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (d) { return (d && d.message) || fallback; })
+            .catch(function () { return fallback; });
+    }
+
     root.WebSshCommon = {
         THEME_PALETTES: THEME_PALETTES,
         DANGER_RE: DANGER_RE,
@@ -160,5 +169,6 @@
         copyText: copyText,
         clearInputs: clearInputs,
         downloadBlob: downloadBlob,
+        explainConnectionFailure: explainConnectionFailure,
     };
 })(window);

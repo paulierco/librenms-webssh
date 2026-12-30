@@ -3,6 +3,9 @@
 @section('content')
 @include('webssh::partials.styles')
 <div class="container-fluid wssh-wrap wssh-page" style="max-width:1350px">
+    @if(!empty($isAdmin))
+        @include('webssh::partials.proxy-warning')
+    @endif
     {{-- Live Active SSH Sessions panel --}}
     <div class="wssh-card" id="wssh-active-panel">
         <div class="wssh-head">

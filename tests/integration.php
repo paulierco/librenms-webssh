@@ -1770,6 +1770,41 @@ namespace {
     itOk($erasedOk,
         'v0.30.2 (PR #31 reg 2): SnapshotStore::save() redacts erased secrets while keeping overwritten text visible');
 
+    // ── 29. v0.30.3: proxy status explains failed connections and version mismatches ──
+    $statusCtrl = new \LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshStatusController();
+    $health = new \LibreNMS\Plugins\WebSsh\Services\ProxyHealth('1.2.3');
+    $savedHandler = $GLOBALS['wssh_http_handler'] ?? null;
+    $proxyStatus = static function (?object $who, callable $handler) use ($statusCtrl, $health): array {
+        $GLOBALS['wssh_http_handler'] = $handler;
+
+        return callCtrl(fn () => $statusCtrl->show(new Request($who), $health));
+    };
+    $healthz = static fn (array $body, int $code = 200): callable => static fn (): HttpClientResponse => new HttpClientResponse($code, $body);
+    $refused = static function (): never { throw new \RuntimeException('cURL error 7: Connection refused'); };
+
+    $rDown = $proxyStatus($admin, $refused);
+    itOk($rDown['status'] === 200 && $rDown['payload']['running'] === false && str_contains($rDown['payload']['warning'], 'not running')
+        && $rDown['payload']['message'] === $rDown['payload']['warning'], 'v0.30.3: admin is told the proxy is not running');
+    $r502 = $proxyStatus($admin, $healthz(['ok' => true], 502));
+    itOk($r502['payload']['running'] === false, 'v0.30.3: an error answer does not count as running');
+    $rSame = $proxyStatus($admin, $healthz(['ok' => true, 'version' => '1.2.3']));
+    itOk($rSame['payload']['running'] === true && $rSame['payload']['warning'] === '' && str_contains($rSame['payload']['message'], 'WEBSSH_ALLOWED_ORIGIN'),
+        'v0.30.3: matching versions give no warning, and a failed connection points to the web server settings');
+    $rOld = $proxyStatus($admin, $healthz(['ok' => true, 'version' => '1.2.2']));
+    itOk(str_contains($rOld['payload']['warning'], '1.2.3') && str_contains($rOld['payload']['warning'], '1.2.2'), 'v0.30.3: version mismatch names both versions');
+    $rNoVer = $proxyStatus($admin, $healthz(['ok' => true, 'active_sessions' => 0]));
+    itOk(str_contains($rNoVer['payload']['warning'], 'an older version'), 'v0.30.3: a proxy that reports no version is treated as older');
+    $rUser = $proxyStatus($operator, $healthz(['ok' => true, 'version' => '1.2.2']));
+    $rUserDown = $proxyStatus($operator, $refused);
+    itOk(array_keys($rUser['payload']) === ['running', 'message'] && ! str_contains((string) json_encode($rUser['payload']), '1.2.')
+        && str_contains($rUserDown['payload']['message'], 'administrator') && ! str_contains($rUserDown['payload']['message'], 'journalctl'),
+        'v0.30.3: normal users get a simple message without versions or commands');
+    $rDenied = $proxyStatus($viewer, $refused);
+    itOk($rDenied['status'] === 403, 'v0.30.3: users without WebSSH access cannot read the proxy status');
+    itOk(\LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion() === json_decode((string) file_get_contents($repoRoot.'/proxy/package.json'), true)['version'],
+        'v0.30.3: plugin version is read from the shipped proxy files');
+    $GLOBALS['wssh_http_handler'] = $savedHandler;
+
     // Cleanup temp directory.
     foreach (glob($tmpBase.'/*/*') ?: [] as $f) { @unlink($f); }
     foreach (glob($tmpBase.'/*') ?: [] as $f) { is_dir($f) ? @rmdir($f) : @unlink($f); }

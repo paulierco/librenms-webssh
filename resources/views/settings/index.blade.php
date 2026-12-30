@@ -6,6 +6,9 @@
 @endphp
 @include('webssh::partials.styles')
 <div class="container-fluid wssh-wrap wssh-page" style="max-width:1200px" data-webssh-settings-page>
+    @if(!empty($isAdmin))
+        @include('webssh::partials.proxy-warning')
+    @endif
     <div class="wssh-card">
         <div class="wssh-head">
             <h3><i class="fa fa-sliders wssh-head-icon" aria-hidden="true"></i>WebSSH — My Settings</h3>
