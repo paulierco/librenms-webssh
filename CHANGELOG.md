@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.30.2
+
+- Redact RouterOS SNMP community print tables/terse output, Cisco `snmp-server host`/`user` secrets, multi-line `tacacs`/`radius server` keys, and BGP neighbor passwords in transcripts and snapshots.
+
 ## v0.30.1
 
 ### Security & Reliability

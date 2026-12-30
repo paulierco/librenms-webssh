@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import ssh2 from 'ssh2';
 import WebSocket from 'ws';
-import { AuditLogger, redactSecrets, stripAnsi } from '../src/audit.js';
+import { AuditLogger, redactSecrets, renderTerminalText, stripAnsi } from '../src/audit.js';
 import { createBulkJobManager } from '../src/bulk-jobs.js';
 import { HostKeyStore } from '../src/hostkeys.js';
 import { createProxyServer } from '../src/server.js';
@@ -4055,5 +4055,194 @@ test('v0.30.1: shared secret-prompts.json fixture matches identically in proxy a
   for (const row of fixture) {
     assert.equal(isSecretPrompt(row.input), row.expected, `proxy isSecretPrompt failed for ${row.name}: ${JSON.stringify(row.input)}`);
     assert.equal(feIsSecretPrompt(row.input), row.expected, `frontend isSecretPrompt failed for ${row.name}: ${JSON.stringify(row.input)}`);
+  }
+});
+
+test('v0.30.2: char-by-char streaming createTranscript redacts RouterOS print/terse and Cisco tacacs/radius blocks in .log and .cast', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-v302-redact-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const audit = new AuditLogger({ auditDir: tmpDir, recordTranscripts: true, redactSecrets: true });
+  const sid = '33333333-4444-4555-8666-777777777777';
+  const tx = audit.createTranscript(sid, { user: 'ops', hostname: 'r1', host: '10.0.0.1', port: 22, started_at: new Date().toISOString() });
+
+  const streamPayload = [
+    '[admin@R1] > /snmp/community/print\r\n',
+    'Columns: NAME, ADDRESSES\r\n',
+    '#   NAME    ADDRESSES\r\n',
+    '0 * SECRET_TBL  10.0.0.0/8\r\n',
+    '[admin@R1] > /snmp/community/print terse\r\n',
+    '0 name=SECRET_TERSE addresses=10.0.0.0/8\r\n',
+    '[admin@R1] > /interface print terse\r\n',
+    '0 name=ether1\r\n',
+    'tacacs server T1\r\n',
+    ' address ipv4 10.0.0.1\r\n',
+    ' key 7 SECRET_TACACS\r\n',
+    '!\r\n',
+    'radius server R1\r\n',
+    ' address ipv4 10.0.0.2\r\n',
+    ' key SECRET_RADIUS\r\n',
+    '!\r\n',
+    'key chain OSPF\r\n',
+  ].join('');
+
+  for (const ch of streamPayload) {
+    tx.write(ch);
+  }
+  await tx.close();
+
+  const log = fs.readFileSync(path.join(tmpDir, 'transcripts', `${sid}.log`), 'utf8');
+  const cast = fs.readFileSync(path.join(tmpDir, 'transcripts', `${sid}.cast`), 'utf8');
+
+  for (const secret of ['SECRET_TBL', 'SECRET_TERSE', 'SECRET_TACACS', 'SECRET_RADIUS']) {
+    assert.ok(!log.includes(secret), `transcript .log leaked ${secret}:\n${log}`);
+    assert.ok(!cast.includes(secret), `recording .cast leaked ${secret}:\n${cast}`);
+  }
+  assert.ok(log.includes('0 * [REDACTED]  10.0.0.0/8'), 'RouterOS print table NAME column must be redacted');
+  assert.ok(log.includes('0 name=[REDACTED] addresses=10.0.0.0/8'), 'RouterOS terse name= must be redacted');
+  assert.ok(log.includes('0 name=ether1'), '/interface print terse name=ether1 must remain unchanged');
+  assert.ok(log.includes(' key 7 [REDACTED]'), 'Cisco tacacs server key 7 must be redacted');
+  assert.ok(log.includes(' key [REDACTED]'), 'Cisco radius server key must be redacted');
+  assert.ok(log.includes('key chain OSPF'), 'ordinary line key chain OSPF after block must remain unchanged');
+});
+
+test('v0.30.2 (PR #31 review 1a-1c): char-by-char streaming redacts shortened/relative RouterOS commands, Cisco config-mode AAA keys, and --More-- paged keys in .log and .cast', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-v302-rev-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const audit = new AuditLogger({ auditDir: tmpDir, recordTranscripts: true, redactSecrets: true });
+  const sid = '44444444-5555-4666-8777-888888888888';
+  const tx = audit.createTranscript(sid, { user: 'ops', hostname: 'r1', host: '10.0.0.1', port: 22, started_at: new Date().toISOString() });
+
+  const bs10 = '\b'.repeat(10);
+  const sp10 = ' '.repeat(10);
+  const streamPayload = [
+    // 1a: all 5 shortened / relative RouterOS variants
+    '[admin@R1] > /snmp/community/pr\r\nColumns: NAME, ADDRESSES\r\n#   NAME    ADDRESSES\r\n0 * SECRET_A1  10.0.0.0/8\r\n',
+    '[admin@R1] > /snmp comm pri\r\nColumns: NAME, ADDRESSES\r\n#   NAME    ADDRESSES\r\n0 * SECRET_A2  10.0.0.0/8\r\n',
+    '[admin@R1] > snmp/community/print\r\nColumns: NAME, ADDRESSES\r\n#   NAME    ADDRESSES\r\n0 * SECRET_A3  10.0.0.0/8\r\n',
+    '[admin@R1] /snmp> community/print\r\nColumns: NAME, ADDRESSES\r\n#   NAME    ADDRESSES\r\n0 * SECRET_A4  10.0.0.0/8\r\n',
+    '[admin@R1] /snmp/community> pr\r\nColumns: NAME, ADDRESSES\r\n#   NAME    ADDRESSES\r\n0 * SECRET_A5  10.0.0.0/8\r\n',
+    // Unchanged RouterOS tables
+    '[admin@R1] > /ip/address/print\r\nColumns: ADDRESS, NETWORK, INTERFACE\r\n#   ADDRESS          NETWORK      INTERFACE\r\n0   10.0.0.1/24      10.0.0.0     ether1\r\n',
+    '[admin@R1] > /interface/print\r\nColumns: NAME, TYPE\r\n#   NAME    TYPE\r\n0 R ether1  ether\r\n',
+    // 1b: Cisco config mode when key is not the first line
+    'sw(config)#tacacs server T1\r\nsw(config-server-tacacs)#address ipv4 10.0.0.1\r\nsw(config-server-tacacs)#key 7 SECRET_B1\r\nsw(config-server-tacacs)#exit\r\n',
+    'sw(config)#radius server R1\r\nsw(config-server-radius)#address ipv4 10.0.0.2\r\nsw(config-server-radius)#key SECRET_B2\r\nsw(config-server-radius)#end\r\n',
+    // 1c: Paging inside tacacs/radius server block (both backspace and CR forms)
+    `tacacs server T2\r\n address ipv4 10.0.0.3\r\n --More-- ${bs10}${sp10}${bs10} key 7 SECRET_C1\r\n!\r\n`,
+    'radius server R2\r\n address ipv4 10.0.0.4\r\n --More-- \r         \r key 7 SECRET_C2\r\n!\r\n',
+    // Ordinary unchanged lines
+    'neighbor PG description password reset\r\n',
+    'key chain OSPF\r\n',
+  ].join('');
+
+  for (const ch of streamPayload) {
+    tx.write(ch);
+  }
+  await tx.close();
+
+  const log = fs.readFileSync(path.join(tmpDir, 'transcripts', `${sid}.log`), 'utf8');
+  const cast = fs.readFileSync(path.join(tmpDir, 'transcripts', `${sid}.cast`), 'utf8');
+
+  for (const secret of ['SECRET_A1', 'SECRET_A2', 'SECRET_A3', 'SECRET_A4', 'SECRET_A5', 'SECRET_B1', 'SECRET_B2', 'SECRET_C1', 'SECRET_C2']) {
+    assert.ok(!log.includes(secret), `transcript .log leaked ${secret}:\n${log}`);
+    assert.ok(!cast.includes(secret), `recording .cast leaked ${secret}:\n${cast}`);
+  }
+  assert.ok(log.includes('0   10.0.0.1/24      10.0.0.0     ether1'), '/ip/address/print must stay unchanged');
+  assert.ok(log.includes('0 R ether1  ether'), '/interface/print must stay unchanged');
+  assert.ok(log.includes('neighbor PG description password reset'), 'neighbor PG description password reset must stay unchanged');
+  assert.ok(log.includes('key chain OSPF'), 'key chain OSPF must stay unchanged');
+});
+
+test('v0.30.2 (PR #31 reg 1): cursor movement C/G with huge counts and repeated moves is bounded without cutting long normal text', () => {
+  const digits400 = '9'.repeat(400);
+  const cases = [
+    ['C_999999999', '\x1b[999999999Cx\n'],
+    ['G_999999999', '\x1b[999999999Gx\n'],
+    ['C_400digits', `\x1b[${digits400}Cx\n`],
+    ['G_400digits', `\x1b[${digits400}Gx\n`],
+    ['C_5000x9999', `${'\x1b[9999C'.repeat(5000)}x\n`],
+  ];
+  for (const [label, input] of cases) {
+    const t0 = Date.now();
+    const outStrip = stripAnsi(input);
+    const outRender = renderTerminalText(input);
+    const outRedact = redactSecrets(input);
+    const elapsed = Date.now() - t0;
+    assert.ok(elapsed < 1000, `${label} took ${elapsed}ms (>= 1000ms)`);
+    assert.ok(outStrip.length <= 4200, `${label} stripAnsi output too large: ${outStrip.length}`);
+    assert.ok(outRender.length <= 4200, `${label} renderTerminalText output too large: ${outRender.length}`);
+    assert.ok(outRedact.length <= 4200, `${label} redactSecrets output too large: ${outRedact.length}`);
+    assert.ok(outRender.includes('x'), `${label} renderTerminalText lost trailing character x`);
+    assert.ok(outRedact.includes('x'), `${label} lost trailing character x`);
+  }
+  // Normal text longer than 4096 must not be cut (plain or colored).
+  const longText = 'A'.repeat(6000);
+  const coloredLong = `\x1b[32m${longText}\x1b[0m\r\n`;
+  assert.equal(stripAnsi(coloredLong), `${longText}\n`, 'long colored line must not be cut by stripAnsi');
+  assert.equal(renderTerminalText(coloredLong), `${longText}\n`, 'long colored line must not be cut by renderTerminalText');
+  assert.equal(redactSecrets(coloredLong), `${longText}\n`, 'long colored line must not be cut by redactSecrets');
+});
+
+test('v0.30.2 (PR #31 reg 2): erased secrets never leak into .log or .cast (chunk & char-by-char), colors stay in .cast, and overwritten non-secrets stay in .log', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-v302-reg2-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const audit = new AuditLogger({ auditDir: tmpDir, recordTranscripts: true, redactSecrets: true });
+
+  const erase45 = '\b \b'.repeat(45);
+  const coloredLine = '\x1b[1;32m[admin@R1]\x1b[0m > \x1b[36mshow version\x1b[0m\r\n';
+  const payload = [
+    'sw(config)#snmp-server community SECRET_E1 RO\r\x1b[Ksw(config)#show version\r\n',
+    'sw# username bob password SECRET_E2\r\x1b[Ksw# show clock\r\n',
+    `sw(config)#snmp-server community SECRET_E3 RO${erase45}exit\r\n`,
+    '[admin@R1] > /ppp secret add name=x password=SECRET_E4\r\x1b[K[admin@R1] > /ip address print\r\n',
+    // Overwritten text without secrets must stay visible in .log
+    'sw# show interface brief\r\x1b[Ksw# show clock\r\n',
+    // Colored line without secrets must be written unchanged to .cast
+    coloredLine,
+    // Erased /snmp/community/print replaced by /ip/address/print must NOT corrupt multi-line state
+    '[admin@R1] > /snmp/community/print\r\x1b[K[admin@R1] > /ip/address/print\r\n',
+    'Columns: ADDRESS, NETWORK, INTERFACE\r\n',
+    '#   ADDRESS          NETWORK      INTERFACE\r\n',
+    '0   10.0.0.1/24      10.0.0.0     ether1\r\n',
+    // Inside tacacs block: erased key followed by ! must redact key and close block
+    'tacacs server T9\r\n',
+    ' address ipv4 10.0.0.9\r\n',
+    ' key 7 SECRET_E5\r\x1b[K!\r\n',
+    'key chain OSPF\r\n',
+  ].join('');
+
+  for (const mode of ['whole', 'char']) {
+    const sid = mode === 'whole'
+      ? '55555555-1111-4222-8333-444444444444'
+      : '55555555-2222-4222-8333-444444444444';
+    const tx = audit.createTranscript(sid, { user: 'ops', hostname: 'sw1', host: '10.0.0.1', port: 22, started_at: new Date().toISOString() });
+    if (mode === 'whole') {
+      tx.write(payload);
+    } else {
+      for (const ch of payload) tx.write(ch);
+    }
+    await tx.close();
+
+    const log = fs.readFileSync(path.join(tmpDir, 'transcripts', `${sid}.log`), 'utf8');
+    const cast = fs.readFileSync(path.join(tmpDir, 'transcripts', `${sid}.cast`), 'utf8');
+
+    for (const secret of ['SECRET_E1', 'SECRET_E2', 'SECRET_E3', 'SECRET_E4', 'SECRET_E5']) {
+      assert.ok(!log.includes(secret), `[${mode}] .log leaked ${secret}:\n${log}`);
+      assert.ok(!cast.includes(secret), `[${mode}] .cast leaked ${secret}:\n${cast}`);
+    }
+    // .log keeps erased text with secrets redacted
+    assert.ok(log.includes('sw(config)#snmp-server community [REDACTED] RO'), `[${mode}] .log missing redacted case 1`);
+    assert.ok(log.includes('sw# username bob password [REDACTED]'), `[${mode}] .log missing redacted case 2`);
+    assert.ok(log.includes('password=[REDACTED]'), `[${mode}] .log missing redacted case 4`);
+    assert.ok(log.includes(' key 7 [REDACTED]'), `[${mode}] .log missing redacted case 5`);
+    // .log keeps overwritten non-secret text
+    assert.ok(log.includes('sw# show interface brief'), `[${mode}] .log lost overwritten non-secret text`);
+    assert.ok(log.includes('sw# show clock'), `[${mode}] .log missing final non-secret text`);
+    // Multi-line state remained accurate
+    assert.ok(log.includes('0   10.0.0.1/24      10.0.0.0     ether1'), `[${mode}] /ip/address/print was altered`);
+    assert.ok(log.includes('key chain OSPF'), `[${mode}] key chain OSPF was altered`);
+    // Colored line without secrets is written identically in .cast
+    const castPayloads = cast.trim().split('\n').slice(1).map((l) => JSON.parse(l)[2]);
+    assert.ok(castPayloads.includes(coloredLine), `[${mode}] colored non-secret line was modified in .cast`);
   }
 });
