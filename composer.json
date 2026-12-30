@@ -1,6 +1,6 @@
 {
-  "name": "community/librenms-webssh",
-  "description": "Native LibreNMS device tab WebSSH terminal with HMAC-signed single-use tickets, OS-aware quick commands, and session audit history",
+  "name": "paulierco/librenms-webssh",
+  "description": "SSH terminal for LibreNMS devices in your browser, with session recording and access control",
   "type": "library",
   "license": "MIT",
   "keywords": [

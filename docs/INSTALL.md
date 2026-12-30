@@ -2,9 +2,10 @@
 
 - [New installation](#new-installation)
 - [Upgrade](#upgrade)
+- [Upgrade from 0.30 or earlier](#upgrade-from-030-or-earlier)
 - [Upgrade from 0.28 or earlier](#upgrade-from-028-or-earlier)
 
-The commands are for Debian and Ubuntu, with LibreNMS in `/opt/librenms`. Replace `https://librenms.example.com` with the address you use in your browser.
+The commands are for Debian and Ubuntu, with LibreNMS in `/opt/librenms`. Docker installs have not been tested. Replace `https://librenms.example.com` with the address you use in your browser.
 
 ## New installation
 
@@ -14,7 +15,7 @@ As the `librenms` user, from `/opt/librenms`:
 
 ```bash
 composer config --global repositories.librenms-webssh '{"type":"vcs","url":"https://github.com/paulierco/librenms-webssh.git","no-api":true}'
-./lnms plugin:add community/librenms-webssh 0.30.3
+./lnms plugin:add paulierco/librenms-webssh 0.31.0
 ```
 
 In LibreNMS, go to **Overview → Plugins → Plugin Admin** and enable **webssh**.
@@ -62,7 +63,7 @@ Copy the proxy to a folder that only root can change:
 
 ```bash
 sudo mkdir -p /opt/librenms-webssh-proxy
-sudo rsync -a --delete /opt/librenms/vendor/community/librenms-webssh/proxy/ /opt/librenms-webssh-proxy/
+sudo rsync -a --delete /opt/librenms/vendor/paulierco/librenms-webssh/proxy/ /opt/librenms-webssh-proxy/
 cd /opt/librenms-webssh-proxy && sudo npm ci --omit=dev
 sudo chown -R root:root /opt/librenms-webssh-proxy
 sudo chmod -R a+rX,go-w /opt/librenms-webssh-proxy
@@ -85,7 +86,7 @@ Protect the file, then start the service:
 sudo chown root:root /etc/librenms-webssh-proxy.env
 sudo chmod 600 /etc/librenms-webssh-proxy.env
 
-cd /opt/librenms/vendor/community/librenms-webssh/deploy
+cd /opt/librenms/vendor/paulierco/librenms-webssh/deploy
 sudo cp librenms-webssh-proxy.service /etc/systemd/system/
 sudo cp logrotate-webssh /etc/logrotate.d/librenms-webssh
 sudo systemctl daemon-reload
@@ -133,7 +134,7 @@ You should see `"ok":true`. Now open a device in LibreNMS, select the **SSH** ta
 
 ## Upgrade
 
-Coming from 0.28 or earlier? Use [the section below](#upgrade-from-028-or-earlier) instead.
+Coming from 0.30 or earlier? The package has a new name, so use [the section below](#upgrade-from-030-or-earlier) instead.
 
 The plugin and the proxy must be the same version, so always update both. Restarting the proxy ends active sessions.
 
@@ -148,18 +149,18 @@ If it says `no such user`, stop and follow [Upgrade from 0.28 or earlier](#upgra
 **1.** As `librenms`, from `/opt/librenms`:
 
 ```bash
-./lnms plugin:add community/librenms-webssh 0.30.3
+./lnms plugin:add paulierco/librenms-webssh 0.31.0
 php artisan config:clear && php artisan view:clear && php artisan route:clear
 ```
 
 **2.** As root or with `sudo`:
 
 ```bash
-sudo rsync -a --delete /opt/librenms/vendor/community/librenms-webssh/proxy/ /opt/librenms-webssh-proxy/
+sudo rsync -a --delete /opt/librenms/vendor/paulierco/librenms-webssh/proxy/ /opt/librenms-webssh-proxy/
 cd /opt/librenms-webssh-proxy && sudo npm ci --omit=dev
 sudo chown -R root:root /opt/librenms-webssh-proxy
 sudo chmod -R a+rX,go-w /opt/librenms-webssh-proxy
-sudo cp /opt/librenms/vendor/community/librenms-webssh/deploy/librenms-webssh-proxy.service /etc/systemd/system/
+sudo cp /opt/librenms/vendor/paulierco/librenms-webssh/deploy/librenms-webssh-proxy.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl restart librenms-webssh-proxy
 ```
@@ -172,12 +173,32 @@ sleep 3; curl -s http://127.0.0.1:8765/healthz
 
 You should see `"ok":true` and the new version number. If not, see [Troubleshooting](TROUBLESHOOTING.md).
 
+## Upgrade from 0.30 or earlier
+
+In 0.31 the package was renamed from `community/librenms-webssh` to `paulierco/librenms-webssh`. **Switch as soon as you can.** The old name can no longer be installed, so LibreNMS updates may fail until you do.
+
+Coming from 0.28 or earlier? Read [the next section](#upgrade-from-028-or-earlier) first.
+
+**1.** As `librenms`, from `/opt/librenms`, remove the old package and add the new one:
+
+```bash
+./lnms plugin:remove community/librenms-webssh
+./lnms plugin:add paulierco/librenms-webssh 0.31.0
+php artisan config:clear && php artisan view:clear && php artisan route:clear
+```
+
+Don't open **Plugin Admin** between the first two commands, because LibreNMS then forgets whether the plugin was enabled. If the SSH tab is missing afterwards, enable **webssh** there again.
+
+**2.** Update the proxy with steps 2 and 3 of [Upgrade](#upgrade).
+
+Your settings, saved keys, host keys and session history are kept.
+
 ## Upgrade from 0.28 or earlier
 
 Since 0.29 the proxy runs from `/opt/librenms-webssh-proxy`. Since 0.24 it also runs as its own user. If you skip these steps, the proxy may refuse every connection because it cannot read its old files.
 
 1. Stop the proxy: `sudo systemctl stop librenms-webssh-proxy`
-2. Update the plugin, using step 1 of [Upgrade](#upgrade).
+2. Update the plugin, using step 1 of [Upgrade from 0.30 or earlier](#upgrade-from-030-or-earlier).
 3. Follow [step 3](#3-install-the-proxy) of the new installation. If the user already exists, ignore that message.
 4. Give the existing logs and host keys to the new user:
 

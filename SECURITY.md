@@ -4,7 +4,7 @@
 
 Please don't open a public issue. Use **Security → Report a vulnerability** on the [GitHub repository](https://github.com/paulierco/librenms-webssh), and include the version, the steps to reproduce and the impact. You'll get a reply within 72 hours.
 
-Only the latest release receives security fixes.
+Only the latest release receives security fixes. Older releases have known security problems, so please keep up to date.
 
 ## What protects a connection
 
