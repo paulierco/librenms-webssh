@@ -1690,6 +1690,31 @@ namespace {
         && $rCacheDown['status'] === 403,
         'v0.30.1: Quick Connect DNS cache uses Laravel Cache (60s TTL) across controller instances, skips empty results, and resolves directly when Cache throws');
 
+    // ── 26. v0.30.2 (PR #31 review 1f): SnapshotStore::save() resolves redrawn \r\x1b[K RouterOS prompts before redacting ──
+    $snapStore302 = new \LibreNMS\Plugins\WebSsh\Services\SnapshotStore($tmpBase.'/snaps-v302');
+    $savedRedraw = $snapStore302->save([
+        'device_id' => 10,
+        'hostname' => 'r1',
+        'os' => 'routeros',
+        'label' => 'RouterOS redraw test',
+        'tag' => 'other',
+        'uid' => 1,
+        'user' => 'netadmin',
+        'text' => "[admin@R1] > \r\x1b[K[admin@R1] > /snmp\r\x1b[K[admin@R1] > /snmp/community/print\r\n"
+            ."Columns: NAME, ADDRESSES\r\n"
+            ."#   NAME    ADDRESSES\r\n"
+            ."0 * SECRET_REDRAW  10.0.0.0/8\r\n"
+            ."[admin@R1] > /interface/print\r\n"
+            ."Columns: NAME, TYPE\r\n"
+            ."#   NAME    TYPE\r\n"
+            ."0 R ether1  ether\r\n",
+    ]);
+    $savedRedrawText = (string) ($savedRedraw['text'] ?? '');
+    itOk(! str_contains($savedRedrawText, 'SECRET_REDRAW')
+        && str_contains($savedRedrawText, '0 * [REDACTED]  10.0.0.0/8')
+        && str_contains($savedRedrawText, '0 R ether1  ether'),
+        'v0.30.2 (1f): SnapshotStore::save() resolves redrawn \\r\\x1b[K RouterOS prompts and redacts SNMP community table while leaving /interface/print unchanged');
+
     // Cleanup temp directory.
     foreach (glob($tmpBase.'/*/*') ?: [] as $f) { @unlink($f); }
     foreach (glob($tmpBase.'/*') ?: [] as $f) { is_dir($f) ? @rmdir($f) : @unlink($f); }

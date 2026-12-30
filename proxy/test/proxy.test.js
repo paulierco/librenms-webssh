@@ -4104,3 +4104,51 @@ test('v0.30.2: char-by-char streaming createTranscript redacts RouterOS print/te
   assert.ok(log.includes(' key [REDACTED]'), 'Cisco radius server key must be redacted');
   assert.ok(log.includes('key chain OSPF'), 'ordinary line key chain OSPF after block must remain unchanged');
 });
+
+test('v0.30.2 (PR #31 review 1a-1c): char-by-char streaming redacts shortened/relative RouterOS commands, Cisco config-mode AAA keys, and --More-- paged keys in .log and .cast', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-v302-rev-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const audit = new AuditLogger({ auditDir: tmpDir, recordTranscripts: true, redactSecrets: true });
+  const sid = '44444444-5555-4666-8777-888888888888';
+  const tx = audit.createTranscript(sid, { user: 'ops', hostname: 'r1', host: '10.0.0.1', port: 22, started_at: new Date().toISOString() });
+
+  const bs10 = '\b'.repeat(10);
+  const sp10 = ' '.repeat(10);
+  const streamPayload = [
+    // 1a: all 5 shortened / relative RouterOS variants
+    '[admin@R1] > /snmp/community/pr\r\nColumns: NAME, ADDRESSES\r\n#   NAME    ADDRESSES\r\n0 * SECRET_A1  10.0.0.0/8\r\n',
+    '[admin@R1] > /snmp comm pri\r\nColumns: NAME, ADDRESSES\r\n#   NAME    ADDRESSES\r\n0 * SECRET_A2  10.0.0.0/8\r\n',
+    '[admin@R1] > snmp/community/print\r\nColumns: NAME, ADDRESSES\r\n#   NAME    ADDRESSES\r\n0 * SECRET_A3  10.0.0.0/8\r\n',
+    '[admin@R1] /snmp> community/print\r\nColumns: NAME, ADDRESSES\r\n#   NAME    ADDRESSES\r\n0 * SECRET_A4  10.0.0.0/8\r\n',
+    '[admin@R1] /snmp/community> pr\r\nColumns: NAME, ADDRESSES\r\n#   NAME    ADDRESSES\r\n0 * SECRET_A5  10.0.0.0/8\r\n',
+    // Unchanged RouterOS tables
+    '[admin@R1] > /ip/address/print\r\nColumns: ADDRESS, NETWORK, INTERFACE\r\n#   ADDRESS          NETWORK      INTERFACE\r\n0   10.0.0.1/24      10.0.0.0     ether1\r\n',
+    '[admin@R1] > /interface/print\r\nColumns: NAME, TYPE\r\n#   NAME    TYPE\r\n0 R ether1  ether\r\n',
+    // 1b: Cisco config mode when key is not the first line
+    'sw(config)#tacacs server T1\r\nsw(config-server-tacacs)#address ipv4 10.0.0.1\r\nsw(config-server-tacacs)#key 7 SECRET_B1\r\nsw(config-server-tacacs)#exit\r\n',
+    'sw(config)#radius server R1\r\nsw(config-server-radius)#address ipv4 10.0.0.2\r\nsw(config-server-radius)#key SECRET_B2\r\nsw(config-server-radius)#end\r\n',
+    // 1c: Paging inside tacacs/radius server block (both backspace and CR forms)
+    `tacacs server T2\r\n address ipv4 10.0.0.3\r\n --More-- ${bs10}${sp10}${bs10} key 7 SECRET_C1\r\n!\r\n`,
+    'radius server R2\r\n address ipv4 10.0.0.4\r\n --More-- \r         \r key 7 SECRET_C2\r\n!\r\n',
+    // Ordinary unchanged lines
+    'neighbor PG description password reset\r\n',
+    'key chain OSPF\r\n',
+  ].join('');
+
+  for (const ch of streamPayload) {
+    tx.write(ch);
+  }
+  await tx.close();
+
+  const log = fs.readFileSync(path.join(tmpDir, 'transcripts', `${sid}.log`), 'utf8');
+  const cast = fs.readFileSync(path.join(tmpDir, 'transcripts', `${sid}.cast`), 'utf8');
+
+  for (const secret of ['SECRET_A1', 'SECRET_A2', 'SECRET_A3', 'SECRET_A4', 'SECRET_A5', 'SECRET_B1', 'SECRET_B2', 'SECRET_C1', 'SECRET_C2']) {
+    assert.ok(!log.includes(secret), `transcript .log leaked ${secret}:\n${log}`);
+    assert.ok(!cast.includes(secret), `recording .cast leaked ${secret}:\n${cast}`);
+  }
+  assert.ok(log.includes('0   10.0.0.1/24      10.0.0.0     ether1'), '/ip/address/print must stay unchanged');
+  assert.ok(log.includes('0 R ether1  ether'), '/interface/print must stay unchanged');
+  assert.ok(log.includes('neighbor PG description password reset'), 'neighbor PG description password reset must stay unchanged');
+  assert.ok(log.includes('key chain OSPF'), 'key chain OSPF must stay unchanged');
+});

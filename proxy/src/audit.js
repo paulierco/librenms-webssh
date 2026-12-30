@@ -1,17 +1,117 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const ANSI_RE = /(?:\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_])/g;
+const TERMINAL_TOKEN_RE = /\x1b\[([0-?]*)([ -/]*)([@-~])|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]|[\r\b]|[^\x1b\r\b]/g;
+
+function renderTerminalLine(line) {
+  if (!/[\x1b\r\b]/.test(line)) {
+    return line;
+  }
+  const chars = [];
+  let cursor = 0;
+  TERMINAL_TOKEN_RE.lastIndex = 0;
+  let m;
+  while ((m = TERMINAL_TOKEN_RE.exec(line)) !== null) {
+    const tok = m[0];
+    if (tok === '\r') {
+      cursor = 0;
+    } else if (tok === '\b') {
+      if (cursor > 0) cursor -= 1;
+    } else if (tok.startsWith('\x1b')) {
+      if (m[3] && !m[2]) {
+        const param = m[1] || '';
+        const finalCh = m[3];
+        if (finalCh === 'K') {
+          if (param === '' || param === '0') {
+            if (cursor < chars.length) chars.length = cursor;
+          } else if (param === '2') {
+            chars.length = 0;
+          } else if (param === '1') {
+            const limit = Math.min(cursor + 1, chars.length);
+            for (let k = 0; k < limit; k += 1) chars[k] = ' ';
+          }
+        } else if (finalCh === 'G') {
+          cursor = Math.max(0, (parseInt(param || '1', 10) || 1) - 1);
+        } else if (finalCh === 'D') {
+          cursor = Math.max(0, cursor - (parseInt(param || '1', 10) || 1));
+        } else if (finalCh === 'C') {
+          cursor += (parseInt(param || '1', 10) || 1);
+        }
+      }
+    } else {
+      while (chars.length < cursor) chars.push(' ');
+      chars[cursor] = tok;
+      cursor += 1;
+    }
+  }
+  while (chars.length > cursor && chars[chars.length - 1] === ' ') {
+    chars.pop();
+  }
+  return chars.join('');
+}
 
 export function stripAnsi(text) {
-  return String(text).replace(ANSI_RE, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const norm = String(text).replace(/\r\n/g, '\n');
+  if (!/[\x1b\r\b]/.test(norm)) {
+    return norm;
+  }
+  return norm.split('\n').map(renderTerminalLine).join('\n');
+}
+
+function isRouterOsAbbrev(word, full, minLen = 1) {
+  const w = word.toLowerCase();
+  return w.length >= minLen && w.length <= full.length && full.startsWith(w);
+}
+
+/**
+ * Resolve a RouterOS prompt path + typed command into an SNMP community action:
+ * 'print', 'modify' (add/set), 'enter' (/snmp/community section), or null.
+ */
+function parseRouterOsSnmpAction(promptPath, typedCmd) {
+  const promptSegs = String(promptPath || '')
+    .split(/[\s/]+/)
+    .filter(Boolean);
+  const cmd = String(typedCmd || '').trim();
+  const isAbsolute = cmd.startsWith('/');
+  const segments = isAbsolute ? [] : [...promptSegs];
+  let hasExtraTokens = false;
+
+  if (cmd !== '') {
+    const tokens = cmd.split(/\s+/);
+    for (const tok of tokens) {
+      if (!/^\/?(?:[a-z][a-z0-9-]*|\.\.)(?:\/(?:[a-z][a-z0-9-]*|\.\.))*\/?$/i.test(tok)) {
+        hasExtraTokens = true;
+        break;
+      }
+      for (const part of tok.split('/')) {
+        if (!part) continue;
+        if (part === '..') {
+          segments.pop();
+        } else {
+          segments.push(part);
+        }
+      }
+    }
+  }
+
+  if (segments.length < 2) return null;
+  if (!isRouterOsAbbrev(segments[0], 'snmp', 2) || !isRouterOsAbbrev(segments[1], 'community', 1)) {
+    return null;
+  }
+  if (segments.length === 2) {
+    return hasExtraTokens ? null : 'enter';
+  }
+  const action = segments[2];
+  if (isRouterOsAbbrev(action, 'print', 1)) return 'print';
+  if (isRouterOsAbbrev(action, 'add', 1) || isRouterOsAbbrev(action, 'set', 1)) return 'modify';
+  return null;
 }
 
 const SECRET_PATTERNS = [
-  // Cisco / IOS / NX-OS / Arista
+  // Cisco / IOS / NX-OS / IOS-XR / Arista
   [/(\bsnmp-server\s+community\s+)(\S+)/gi, '$1[REDACTED]'],
-  [/(\bsnmp-server\s+host\s+(?:vrf\s+\S+\s+)?\S+(?:\s+(?:vrf\s+\S+|traps|informs|version\s+(?:1|2c)))*\s+)(?!(?:vrf|traps|informs|version)(?:\s|$))(")([^"\n]*)(")/gi, '$1$2[REDACTED]$4'],
-  [/(\bsnmp-server\s+host\s+(?:vrf\s+\S+\s+)?\S+(?:\s+(?:vrf\s+\S+|traps|informs|version\s+(?:1|2c)))*\s+)(?!(?:vrf|traps|informs|version)(?:\s|$))([^\s"\n]+)/gi, '$1[REDACTED]'],
+  [/(\bsnmp-server\s+host\s+(?:vrf\s+\S+\s+)?\S+(?:\s+(?:vrf\s+\S+|traps|informs|version\s+(?:1|2c)|encrypted|clear))*\s+)(?!(?:vrf|traps|informs|version|encrypted|clear)(?:\s|$))(")([^"\n]*)(")/gi, '$1$2[REDACTED]$4'],
+  [/(\bsnmp-server\s+host\s+(?:vrf\s+\S+\s+)?\S+(?:\s+(?:vrf\s+\S+|traps|informs|version\s+(?:1|2c)|encrypted|clear))*\s+)(?!(?:vrf|traps|informs|version|encrypted|clear)(?:\s|$))([^\s"\n]+)/gi, '$1[REDACTED]'],
   [/(\bneighbor\s+\S+\s+password\s+(?:\d+\s+)?)(")([^"\n]*)(")/gi, '$1$2[REDACTED]$4'],
   [/(\bneighbor\s+\S+\s+password\s+(?:\d+\s+)?)([^\s"\n]+)/gi, '$1[REDACTED]'],
   [/(\b(?:enable|line|tacacs-server|radius-server|ntp|crypto\s+isakmp|aaa)\b[^\n]*?\b(?:secret|password|key|pre-shared-key|shared-secret)\s+(?:\d+\s+)?)(\S+)/gi, '$1[REDACTED]'],
@@ -81,7 +181,7 @@ export function redactSecrets(text, state = null) {
   if (typeof ctx.routerOsSnmpColCount !== 'number') ctx.routerOsSnmpColCount = 0;
   if (typeof ctx.inCiscoAaaServerBlock !== 'boolean') ctx.inCiscoAaaServerBlock = false;
 
-  const raw = String(text || '').replace(/\\\r?\n[ \t]*/g, '');
+  const raw = stripAnsi(String(text || '')).replace(/\\\n[ \t]*/g, '');
   const lines = raw.split('\n');
   const lineCount = raw.endsWith('\n') ? lines.length - 1 : lines.length;
   for (let i = 0; i < lineCount; i += 1) {
@@ -89,9 +189,22 @@ export function redactSecrets(text, state = null) {
     const trimmed = line.trim();
 
     // Multi-line Cisco `tacacs server <name>` / `radius server <name>` block context.
+    const ciscoAaaPrompt = trimmed.match(/^([A-Za-z0-9_.:()-]+\(config[^)]*(?:tacacs|radius)[^)]*\)[#>])\s*(.*)$/i);
     if (/^(?:tacacs|radius)\s+server\s+\S+/i.test(line)
       || /^[A-Za-z0-9_.:()-]+(?:\([^)]*\))?[#>]\s*(?:tacacs|radius)\s+server\s+\S+/i.test(trimmed)) {
       ctx.inCiscoAaaServerBlock = true;
+    } else if (ciscoAaaPrompt) {
+      const subCmd = ciscoAaaPrompt[2].trim();
+      if (/^(?:exit|end)\b/i.test(subCmd)) {
+        ctx.inCiscoAaaServerBlock = false;
+      } else {
+        ctx.inCiscoAaaServerBlock = true;
+        if (/^key\s+/i.test(subCmd)) {
+          line = line
+            .replace(/^(\s*[A-Za-z0-9_.:()-]+\(config[^)]*(?:tacacs|radius)[^)]*\)[#>]\s*key\s+(?:[067]\s+)?)(")([^"\n]*)(")/i, '$1$2[REDACTED]$4')
+            .replace(/^(\s*[A-Za-z0-9_.:()-]+\(config[^)]*(?:tacacs|radius)[^)]*\)[#>]\s*key\s+(?:[067]\s+)?)([^\s"\n]+)/i, '$1[REDACTED]');
+        }
+      }
     } else if (ctx.inCiscoAaaServerBlock) {
       if (/^[ \t]+\S/.test(line)) {
         if (/^[ \t]+key\s+/i.test(line)) {
@@ -99,10 +212,8 @@ export function redactSecrets(text, state = null) {
             .replace(/^([ \t]+key\s+(?:[067]\s+)?)(")([^"\n]*)(")/i, '$1$2[REDACTED]$4')
             .replace(/^([ \t]+key\s+(?:[067]\s+)?)([^\s"\n]+)/i, '$1[REDACTED]');
         }
-      } else if (/^[A-Za-z0-9_.:()-]+\([^)]*(?:tacacs|radius)[^)]*\)#\s*key\s+/i.test(trimmed)) {
-        line = line
-          .replace(/^(\s*[A-Za-z0-9_.:()-]+\([^)]*(?:tacacs|radius)[^)]*\)#\s*key\s+(?:[067]\s+)?)(")([^"\n]*)(")/i, '$1$2[REDACTED]$4')
-          .replace(/^(\s*[A-Za-z0-9_.:()-]+\([^)]*(?:tacacs|radius)[^)]*\)#\s*key\s+(?:[067]\s+)?)([^\s"\n]+)/i, '$1[REDACTED]');
+      } else if (/^--More--(?:\s|$)/i.test(trimmed)) {
+        // Stay inside block across standalone pager lines.
       } else {
         ctx.inCiscoAaaServerBlock = false;
       }
@@ -116,44 +227,42 @@ export function redactSecrets(text, state = null) {
       ctx.routerOsSnmpColCount = 0;
       const promptPath = promptMatch[1].trim();
       const afterPrompt = promptMatch[2].trim();
-      if (/^\/snmp(?:\/|\s+)community(?:\/|\s+)print\b/i.test(afterPrompt)) {
+      const rosAction = parseRouterOsSnmpAction(promptPath, afterPrompt);
+      if (rosAction === 'print') {
         ctx.inRouterOsSnmpPrint = true;
         ctx.inRouterOsSnmpCommunity = false;
-      } else if (/^\/snmp(?:\/|\s+)community$/i.test(promptPath)) {
-        ctx.inRouterOsSnmpCommunity = true;
-        if (/^print\b/i.test(afterPrompt)) {
-          ctx.inRouterOsSnmpPrint = true;
-        } else if (/^\/(?!snmp(?:\/|\s+)community(?:\b|$))/i.test(afterPrompt)) {
-          ctx.inRouterOsSnmpCommunity = false;
-        } else if (/^(?:add|set)\b/i.test(afterPrompt)) {
-          const bracketEnd = line.indexOf(']');
-          const gtIdx = line.indexOf('>', bracketEnd >= 0 ? bracketEnd : 0);
-          if (gtIdx >= 0) {
-            line = line.slice(0, gtIdx + 1) + line.slice(gtIdx + 1)
-              .replace(/(\bname=)(")([^"\n]*)(")/gi, '$1$2[REDACTED]$4')
-              .replace(/(\bname=)([^\s"\n]+)/gi, '$1[REDACTED]');
-          }
+      } else if (rosAction === 'modify') {
+        ctx.inRouterOsSnmpCommunity = parseRouterOsSnmpAction(promptPath, '') === 'enter';
+        const bracketEnd = line.indexOf(']');
+        const gtIdx = line.indexOf('>', bracketEnd >= 0 ? bracketEnd : 0);
+        if (gtIdx >= 0) {
+          line = line.slice(0, gtIdx + 1) + line.slice(gtIdx + 1)
+            .replace(/(\bname=)(")([^"\n]*)(")/gi, '$1$2[REDACTED]$4')
+            .replace(/(\bname=)([^\s"\n]+)/gi, '$1[REDACTED]');
         }
-      } else if (/^\/snmp(?:\/|\s+)community$/i.test(afterPrompt)) {
+      } else if (rosAction === 'enter') {
         ctx.inRouterOsSnmpCommunity = true;
       } else {
         ctx.inRouterOsSnmpCommunity = false;
       }
-    } else if (/^\/snmp(?:\/|\s+)community(?:\/|\s+)print\b/i.test(trimmed)) {
-      ctx.inRouterOsSnmpPrint = true;
-      ctx.routerOsSnmpNameCol = 0;
-      ctx.routerOsSnmpColCount = 0;
-      ctx.inRouterOsSnmpCommunity = false;
-    } else if (/^\/snmp(?:\/|\s+)community$/i.test(trimmed)) {
-      ctx.inRouterOsSnmpCommunity = true;
-      ctx.inRouterOsSnmpPrint = false;
-      ctx.routerOsSnmpNameCol = 0;
-      ctx.routerOsSnmpColCount = 0;
     } else if (trimmed.startsWith('/')) {
-      ctx.inRouterOsSnmpCommunity = false;
       ctx.inRouterOsSnmpPrint = false;
       ctx.routerOsSnmpNameCol = 0;
       ctx.routerOsSnmpColCount = 0;
+      const rosAction = parseRouterOsSnmpAction('', trimmed);
+      if (rosAction === 'print') {
+        ctx.inRouterOsSnmpPrint = true;
+        ctx.inRouterOsSnmpCommunity = false;
+      } else if (rosAction === 'enter') {
+        ctx.inRouterOsSnmpCommunity = true;
+      } else if (rosAction === 'modify') {
+        ctx.inRouterOsSnmpCommunity = false;
+        line = line
+          .replace(/(\bname=)(")([^"\n]*)(")/gi, '$1$2[REDACTED]$4')
+          .replace(/(\bname=)([^\s"\n]+)/gi, '$1[REDACTED]');
+      } else {
+        ctx.inRouterOsSnmpCommunity = false;
+      }
     } else if (ctx.inRouterOsSnmpPrint) {
       const colsMatch = trimmed.match(/^Columns:\s*(.+)$/i);
       const hdrMatch = trimmed.match(/^#\s+(.+)$/);
@@ -164,7 +273,7 @@ export function redactSecrets(text, state = null) {
           ctx.routerOsSnmpNameCol = nameIdx;
           ctx.routerOsSnmpColCount = cols.length;
         }
-      } else if (/^Flags:\s/i.test(trimmed)) {
+      } else if (/^Flags:\s/i.test(trimmed) || /^--More--(?:\s|$)/i.test(trimmed)) {
         // Stay inside RouterOS print output.
       } else if (hdrMatch) {
         const cols = hdrMatch[1].trim().split(/\s+/).map((s) => s.toUpperCase()).filter(Boolean);
@@ -196,13 +305,13 @@ export function redactSecrets(text, state = null) {
         .replace(/(\bname=)([^\s"\n]+)/gi, '$1[REDACTED]');
     }
 
-    // Cisco SNMPv3 `snmp-server user ... auth <alg> <secret> priv <alg> <secret>`
+    // Cisco / NX-OS SNMPv3 `snmp-server user ... auth <alg> <secret> priv [<alg>] <secret>`
     if (/\bsnmp-server\s+user\b/i.test(line)) {
       line = line
         .replace(/(\bauth\s+(?:md5|sha(?:-?2\s+(?:224|256|384|512)|-?(?:224|256|384|512))?)\s+(?:encrypted\s+)?)(")([^"\n]*)(")/gi, '$1$2[REDACTED]$4')
         .replace(/(\bauth\s+(?:md5|sha(?:-?2\s+(?:224|256|384|512)|-?(?:224|256|384|512))?)\s+(?:encrypted\s+)?)([^\s"\n]+)/gi, '$1[REDACTED]')
-        .replace(/(\bpriv\s+(?:3?des|aes(?:\s+(?:128|192|256)|-?(?:128|192|256))?)\s+(?:encrypted\s+)?)(")([^"\n]*)(")/gi, '$1$2[REDACTED]$4')
-        .replace(/(\bpriv\s+(?:3?des|aes(?:\s+(?:128|192|256)|-?(?:128|192|256))?)\s+(?:encrypted\s+)?)([^\s"\n]+)/gi, '$1[REDACTED]');
+        .replace(/(\bpriv\s+(?:(?:3?des|aes(?:\s+(?:128|192|256)|-?(?:128|192|256))?)\s+)?(?:encrypted\s+)?)(")([^"\n]*)(")/gi, '$1$2[REDACTED]$4')
+        .replace(/(\bpriv\s+(?:(?:3?des|aes(?:\s+(?:128|192|256)|-?(?:128|192|256))?)\s+)?(?:encrypted\s+)?)([^\s"\n]+)/gi, '$1[REDACTED]');
     }
 
     for (const [re, rep] of SECRET_PATTERNS) {
