@@ -107,6 +107,10 @@ final class SnapshotStore
         $patterns = [
             // Cisco / IOS / NX-OS / Arista
             '/(\bsnmp-server\s+community\s+)(\S+)/i' => '$1[REDACTED]',
+            '/(\bsnmp-server\s+host\s+(?:vrf\s+\S+\s+)?\S+(?:\s+(?:vrf\s+\S+|traps|informs|version\s+(?:1|2c)))*\s+)(?!(?:vrf|traps|informs|version)(?:\s|$))(")([^"\n]*)(")/i' => '$1$2[REDACTED]$4',
+            '/(\bsnmp-server\s+host\s+(?:vrf\s+\S+\s+)?\S+(?:\s+(?:vrf\s+\S+|traps|informs|version\s+(?:1|2c)))*\s+)(?!(?:vrf|traps|informs|version)(?:\s|$))([^\s"\n]+)/i' => '$1[REDACTED]',
+            '/(\bneighbor\s+\S+\s+password\s+(?:\d+\s+)?)(")([^"\n]*)(")/i' => '$1$2[REDACTED]$4',
+            '/(\bneighbor\s+\S+\s+password\s+(?:\d+\s+)?)([^\s"\n]+)/i' => '$1[REDACTED]',
             '/(\b(?:enable|line|tacacs-server|radius-server|ntp|crypto\s+isakmp|aaa)\b[^\n]*?\b(?:secret|password|key|pre-shared-key|shared-secret)\s+(?:\d+\s+)?)(\S+)/i' => '$1[REDACTED]',
             '/(\busername\s+\S+[^\n]*?\b(?:secret|password)\s+(?:\d+\s+)?)(\S+)/i' => '$1[REDACTED]',
             // Junos (set snmp community ..., set system root-authentication encrypted-password "...", set ... secret/password)
@@ -135,15 +139,51 @@ final class SnapshotStore
         // Join RouterOS backslash-wrapped continuation lines before matching.
         $joined = (string) preg_replace('/\\\\\r?\n[ \t]*/', '', $text);
         $lines = explode("\n", $joined);
+        $lineCount = str_ends_with($joined, "\n") ? count($lines) - 1 : count($lines);
         $inRouterOsSnmpCommunity = false;
-        foreach ($lines as $idx => $line) {
+        $inRouterOsSnmpPrint = false;
+        $routerOsSnmpNameCol = 0;
+        $routerOsSnmpColCount = 0;
+        $inCiscoAaaServerBlock = false;
+        for ($idx = 0; $idx < $lineCount; $idx++) {
+            $line = $lines[$idx];
             $trimmed = trim($line);
+
+            // Multi-line Cisco `tacacs server <name>` / `radius server <name>` block context.
+            if (preg_match('/^(?:tacacs|radius)\s+server\s+\S+/i', $line) === 1
+                || preg_match('/^[A-Za-z0-9_.:()-]+(?:\([^)]*\))?[#>]\s*(?:tacacs|radius)\s+server\s+\S+/i', $trimmed) === 1) {
+                $inCiscoAaaServerBlock = true;
+            } elseif ($inCiscoAaaServerBlock) {
+                if (preg_match('/^[ \t]+\S/', $line) === 1) {
+                    if (preg_match('/^[ \t]+key\s+/i', $line) === 1) {
+                        $line = (string) preg_replace('/^([ \t]+key\s+(?:[067]\s+)?)(")([^"\n]*)(")/i', '$1$2[REDACTED]$4', $line);
+                        $line = (string) preg_replace('/^([ \t]+key\s+(?:[067]\s+)?)([^\s"\n]+)/i', '$1[REDACTED]', $line);
+                    }
+                } elseif (preg_match('/^[A-Za-z0-9_.:()-]+\([^)]*(?:tacacs|radius)[^)]*\)#\s*key\s+/i', $trimmed) === 1) {
+                    $line = (string) preg_replace('/^(\s*[A-Za-z0-9_.:()-]+\([^)]*(?:tacacs|radius)[^)]*\)#\s*key\s+(?:[067]\s+)?)(")([^"\n]*)(")/i', '$1$2[REDACTED]$4', $line);
+                    $line = (string) preg_replace('/^(\s*[A-Za-z0-9_.:()-]+\([^)]*(?:tacacs|radius)[^)]*\)#\s*key\s+(?:[067]\s+)?)([^\s"\n]+)/i', '$1[REDACTED]', $line);
+                } else {
+                    $inCiscoAaaServerBlock = false;
+                }
+            }
+
+            // RouterOS prompt, `/snmp/community` section, and `/snmp/community/print` table/terse context.
             if (preg_match('/^\[[^\]]+\]\s*(.*?)\s*>(.*)$/', $trimmed, $pm) === 1) {
+                $inRouterOsSnmpPrint = false;
+                $routerOsSnmpNameCol = 0;
+                $routerOsSnmpColCount = 0;
                 $promptPath = trim($pm[1]);
                 $afterPrompt = trim($pm[2]);
-                if (preg_match('/^\/snmp(?:\/|\s+)community$/i', $promptPath) === 1) {
+                if (preg_match('/^\/snmp(?:\/|\s+)community(?:\/|\s+)print\b/i', $afterPrompt) === 1) {
+                    $inRouterOsSnmpPrint = true;
+                    $inRouterOsSnmpCommunity = false;
+                } elseif (preg_match('/^\/snmp(?:\/|\s+)community$/i', $promptPath) === 1) {
                     $inRouterOsSnmpCommunity = true;
-                    if (preg_match('/^(?:add|set)\b/i', $afterPrompt) === 1) {
+                    if (preg_match('/^print\b/i', $afterPrompt) === 1) {
+                        $inRouterOsSnmpPrint = true;
+                    } elseif (preg_match('/^\/(?!snmp(?:\/|\s+)community(?:\b|$))/i', $afterPrompt) === 1) {
+                        $inRouterOsSnmpCommunity = false;
+                    } elseif (preg_match('/^(?:add|set)\b/i', $afterPrompt) === 1) {
                         $bracketEnd = strpos($line, ']');
                         $gtIdx = strpos($line, '>', $bracketEnd !== false ? $bracketEnd : 0);
                         if ($gtIdx !== false) {
@@ -159,17 +199,66 @@ final class SnapshotStore
                 } else {
                     $inRouterOsSnmpCommunity = false;
                 }
-            } else {
-                if (preg_match('/^\/snmp(?:\/|\s+)community$/i', $trimmed) === 1) {
-                    $inRouterOsSnmpCommunity = true;
-                } elseif (str_starts_with($trimmed, '/')) {
-                    $inRouterOsSnmpCommunity = false;
-                }
-                if ($inRouterOsSnmpCommunity && preg_match('/^(?:add|set)\b/i', $trimmed) === 1) {
+            } elseif (preg_match('/^\/snmp(?:\/|\s+)community(?:\/|\s+)print\b/i', $trimmed) === 1) {
+                $inRouterOsSnmpPrint = true;
+                $routerOsSnmpNameCol = 0;
+                $routerOsSnmpColCount = 0;
+                $inRouterOsSnmpCommunity = false;
+            } elseif (preg_match('/^\/snmp(?:\/|\s+)community$/i', $trimmed) === 1) {
+                $inRouterOsSnmpCommunity = true;
+                $inRouterOsSnmpPrint = false;
+                $routerOsSnmpNameCol = 0;
+                $routerOsSnmpColCount = 0;
+            } elseif (str_starts_with($trimmed, '/')) {
+                $inRouterOsSnmpCommunity = false;
+                $inRouterOsSnmpPrint = false;
+                $routerOsSnmpNameCol = 0;
+                $routerOsSnmpColCount = 0;
+            } elseif ($inRouterOsSnmpPrint) {
+                if (preg_match('/^Columns:\s*(.+)$/i', $trimmed, $cm) === 1) {
+                    $cols = array_values(array_filter(array_map(static fn (string $s): string => strtoupper(trim($s)), explode(',', $cm[1]))));
+                    $nameIdx = array_search('NAME', $cols, true);
+                    if ($nameIdx !== false) {
+                        $routerOsSnmpNameCol = (int) $nameIdx;
+                        $routerOsSnmpColCount = count($cols);
+                    }
+                } elseif (preg_match('/^Flags:\s/i', $trimmed) === 1) {
+                    // Stay inside RouterOS print output.
+                } elseif (preg_match('/^#\s+(.+)$/', $trimmed, $hm) === 1) {
+                    $cols = array_values(array_filter(array_map('strtoupper', preg_split('/\s+/', trim($hm[1])) ?: [])));
+                    $nameIdx = array_search('NAME', $cols, true);
+                    if ($nameIdx !== false) {
+                        $routerOsSnmpNameCol = (int) $nameIdx;
+                        $routerOsSnmpColCount = count($cols);
+                    }
+                } elseif (preg_match('/^\s*\d+(?:\s+|$)/', $line) === 1) {
+                    if (preg_match('/\bname=/i', $line) === 1) {
+                        $line = (string) preg_replace('/(\bname=)(")([^"\n]*)(")/i', '$1$2[REDACTED]$4', $line);
+                        $line = (string) preg_replace('/(\bname=)([^\s"\n]+)/i', '$1[REDACTED]', $line);
+                    } else {
+                        $line = self::redactRouterOsTableColumn($line, $routerOsSnmpNameCol, $routerOsSnmpColCount);
+                    }
+                } elseif (preg_match('/^[ \t]+\S/', $line) === 1 && preg_match('/\bname=/i', $line) === 1) {
                     $line = (string) preg_replace('/(\bname=)(")([^"\n]*)(")/i', '$1$2[REDACTED]$4', $line);
                     $line = (string) preg_replace('/(\bname=)([^\s"\n]+)/i', '$1[REDACTED]', $line);
+                } elseif ($trimmed !== '') {
+                    $inRouterOsSnmpPrint = false;
+                    $routerOsSnmpNameCol = 0;
+                    $routerOsSnmpColCount = 0;
                 }
+            } elseif ($inRouterOsSnmpCommunity && preg_match('/^(?:add|set)\b/i', $trimmed) === 1) {
+                $line = (string) preg_replace('/(\bname=)(")([^"\n]*)(")/i', '$1$2[REDACTED]$4', $line);
+                $line = (string) preg_replace('/(\bname=)([^\s"\n]+)/i', '$1[REDACTED]', $line);
             }
+
+            // Cisco SNMPv3 `snmp-server user ... auth <alg> <secret> priv <alg> <secret>`
+            if (preg_match('/\bsnmp-server\s+user\b/i', $line) === 1) {
+                $line = (string) preg_replace('/(\bauth\s+(?:md5|sha(?:-?2\s+(?:224|256|384|512)|-?(?:224|256|384|512))?)\s+(?:encrypted\s+)?)(")([^"\n]*)(")/i', '$1$2[REDACTED]$4', $line);
+                $line = (string) preg_replace('/(\bauth\s+(?:md5|sha(?:-?2\s+(?:224|256|384|512)|-?(?:224|256|384|512))?)\s+(?:encrypted\s+)?)([^\s"\n]+)/i', '$1[REDACTED]', $line);
+                $line = (string) preg_replace('/(\bpriv\s+(?:3?des|aes(?:\s+(?:128|192|256)|-?(?:128|192|256))?)\s+(?:encrypted\s+)?)(")([^"\n]*)(")/i', '$1$2[REDACTED]$4', $line);
+                $line = (string) preg_replace('/(\bpriv\s+(?:3?des|aes(?:\s+(?:128|192|256)|-?(?:128|192|256))?)\s+(?:encrypted\s+)?)([^\s"\n]+)/i', '$1[REDACTED]', $line);
+            }
+
             foreach ($patterns as $re => $rep) {
                 $line = (string) preg_replace($re, $rep, $line);
             }
@@ -177,6 +266,40 @@ final class SnapshotStore
         }
 
         return implode("\n", $lines);
+    }
+
+    private static function redactRouterOsTableColumn(string $line, int $nameColIdx, int $colCount): string
+    {
+        if (preg_match('/^(\s*\d+\s+)/', $line, $pm) !== 1) {
+            return $line;
+        }
+        $offset = strlen($pm[1]);
+        $rest = substr($line, $offset);
+        if (preg_match_all('/"[^"\n]*"|\S+/', $rest, $matches, PREG_OFFSET_CAPTURE) <= 0) {
+            return $line;
+        }
+        $tokens = $matches[0];
+        $dataStart = 0;
+        if (count($tokens) > 1) {
+            $first = $tokens[0][0];
+            if (
+                ($colCount > 0 && count($tokens) > $colCount && preg_match('/^[*A-Z]{1,4}$/', $first) === 1)
+                || preg_match('/^\*+$/', $first) === 1
+                || ($colCount === 0 && str_contains($first, '*') && preg_match('/^[*A-Z]{1,4}$/', $first) === 1)
+            ) {
+                $dataStart = 1;
+            }
+        }
+        $targetIdx = $dataStart + $nameColIdx;
+        if (! isset($tokens[$targetIdx])) {
+            return $line;
+        }
+        $val = $tokens[$targetIdx][0];
+        $start = $offset + $tokens[$targetIdx][1];
+        $len = strlen($val);
+        $replacement = (str_starts_with($val, '"') && str_ends_with($val, '"')) ? '"[REDACTED]"' : '[REDACTED]';
+
+        return substr($line, 0, $start).$replacement.substr($line, $start + $len);
     }
 
     /**

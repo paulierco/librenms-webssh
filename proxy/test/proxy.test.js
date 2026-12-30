@@ -4057,3 +4057,50 @@ test('v0.30.1: shared secret-prompts.json fixture matches identically in proxy a
     assert.equal(feIsSecretPrompt(row.input), row.expected, `frontend isSecretPrompt failed for ${row.name}: ${JSON.stringify(row.input)}`);
   }
 });
+
+test('v0.30.2: char-by-char streaming createTranscript redacts RouterOS print/terse and Cisco tacacs/radius blocks in .log and .cast', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-v302-redact-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const audit = new AuditLogger({ auditDir: tmpDir, recordTranscripts: true, redactSecrets: true });
+  const sid = '33333333-4444-4555-8666-777777777777';
+  const tx = audit.createTranscript(sid, { user: 'ops', hostname: 'r1', host: '10.0.0.1', port: 22, started_at: new Date().toISOString() });
+
+  const streamPayload = [
+    '[admin@R1] > /snmp/community/print\r\n',
+    'Columns: NAME, ADDRESSES\r\n',
+    '#   NAME    ADDRESSES\r\n',
+    '0 * SECRET_TBL  10.0.0.0/8\r\n',
+    '[admin@R1] > /snmp/community/print terse\r\n',
+    '0 name=SECRET_TERSE addresses=10.0.0.0/8\r\n',
+    '[admin@R1] > /interface print terse\r\n',
+    '0 name=ether1\r\n',
+    'tacacs server T1\r\n',
+    ' address ipv4 10.0.0.1\r\n',
+    ' key 7 SECRET_TACACS\r\n',
+    '!\r\n',
+    'radius server R1\r\n',
+    ' address ipv4 10.0.0.2\r\n',
+    ' key SECRET_RADIUS\r\n',
+    '!\r\n',
+    'key chain OSPF\r\n',
+  ].join('');
+
+  for (const ch of streamPayload) {
+    tx.write(ch);
+  }
+  await tx.close();
+
+  const log = fs.readFileSync(path.join(tmpDir, 'transcripts', `${sid}.log`), 'utf8');
+  const cast = fs.readFileSync(path.join(tmpDir, 'transcripts', `${sid}.cast`), 'utf8');
+
+  for (const secret of ['SECRET_TBL', 'SECRET_TERSE', 'SECRET_TACACS', 'SECRET_RADIUS']) {
+    assert.ok(!log.includes(secret), `transcript .log leaked ${secret}:\n${log}`);
+    assert.ok(!cast.includes(secret), `recording .cast leaked ${secret}:\n${cast}`);
+  }
+  assert.ok(log.includes('0 * [REDACTED]  10.0.0.0/8'), 'RouterOS print table NAME column must be redacted');
+  assert.ok(log.includes('0 name=[REDACTED] addresses=10.0.0.0/8'), 'RouterOS terse name= must be redacted');
+  assert.ok(log.includes('0 name=ether1'), '/interface print terse name=ether1 must remain unchanged');
+  assert.ok(log.includes(' key 7 [REDACTED]'), 'Cisco tacacs server key 7 must be redacted');
+  assert.ok(log.includes(' key [REDACTED]'), 'Cisco radius server key must be redacted');
+  assert.ok(log.includes('key chain OSPF'), 'ordinary line key chain OSPF after block must remain unchanged');
+});
