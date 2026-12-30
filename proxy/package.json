@@ -1,7 +1,7 @@
 {
   "name": "librenms-webssh-proxy",
-  "version": "0.30.3",
-  "description": "Lightweight WebSocket-to-SSH bridge for community/librenms-webssh",
+  "version": "0.31.0",
+  "description": "Lightweight WebSocket-to-SSH bridge for paulierco/librenms-webssh",
   "private": true,
   "type": "module",
   "main": "src/server.js",
