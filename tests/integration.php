@@ -1715,6 +1715,61 @@ namespace {
         && str_contains($savedRedrawText, '0 R ether1  ether'),
         'v0.30.2 (1f): SnapshotStore::save() resolves redrawn \\r\\x1b[K RouterOS prompts and redacts SNMP community table while leaving /interface/print unchanged');
 
+    // ── 27. v0.30.2 (PR #31 reg 1): SnapshotStore bounds cursor movement (C/G) and preserves long normal text ──
+    $digits400 = str_repeat('9', 400);
+    $oomCases = [
+        "\x1b[999999999Cx\n",
+        "\x1b[999999999Gx\n",
+        "\x1b[{$digits400}Cx\n",
+        "\x1b[{$digits400}Gx\n",
+        str_repeat("\x1b[9999C", 5000)."x\n",
+    ];
+    $oomOk = true;
+    foreach ($oomCases as $oomInput) {
+        $t0 = microtime(true);
+        $rendered = \LibreNMS\Plugins\WebSsh\Services\SnapshotStore::renderTerminalText($oomInput);
+        $out = \LibreNMS\Plugins\WebSsh\Services\SnapshotStore::redactSecrets($oomInput);
+        $elapsed = microtime(true) - $t0;
+        if ($elapsed >= 1.0 || strlen($rendered) > 4200 || strlen($out) > 4200 || ! str_contains($rendered, 'x') || ! str_contains($out, 'x')) {
+            $oomOk = false;
+        }
+    }
+    $longNormal = str_repeat('A', 6000);
+    $longRender = \LibreNMS\Plugins\WebSsh\Services\SnapshotStore::renderTerminalText("\x1b[32m{$longNormal}\x1b[0m\r\n");
+    $longOut = \LibreNMS\Plugins\WebSsh\Services\SnapshotStore::redactSecrets("\x1b[32m{$longNormal}\x1b[0m\r\n");
+    itOk($oomOk && $longRender === $longNormal."\n" && $longOut === $longNormal."\n",
+        'v0.30.2 (PR #31 reg 1): SnapshotStore bounds cursor movement C/G for huge/repeated counts and preserves long normal text');
+
+    // ── 28. v0.30.2 (PR #31 reg 2): SnapshotStore two-form check catches erased secrets and keeps overwritten non-secret text ──
+    $erase45 = str_repeat("\x08 \x08", 45);
+    $erasedInput = "sw(config)#snmp-server community SECRET_E1 RO\r\x1b[Ksw(config)#show version\r\n"
+        ."sw# username bob password SECRET_E2\r\x1b[Ksw# show clock\r\n"
+        ."sw(config)#snmp-server community SECRET_E3 RO{$erase45}exit\r\n"
+        ."[admin@R1] > /ppp secret add name=x password=SECRET_E4\r\x1b[K[admin@R1] > /ip address print\r\n"
+        ."sw# show interface brief\r\x1b[Ksw# show clock\r\n";
+    $savedErased = $snapStore302->save([
+        'device_id' => 10,
+        'hostname' => 'sw1',
+        'os' => 'ios',
+        'label' => 'Erased secret check',
+        'tag' => 'other',
+        'uid' => 1,
+        'user' => 'netadmin',
+        'text' => $erasedInput,
+    ]);
+    $savedErasedText = (string) ($savedErased['text'] ?? '');
+    $erasedOk = ! str_contains($savedErasedText, 'SECRET_E1')
+        && ! str_contains($savedErasedText, 'SECRET_E2')
+        && ! str_contains($savedErasedText, 'SECRET_E3')
+        && ! str_contains($savedErasedText, 'SECRET_E4')
+        && str_contains($savedErasedText, 'sw(config)#snmp-server community [REDACTED] RO')
+        && str_contains($savedErasedText, 'sw# username bob password [REDACTED]')
+        && str_contains($savedErasedText, 'password=[REDACTED]')
+        && str_contains($savedErasedText, 'sw# show interface brief')
+        && str_contains($savedErasedText, 'sw# show clock');
+    itOk($erasedOk,
+        'v0.30.2 (PR #31 reg 2): SnapshotStore::save() redacts erased secrets while keeping overwritten text visible');
+
     // Cleanup temp directory.
     foreach (glob($tmpBase.'/*/*') ?: [] as $f) { @unlink($f); }
     foreach (glob($tmpBase.'/*') ?: [] as $f) { is_dir($f) ? @rmdir($f) : @unlink($f); }

@@ -1,7 +1,19 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const TERMINAL_TOKEN_RE = /\x1b\[([0-?]*)([ -/]*)([@-~])|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]|[\r\b]|[^\x1b\r\b]/g;
+const ANSI_RE = /(?:\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_])/g;
+const TERMINAL_TOKEN_RE = /\x1b\[([0-?]*)([ -/]*)([@-~])|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]|[\r\b]|[^\x1b\r\b]+/g;
+export const MAX_TERMINAL_COL = 4096;
+
+function parseCsiCount(param, max = MAX_TERMINAL_COL) {
+  if (!param) return 1;
+  const match = param.match(/^(\d+)/);
+  if (!match) return 1;
+  const digits = match[1].replace(/^0+/, '');
+  if (!digits) return 1;
+  if (digits.length > 9) return max;
+  return Math.min(parseInt(digits, 10), max);
+}
 
 function renderTerminalLine(line) {
   if (!/[\x1b\r\b]/.test(line)) {
@@ -31,17 +43,23 @@ function renderTerminalLine(line) {
             for (let k = 0; k < limit; k += 1) chars[k] = ' ';
           }
         } else if (finalCh === 'G') {
-          cursor = Math.max(0, (parseInt(param || '1', 10) || 1) - 1);
+          cursor = Math.min(MAX_TERMINAL_COL, Math.max(0, parseCsiCount(param, MAX_TERMINAL_COL + 1) - 1));
         } else if (finalCh === 'D') {
-          cursor = Math.max(0, cursor - (parseInt(param || '1', 10) || 1));
+          cursor = Math.max(0, cursor - parseCsiCount(param, Math.max(cursor, MAX_TERMINAL_COL)));
         } else if (finalCh === 'C') {
-          cursor += (parseInt(param || '1', 10) || 1);
+          cursor = Math.min(MAX_TERMINAL_COL, cursor + parseCsiCount(param, MAX_TERMINAL_COL));
         }
       }
     } else {
-      while (chars.length < cursor) chars.push(' ');
-      chars[cursor] = tok;
-      cursor += 1;
+      if (cursor > chars.length) {
+        const padTarget = Math.min(cursor, MAX_TERMINAL_COL);
+        while (chars.length < padTarget) chars.push(' ');
+        cursor = chars.length;
+      }
+      for (const ch of tok) {
+        chars[cursor] = ch;
+        cursor += 1;
+      }
     }
   }
   while (chars.length > cursor && chars[chars.length - 1] === ' ') {
@@ -50,12 +68,16 @@ function renderTerminalLine(line) {
   return chars.join('');
 }
 
-export function stripAnsi(text) {
+export function renderTerminalText(text) {
   const norm = String(text).replace(/\r\n/g, '\n');
   if (!/[\x1b\r\b]/.test(norm)) {
     return norm;
   }
   return norm.split('\n').map(renderTerminalLine).join('\n');
+}
+
+export function stripAnsi(text) {
+  return String(text).replace(ANSI_RE, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
 }
 
 function isRouterOsAbbrev(word, full, minLen = 1) {
@@ -168,20 +190,18 @@ function redactRouterOsTableColumn(line, nameColIdx, colCount) {
   return line.slice(0, target.start) + replacement + line.slice(target.end);
 }
 
-/**
- * Scrub common network device secrets before writing transcripts/recordings to disk.
- * Joins RouterOS backslash-wrapped continuation lines and maintains multi-line context
- * for RouterOS `/snmp community` sections/print tables and Cisco `tacacs`/`radius server` blocks.
- */
-export function redactSecrets(text, state = null) {
+function initRedactState(state) {
   const ctx = state && typeof state === 'object' ? state : {};
   if (typeof ctx.inRouterOsSnmpCommunity !== 'boolean') ctx.inRouterOsSnmpCommunity = false;
   if (typeof ctx.inRouterOsSnmpPrint !== 'boolean') ctx.inRouterOsSnmpPrint = false;
   if (typeof ctx.routerOsSnmpNameCol !== 'number') ctx.routerOsSnmpNameCol = 0;
   if (typeof ctx.routerOsSnmpColCount !== 'number') ctx.routerOsSnmpColCount = 0;
   if (typeof ctx.inCiscoAaaServerBlock !== 'boolean') ctx.inCiscoAaaServerBlock = false;
+  return ctx;
+}
 
-  const raw = stripAnsi(String(text || '')).replace(/\\\n[ \t]*/g, '');
+function redactPlainLines(plainText, ctx) {
+  const raw = String(plainText || '');
   const lines = raw.split('\n');
   const lineCount = raw.endsWith('\n') ? lines.length - 1 : lines.length;
   for (let i = 0; i < lineCount; i += 1) {
@@ -322,6 +342,69 @@ export function redactSecrets(text, state = null) {
   return lines.join('\n');
 }
 
+/**
+ * Evaluate one logical line in two forms:
+ *   1. Rendered form (updates the persistent multi-line state `ctx`)
+ *   2. v0.30.1 form (escape codes removed, single `\r` -> `\n`, runs on a copy of pre-line state)
+ *
+ * Returns `{ logText, hasSecret }` where `hasSecret` is true if either form matched a secret,
+ * and `logText` preserves erased/overwritten text as in v0.30.1 with all secrets redacted.
+ */
+function evaluateLineTwoForms(rawLine, ctx) {
+  const preStateCopy = { ...ctx };
+  const rawPlain = stripAnsi(rawLine);
+  const renderedPlain = renderTerminalLine(rawLine);
+
+  const redactedRendered = redactPlainLines(renderedPlain, ctx);
+  const renderedHadSecret = redactedRendered !== renderedPlain;
+
+  if (rawPlain === renderedPlain) {
+    return { logText: redactedRendered, hasSecret: renderedHadSecret };
+  }
+
+  const redactedRaw = redactPlainLines(rawPlain, preStateCopy);
+  const rawHadSecret = redactedRaw !== rawPlain;
+
+  if (!renderedHadSecret) {
+    return rawHadSecret
+      ? { logText: redactedRaw, hasSecret: true }
+      : { logText: rawPlain, hasSecret: false };
+  }
+  if (!rawHadSecret) {
+    return { logText: redactedRendered, hasSecret: true };
+  }
+  const recheckRendered = renderTerminalText(redactedRaw);
+  const recheckRedacted = redactPlainLines(recheckRendered, { ...preStateCopy });
+  return {
+    logText: recheckRedacted === recheckRendered ? redactedRaw : recheckRedacted,
+    hasSecret: true,
+  };
+}
+
+function redactChunkTwoForms(text, state = null) {
+  const ctx = initRedactState(state);
+  const norm = String(text || '').replace(/\r\n/g, '\n');
+  const joined = norm.replace(/\\\n[ \t]*/g, '');
+  const lines = joined.split('\n');
+  const lineCount = joined.endsWith('\n') ? lines.length - 1 : lines.length;
+  let anySecret = false;
+  for (let i = 0; i < lineCount; i += 1) {
+    const res = evaluateLineTwoForms(lines[i], ctx);
+    lines[i] = res.logText;
+    if (res.hasSecret) anySecret = true;
+  }
+  return { logText: lines.join('\n'), hasSecret: anySecret };
+}
+
+/**
+ * Scrub common network device secrets before writing transcripts/recordings to disk.
+ * Joins RouterOS backslash-wrapped continuation lines and evaluates each line in both
+ * its rendered form and its v0.30.1 form so neither erased nor paged secrets slip through.
+ */
+export function redactSecrets(text, state = null) {
+  return redactChunkTwoForms(text, state).logText;
+}
+
 export class AuditLogger {
   /**
    * @param {{ auditDir?: string, recordTranscripts?: boolean, maxTranscriptBytes?: number, redactSecrets?: boolean }} options
@@ -450,22 +533,29 @@ export class AuditLogger {
 
     const emitLine = (rawLine) => {
       if (!rawLine) return;
-      const stripped = stripAnsi(rawLine);
-      const redactedPlain = doRedact ? redactSecrets(stripped, redactState) : stripped;
+      let logText;
+      let hasSecret = false;
+      if (doRedact) {
+        const res = redactChunkTwoForms(rawLine, redactState);
+        logText = res.logText;
+        hasSecret = res.hasSecret;
+      } else {
+        logText = stripAnsi(rawLine);
+      }
       if (stream && !truncated) {
-        const bytes = Buffer.byteLength(redactedPlain);
+        const bytes = Buffer.byteLength(logText);
         if (written + bytes > maxBytes) {
           stream.write('\n[transcript truncated at size limit]\n');
           truncated = true;
         } else {
           written += bytes;
-          stream.write(redactedPlain);
+          stream.write(logText);
         }
       }
       if (castStream && !castTruncated) {
         const elapsed = Math.max(0, (Date.now() - startedMs) / 1000);
-        // Match against ANSI-stripped line; if it contains a secret, write the redacted plain line to .cast.
-        const payload = (doRedact && redactedPlain !== stripped) ? redactedPlain : rawLine;
+        // Check both rendered and v0.30.1 forms; if either contains a secret, never write rawLine to .cast.
+        const payload = (doRedact && hasSecret) ? logText : rawLine;
         const line = JSON.stringify([Number(elapsed.toFixed(4)), 'o', payload]) + '\n';
         const bytes = Buffer.byteLength(line);
         if (castWritten + bytes > maxBytes) {

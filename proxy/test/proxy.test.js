@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import ssh2 from 'ssh2';
 import WebSocket from 'ws';
-import { AuditLogger, redactSecrets, stripAnsi } from '../src/audit.js';
+import { AuditLogger, redactSecrets, renderTerminalText, stripAnsi } from '../src/audit.js';
 import { createBulkJobManager } from '../src/bulk-jobs.js';
 import { HostKeyStore } from '../src/hostkeys.js';
 import { createProxyServer } from '../src/server.js';
@@ -4151,4 +4151,98 @@ test('v0.30.2 (PR #31 review 1a-1c): char-by-char streaming redacts shortened/re
   assert.ok(log.includes('0 R ether1  ether'), '/interface/print must stay unchanged');
   assert.ok(log.includes('neighbor PG description password reset'), 'neighbor PG description password reset must stay unchanged');
   assert.ok(log.includes('key chain OSPF'), 'key chain OSPF must stay unchanged');
+});
+
+test('v0.30.2 (PR #31 reg 1): cursor movement C/G with huge counts and repeated moves is bounded without cutting long normal text', () => {
+  const digits400 = '9'.repeat(400);
+  const cases = [
+    ['C_999999999', '\x1b[999999999Cx\n'],
+    ['G_999999999', '\x1b[999999999Gx\n'],
+    ['C_400digits', `\x1b[${digits400}Cx\n`],
+    ['G_400digits', `\x1b[${digits400}Gx\n`],
+    ['C_5000x9999', `${'\x1b[9999C'.repeat(5000)}x\n`],
+  ];
+  for (const [label, input] of cases) {
+    const t0 = Date.now();
+    const outStrip = stripAnsi(input);
+    const outRender = renderTerminalText(input);
+    const outRedact = redactSecrets(input);
+    const elapsed = Date.now() - t0;
+    assert.ok(elapsed < 1000, `${label} took ${elapsed}ms (>= 1000ms)`);
+    assert.ok(outStrip.length <= 4200, `${label} stripAnsi output too large: ${outStrip.length}`);
+    assert.ok(outRender.length <= 4200, `${label} renderTerminalText output too large: ${outRender.length}`);
+    assert.ok(outRedact.length <= 4200, `${label} redactSecrets output too large: ${outRedact.length}`);
+    assert.ok(outRender.includes('x'), `${label} renderTerminalText lost trailing character x`);
+    assert.ok(outRedact.includes('x'), `${label} lost trailing character x`);
+  }
+  // Normal text longer than 4096 must not be cut (plain or colored).
+  const longText = 'A'.repeat(6000);
+  const coloredLong = `\x1b[32m${longText}\x1b[0m\r\n`;
+  assert.equal(stripAnsi(coloredLong), `${longText}\n`, 'long colored line must not be cut by stripAnsi');
+  assert.equal(renderTerminalText(coloredLong), `${longText}\n`, 'long colored line must not be cut by renderTerminalText');
+  assert.equal(redactSecrets(coloredLong), `${longText}\n`, 'long colored line must not be cut by redactSecrets');
+});
+
+test('v0.30.2 (PR #31 reg 2): erased secrets never leak into .log or .cast (chunk & char-by-char), colors stay in .cast, and overwritten non-secrets stay in .log', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-v302-reg2-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const audit = new AuditLogger({ auditDir: tmpDir, recordTranscripts: true, redactSecrets: true });
+
+  const erase45 = '\b \b'.repeat(45);
+  const coloredLine = '\x1b[1;32m[admin@R1]\x1b[0m > \x1b[36mshow version\x1b[0m\r\n';
+  const payload = [
+    'sw(config)#snmp-server community SECRET_E1 RO\r\x1b[Ksw(config)#show version\r\n',
+    'sw# username bob password SECRET_E2\r\x1b[Ksw# show clock\r\n',
+    `sw(config)#snmp-server community SECRET_E3 RO${erase45}exit\r\n`,
+    '[admin@R1] > /ppp secret add name=x password=SECRET_E4\r\x1b[K[admin@R1] > /ip address print\r\n',
+    // Overwritten text without secrets must stay visible in .log
+    'sw# show interface brief\r\x1b[Ksw# show clock\r\n',
+    // Colored line without secrets must be written unchanged to .cast
+    coloredLine,
+    // Erased /snmp/community/print replaced by /ip/address/print must NOT corrupt multi-line state
+    '[admin@R1] > /snmp/community/print\r\x1b[K[admin@R1] > /ip/address/print\r\n',
+    'Columns: ADDRESS, NETWORK, INTERFACE\r\n',
+    '#   ADDRESS          NETWORK      INTERFACE\r\n',
+    '0   10.0.0.1/24      10.0.0.0     ether1\r\n',
+    // Inside tacacs block: erased key followed by ! must redact key and close block
+    'tacacs server T9\r\n',
+    ' address ipv4 10.0.0.9\r\n',
+    ' key 7 SECRET_E5\r\x1b[K!\r\n',
+    'key chain OSPF\r\n',
+  ].join('');
+
+  for (const mode of ['whole', 'char']) {
+    const sid = mode === 'whole'
+      ? '55555555-1111-4222-8333-444444444444'
+      : '55555555-2222-4222-8333-444444444444';
+    const tx = audit.createTranscript(sid, { user: 'ops', hostname: 'sw1', host: '10.0.0.1', port: 22, started_at: new Date().toISOString() });
+    if (mode === 'whole') {
+      tx.write(payload);
+    } else {
+      for (const ch of payload) tx.write(ch);
+    }
+    await tx.close();
+
+    const log = fs.readFileSync(path.join(tmpDir, 'transcripts', `${sid}.log`), 'utf8');
+    const cast = fs.readFileSync(path.join(tmpDir, 'transcripts', `${sid}.cast`), 'utf8');
+
+    for (const secret of ['SECRET_E1', 'SECRET_E2', 'SECRET_E3', 'SECRET_E4', 'SECRET_E5']) {
+      assert.ok(!log.includes(secret), `[${mode}] .log leaked ${secret}:\n${log}`);
+      assert.ok(!cast.includes(secret), `[${mode}] .cast leaked ${secret}:\n${cast}`);
+    }
+    // .log keeps erased text with secrets redacted
+    assert.ok(log.includes('sw(config)#snmp-server community [REDACTED] RO'), `[${mode}] .log missing redacted case 1`);
+    assert.ok(log.includes('sw# username bob password [REDACTED]'), `[${mode}] .log missing redacted case 2`);
+    assert.ok(log.includes('password=[REDACTED]'), `[${mode}] .log missing redacted case 4`);
+    assert.ok(log.includes(' key 7 [REDACTED]'), `[${mode}] .log missing redacted case 5`);
+    // .log keeps overwritten non-secret text
+    assert.ok(log.includes('sw# show interface brief'), `[${mode}] .log lost overwritten non-secret text`);
+    assert.ok(log.includes('sw# show clock'), `[${mode}] .log missing final non-secret text`);
+    // Multi-line state remained accurate
+    assert.ok(log.includes('0   10.0.0.1/24      10.0.0.0     ether1'), `[${mode}] /ip/address/print was altered`);
+    assert.ok(log.includes('key chain OSPF'), `[${mode}] key chain OSPF was altered`);
+    // Colored line without secrets is written identically in .cast
+    const castPayloads = cast.trim().split('\n').slice(1).map((l) => JSON.parse(l)[2]);
+    assert.ok(castPayloads.includes(coloredLine), `[${mode}] colored non-secret line was modified in .cast`);
+  }
 });
