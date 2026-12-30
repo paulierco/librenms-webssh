@@ -14,7 +14,7 @@ As the `librenms` user, from `/opt/librenms`:
 
 ```bash
 composer config --global repositories.librenms-webssh '{"type":"vcs","url":"https://github.com/paulierco/librenms-webssh.git","no-api":true}'
-./lnms plugin:add community/librenms-webssh 0.30.2
+./lnms plugin:add community/librenms-webssh 0.30.3
 ```
 
 In LibreNMS, go to **Overview → Plugins → Plugin Admin** and enable **webssh**.
@@ -137,10 +137,18 @@ Coming from 0.28 or earlier? Use [the section below](#upgrade-from-028-or-earlie
 
 The plugin and the proxy must be the same version, so always update both. Restarting the proxy ends active sessions.
 
+First check that the proxy's user exists:
+
+```bash
+id librenms-webssh
+```
+
+If it says `no such user`, stop and follow [Upgrade from 0.28 or earlier](#upgrade-from-028-or-earlier) instead. Without this user the proxy can't start.
+
 **1.** As `librenms`, from `/opt/librenms`:
 
 ```bash
-./lnms plugin:add community/librenms-webssh 0.30.2
+./lnms plugin:add community/librenms-webssh 0.30.3
 php artisan config:clear && php artisan view:clear && php artisan route:clear
 ```
 
@@ -155,6 +163,14 @@ sudo cp /opt/librenms/vendor/community/librenms-webssh/deploy/librenms-webssh-pr
 sudo systemctl daemon-reload
 sudo systemctl restart librenms-webssh-proxy
 ```
+
+**3.** Check that the new version is running:
+
+```bash
+sleep 3; curl -s http://127.0.0.1:8765/healthz
+```
+
+You should see `"ok":true` and the new version number. If not, see [Troubleshooting](TROUBLESHOOTING.md).
 
 ## Upgrade from 0.28 or earlier
 

@@ -4246,3 +4246,28 @@ test('v0.30.2 (PR #31 reg 2): erased secrets never leak into .log or .cast (chun
     assert.ok(castPayloads.includes(coloredLine), `[${mode}] colored non-secret line was modified in .cast`);
   }
 });
+
+test('v0.30.3: /healthz reports the proxy version so LibreNMS can detect a mismatch', async (t) => {
+  const { httpServer } = createProxyServer({ secret: SECRET, auditDir: fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-303-')) });
+  await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
+  t.after(() => httpServer.close());
+  const body = await (await fetch(`http://127.0.0.1:${httpServer.address().port}/healthz`)).json();
+  const pkg = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, '../package.json'), 'utf8'));
+  assert.deepEqual(body, { ok: true, version: pkg.version, active_sessions: 0 });
+});
+
+test('v0.30.3: explainConnectionFailure always gives a readable message', async () => {
+  const vm = await import('node:vm');
+  const src = fs.readFileSync(path.resolve(import.meta.dirname, '../../resources/assets/webssh-common.js'), 'utf8');
+  const explain = (fetchImpl) => {
+    const w = { document: {}, fetch: fetchImpl };
+    w.window = w;
+    vm.createContext(w);
+    vm.runInContext(src, w);
+    return w.WebSshCommon.explainConnectionFailure('/status');
+  };
+  assert.equal(await explain(async () => ({ ok: true, json: async () => ({ message: 'The proxy is not running.' }) })), 'The proxy is not running.');
+  for (const broken of [async () => ({ ok: false }), async () => ({ ok: true, json: async () => ({}) }), async () => ({ ok: true, json: async () => { throw new Error('html'); } }), async () => { throw new Error('offline'); }]) {
+    assert.match(await explain(broken), /Could not connect to the WebSSH proxy/);
+  }
+});

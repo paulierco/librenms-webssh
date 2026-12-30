@@ -11,6 +11,7 @@ use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshDeviceController;
 use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshHostKeyController;
 use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshPreferencesController;
 use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshShareController;
+use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshStatusController;
 use LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshWorkspaceController;
 
 // Device tab view + short-lived signed WebSocket ticket endpoint.
@@ -27,6 +28,10 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::get('/device/{device}/webssh/history', [WebSshDeviceController::class, 'history'])
         ->whereNumber('device')
         ->name('device.webssh.history');
+
+    Route::get('/plugin/webssh/proxy-status', [WebSshStatusController::class, 'show'])
+        ->middleware('throttle:60,1')
+        ->name('webssh.proxy_status');
 
     Route::get('/plugin/webssh/settings', [WebSshPreferencesController::class, 'index'])
         ->name('webssh.settings.index');

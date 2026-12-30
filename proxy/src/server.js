@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
 import { WebSocketServer } from 'ws';
 import { AuditLogger } from './audit.js';
@@ -7,6 +8,8 @@ import { HostKeyStore } from './hostkeys.js';
 import { createMetrics } from './metrics.js';
 import { attachSshBridge, execSshCommand, scanHostKeys } from './ssh-bridge.js';
 import { ReplayGuard, verifyTicket } from './ticket.js';
+
+const PROXY_VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
 function validInternalSecret(req, token) {
   if (!token || token.length < 32) return false;
@@ -83,7 +86,7 @@ export function createProxyServer(options = {}) {
     }
     if (reqUrl.pathname === '/healthz') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ ok: true, active_sessions: activeSessions.size }));
+      res.end(JSON.stringify({ ok: true, version: PROXY_VERSION, active_sessions: activeSessions.size }));
       return;
     }
 

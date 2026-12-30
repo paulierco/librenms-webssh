@@ -7,7 +7,13 @@ curl -s http://127.0.0.1:8765/healthz
 sudo journalctl -u librenms-webssh-proxy -n 30 --no-pager
 ```
 
-If the first one doesn't show `"ok":true`, the proxy isn't running and the log will say why.
+If the first one doesn't show `"ok":true`, the proxy isn't running and the log will say why:
+
+| Log message | What to do |
+|---|---|
+| `Failed to determine user credentials` or `status=217/USER` | The user `librenms-webssh` doesn't exist. Follow [Upgrade from 0.28 or earlier](INSTALL.md#upgrade-from-028-or-earlier). |
+| `Cannot find module` or `Cannot find package` | Run step 2 of [Upgrade](INSTALL.md#upgrade) again. |
+| `EADDRINUSE` | Another program uses port 8765. Often it's an old copy of the proxy. |
 
 ## The SSH tab is missing
 
@@ -16,9 +22,11 @@ If the first one doesn't show `"ok":true`, the proxy isn't running and the log w
 - Your account isn't allowed. Only admins have access [by default](CONFIGURATION.md#who-can-use-it).
 - The configuration is cached. Run `php artisan config:clear` as `librenms`.
 
-## "WebSocket connection failed"
+## The connection fails
 
-Test the whole path, using your own address in both places:
+The SSH tab and the Workspace tell you whether the proxy is running. If it is running, test the whole path.
+
+Use your own address in both places:
 
 ```bash
 curl -i -N --http1.1 --max-time 5 \

@@ -551,7 +551,7 @@
 <script src="{{ route('webssh.asset', ['file' => 'xterm.min.js']) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'xterm-addon-fit.min.js']) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'xterm-addon-search.min.js']) }}"></script>
-<script src="{{ route('webssh.asset', ['file' => 'webssh-common.js']) }}?v=0.30.1"></script>
+<script src="{{ route('webssh.asset', ['file' => 'webssh-common.js']) }}?v=0.30.3"></script>
 <script src="{{ route('webssh.asset', ['file' => 'webssh-core.js']) }}?v=0.19.0"></script>
 <script src="{{ route('webssh.asset', ['file' => 'webssh-terminal.js']) }}?v=0.30.1"></script>
 <script>
@@ -569,6 +569,7 @@
     const shareBaseUrl = @json(url('/plugin/webssh/active-sessions'));
     const neighborsBaseUrl = @json(url('/plugin/webssh/workspace/device'));
     const deleteSnapshotBaseUrl = @json(url('/plugin/webssh/workspace/snapshots'));
+    const proxyStatusUrl = @json(route('webssh.proxy_status'));
     const adhocTicketUrl = @json(route('webssh.workspace.adhoc_ticket'));
     const canAdhoc = @json(!empty($canAdhoc));
     const adhocPolicy = @json($adhocPolicy ?? []);
@@ -1540,7 +1541,9 @@
             s.ws = ws;
             s.jumpLabel = tData.jump ? (tData.jump.host + ':' + tData.jump.port) : '';
 
+            let opened = false;
             ws.addEventListener('open', () => {
+                opened = true;
                 if (s.ws !== ws) return;
                 s.diagSteps.push({ step: 'ws', label: 'WebSocket handshake', status: 'ok', ms: Date.now() - wsStartMs, detail: 'Connected to proxy' });
             });
@@ -1684,7 +1687,17 @@
                 clearInterval(s.pingTimer);
                 s.pingTimer = null;
                 s.ws = null;
-                if (s.state === 'connected' || s.state === 'connecting') {
+                if (!opened) {
+                    s.state = 'error';
+                    s.lastError = 'Connection failed';
+                    syncUi();
+                    WSSH.explainConnectionFailure(proxyStatusUrl).then((message) => {
+                        if (s.ws || s.state !== 'error') return;
+                        s.lastError = message;
+                        s.term.writeln('\r\n\x1b[31m[' + message + ']\x1b[0m');
+                        syncUi();
+                    });
+                } else if (s.state === 'connected' || s.state === 'connecting') {
                     s.state = 'idle';
                     s.connectedAt = null;
                     s.watchers = [];
