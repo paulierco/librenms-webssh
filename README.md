@@ -34,7 +34,7 @@ There are two parts: a LibreNMS plugin, and a small proxy service that runs on t
 
 ## Requirements
 
-- LibreNMS 26.x with PHP 8.2 or newer
+- LibreNMS 26.x or newer, with PHP 8.2 or newer
 - Node.js 20 or newer (22 LTS recommended)
 - Nginx or Apache, with HTTPS
 - Root access to the LibreNMS server
