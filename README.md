@@ -46,7 +46,7 @@ The guide covers normal installs on Debian and Ubuntu. **Docker installs of Libr
 Add the plugin as the `librenms` user, from `/opt/librenms`:
 
 ```bash
-composer config --global repositories.librenms-webssh '{"type":"vcs","url":"https://github.com/paulierco/librenms-webssh.git","no-api":true}'
+./scripts/composer_wrapper.php config --global repositories.librenms-webssh '{"type":"vcs","url":"https://github.com/paulierco/librenms-webssh.git","no-api":true}'
 ./lnms plugin:add paulierco/librenms-webssh 0.31.0
 php artisan config:clear && php artisan view:clear && php artisan route:clear
 ```

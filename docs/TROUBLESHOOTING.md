@@ -66,7 +66,7 @@ curl -i -N --http1.1 --max-time 5 \
 
 ## Composer asks for a GitHub token
 
-Run the `composer config` command from the [installation guide](INSTALL.md#1-add-the-plugin) again. Its `"no-api": true` setting avoids the GitHub limit.
+Run the first command from the [installation guide](INSTALL.md#1-add-the-plugin) again. Its `"no-api": true` setting avoids the GitHub limit.
 
 ## "Could not be resolved to an installable set of packages"
 
