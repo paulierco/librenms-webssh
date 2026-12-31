@@ -14,11 +14,11 @@ The commands are for Debian and Ubuntu, with LibreNMS in `/opt/librenms`. Docker
 As the `librenms` user, from `/opt/librenms`:
 
 ```bash
-composer config --global repositories.librenms-webssh '{"type":"vcs","url":"https://github.com/paulierco/librenms-webssh.git","no-api":true}'
+./scripts/composer_wrapper.php config --global repositories.librenms-webssh '{"type":"vcs","url":"https://github.com/paulierco/librenms-webssh.git","no-api":true}'
 ./lnms plugin:add paulierco/librenms-webssh 0.31.0
 ```
 
-In LibreNMS, go to **Overview → Plugins → Plugin Admin** and enable **webssh**.
+The plugin is normally enabled right away. To check, open **Overview → Plugins → Plugin Admin** in LibreNMS and make sure **webssh** is enabled.
 
 ### 2. Create the shared secret
 
@@ -93,13 +93,45 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now librenms-webssh-proxy
 ```
 
-Restart PHP-FPM so LibreNMS can read the logs. Use your PHP version:
+Restart PHP-FPM so LibreNMS can read the logs. First find the name of the service, because it depends on your PHP version:
 
 ```bash
-sudo systemctl restart php8.3-fpm
+systemctl list-units --type=service 'php*fpm*'
+```
+
+Then restart it, for example:
+
+```bash
+sudo systemctl restart php8.5-fpm
 ```
 
 ### 5. Configure the web server
+
+#### Set up HTTPS first
+
+The LibreNMS install guide only sets up HTTP. If you already open LibreNMS with `https://`, skip to the next part.
+
+If your server has a public domain name, the easiest way is a free certificate from [Let's Encrypt](https://certbot.eff.org/). For a test server, you can create a self-signed one. Your browser will warn you about it:
+
+```bash
+sudo openssl req -x509 -newkey rsa:2048 -nodes -days 365 \
+  -keyout /etc/ssl/private/librenms.key -out /etc/ssl/certs/librenms.crt \
+  -subj "/CN=librenms.example.com" -addext "subjectAltName=DNS:librenms.example.com"
+```
+
+If you use an IP address instead of a name, write `IP:192.0.2.10` in place of `DNS:librenms.example.com`.
+
+Then add these lines to the LibreNMS `server` block, below `listen 80;`:
+
+```nginx
+listen 443 ssl;
+ssl_certificate     /etc/ssl/certs/librenms.crt;
+ssl_certificate_key /etc/ssl/private/librenms.key;
+```
+
+From now on, open LibreNMS with `https://`. If the address differs from `WEBSSH_ALLOWED_ORIGIN`, correct it in `/etc/librenms-webssh-proxy.env` and restart the proxy.
+
+#### Forward the WebSocket
 
 **Nginx:** add this inside the LibreNMS `server` block that handles HTTPS (`listen 443`):
 
