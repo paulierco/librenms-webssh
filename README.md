@@ -18,17 +18,9 @@ Open an SSH session to any LibreNMS device from your browser, using your LibreNM
 | **Session history** | See who connected where and when, replay sessions, and watch or disconnect live ones |
 | **Access control** | Admin-only by default, with optional rules per role and approvals for sensitive devices |
 
-It works with devices that accept SSH password, keyboard-interactive or key login. Older switches that need legacy algorithms are supported, but you have to [enable that](docs/CONFIGURATION.md#older-devices).
+It works with devices that accept SSH password, keyboard-interactive or key login. Older switches that need legacy algorithms are supported, but you have to [enable that](docs/CONFIGURATION.md#older-devices). If a device gives you trouble, please [open an issue](https://github.com/paulierco/librenms-webssh/issues).
 
 ![The Workspace with two devices side by side, with demo data](docs/screenshots/workspace.png)
-
-### Tested devices
-
-| Device | Version |
-|---|---|
-| MikroTik RB5009 | RouterOS 7.23 |
-
-Other devices with a normal SSH server should work too. If you try one, please [tell us how it went](https://github.com/paulierco/librenms-webssh/issues).
 
 ## How it works
 
