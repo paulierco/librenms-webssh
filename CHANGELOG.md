@@ -4,7 +4,7 @@
 
 > **Action needed:** the package is now called `paulierco/librenms-webssh`. Follow [Upgrade from 0.30 or earlier](docs/INSTALL.md#upgrade-from-030-or-earlier).
 
-- The README now covers the project status, tested devices, Docker and how the plugin is built.
+- The README now covers the project status, Docker and how the plugin is built.
 - New screenshots, and a shorter changelog.
 
 ## v0.30.3
