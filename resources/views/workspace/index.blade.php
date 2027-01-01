@@ -2719,6 +2719,8 @@
                     if (quickOpenCtrl.isOpen()) quickOpenCtrl.close(true);
                     if (moreMenuCtrl.isOpen()) moreMenuCtrl.close(true);
                     if (tabsMenuCtrl.isOpen()) tabsMenuCtrl.close(true);
+                } else if (e.key === 'Tab' && quickOpenCtrl.isOpen()) {
+                    document.getElementById('wssh-ws-qo-input')?.focus();
                 }
             }
             return;

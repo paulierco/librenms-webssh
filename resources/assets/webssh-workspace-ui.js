@@ -458,7 +458,8 @@
             searching = false;
             selectedIdx = 0;
             renderList();
-            requestAnimationFrame(() => inputEl.focus());
+            inputEl.focus();
+            requestAnimationFrame(() => { if (openState) inputEl.focus(); });
         }
 
         function close(restoreFocus = true) {
