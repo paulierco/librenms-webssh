@@ -1,8 +1,10 @@
 @extends('layouts.librenmsv1')
 
 @section('content')
+@include('webssh::partials.styles')
 <link rel="stylesheet" href="{{ route('webssh.asset', ['file' => 'xterm.css', 'v' => \LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion()]) }}">
-<div class="container-fluid" style="padding:12px 16px" data-webssh-workspace>
+<div class="container-fluid wssh-wrap" style="padding:10px 14px" data-webssh-workspace>
+    @include('webssh::partials.nav', ['active' => 'workspace'])
     <style>
         .wssh-ws-wrap { --ws-border:#2b3240; --ws-bg:#141821; --ws-sidebar:#11151d; --ws-panel:#1a202c; --ws-ink:#dce4f0; --ws-muted:#8b9bb4; --ws-accent:#58a6ff; --ws-hover:#232b3a; color:var(--ws-ink); background:var(--ws-bg); border:1px solid var(--ws-border); border-radius:10px; overflow:hidden; display:flex; flex-direction:column; height:calc(100vh - 96px); min-height:600px; }
         .wssh-ws-wrap.is-fullscreen { position:fixed; inset:0; z-index:99999; height:100vh; border-radius:0; border:0; }
@@ -40,7 +42,23 @@
         .wssh-ws-group summary:hover { background:var(--ws-hover); }
         .wssh-ws-group-list { padding-left:10px; margin-top:2px; border-left:1px solid #262e3d; margin-left:9px; }
         .wssh-ws-main { flex:1; display:flex; flex-direction:column; min-width:0; min-height:0; background:#151921; }
-        .wssh-ws-tabs { display:flex; align-items:center; gap:4px; padding:5px 8px; background:#11151d; border-bottom:1px solid var(--ws-border); overflow-x:auto; flex-shrink:0; min-height:36px; }
+        .wssh-ws-tabs-row { display:flex; align-items:center; justify-content:space-between; gap:6px; padding:4px 8px; background:#11151d; border-bottom:1px solid var(--ws-border); flex-shrink:0; min-height:38px; flex-wrap:wrap; }
+        .wssh-ws-tabs { display:flex; align-items:center; gap:4px; overflow-x:auto; flex:1; min-width:0; padding:1px 0; }
+        .wssh-ws-tabs-right { display:inline-flex; align-items:center; gap:4px; flex-shrink:0; }
+        .wssh-ws-tabs-row .wssh-menu { background:#1a202c; color:#dce4f0; border-color:#364154; }
+        .wssh-ws-tabs-row .wssh-menu-item { color:#dce4f0; }
+        .wssh-ws-tabs-row .wssh-menu-item:hover, .wssh-ws-tabs-row .wssh-menu-item:focus-visible { background:#2d374a; color:#fff; }
+        .wssh-ws-tabs-row .wssh-menu-item.is-danger { color:#f8b4bc; }
+        .wssh-ws-tabs-row .wssh-menu-sep { background:#2b3240; }
+        .wssh-ws-termbar .wssh-menu { background:#1a202c; color:#dce4f0; border-color:#364154; min-width:230px; }
+        .wssh-ws-termbar .wssh-menu-item { color:#dce4f0; }
+        .wssh-ws-termbar .wssh-menu-item:hover, .wssh-ws-termbar .wssh-menu-item:focus-visible { background:#2d374a; color:#fff; }
+        .wssh-ws-termbar .wssh-menu-item.is-danger { color:#f8b4bc; }
+        .wssh-ws-termbar .wssh-menu-sep { background:#2b3240; }
+        .wssh-ws-side-workspaces { border-bottom:1px solid var(--ws-border); padding:8px 10px; display:flex; flex-direction:column; gap:6px; }
+        .wssh-ws-side-ws-row { display:flex; align-items:center; gap:4px; }
+        .wssh-ws-bcast-toggle { display:inline-flex; align-items:center; gap:6px; font-size:12px; font-weight:600; color:#e2e8f0; margin:0; cursor:pointer; padding:2px 8px; border-radius:5px; border:1px solid #364154; background:#191f2b; }
+        .wssh-ws-bcast-toggle.is-on { border-color:#f59e0b; background:#451a03; color:#fef3c7; }
         .wssh-ws-tab { display:inline-flex; align-items:center; gap:6px; padding:4px 8px; border-radius:5px; border:1px solid transparent; background:#191f2b; color:#9aa7bd; font-size:12px; cursor:grab; white-space:nowrap; user-select:none; }
         .wssh-ws-tab:hover { background:#232b3a; color:#dce4f0; }
         .wssh-ws-tab.is-active { background:#232c3e; border-color:#58a6ff; color:#fff; font-weight:600; }
@@ -96,8 +114,8 @@
         .wssh-ws-viewport.layout-grid { display:grid; grid-template-columns:1fr 1fr; grid-template-rows:1fr 1fr; gap:6px; }
         .wssh-ws-pane { display:flex; flex-direction:column; width:100%; height:100%; min-width:0; min-height:0; border:1px solid #262e3d; border-radius:6px; overflow:hidden; background:#151921; }
         .wssh-ws-pane.is-focused { border-color:#58a6ff; }
-        .wssh-ws-pane.is-broadcast-target { border-color:#f59e0b; box-shadow:inset 0 0 0 1px rgba(245,158,11,.55); }
-        .wssh-ws-pane-bcast { display:none; font-size:9px; font-weight:700; letter-spacing:.04em; padding:1px 5px; border-radius:4px; background:#78350f; color:#fde68a; }
+        .wssh-ws-pane.is-broadcast-target { border:2px solid #f59e0b; box-shadow:inset 0 0 0 1px rgba(245,158,11,.65); }
+        .wssh-ws-pane-bcast { display:none; font-size:10px; font-weight:700; letter-spacing:.03em; padding:1px 6px; border-radius:4px; background:#78350f; color:#fde68a; }
         .wssh-ws-pane.is-broadcast-target .wssh-ws-pane-bcast { display:inline-block; }
         .wssh-ws-bcast-banner { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:6px 12px; background:#451a03; border-bottom:1px solid #d97706; color:#fef3c7; font-size:12px; flex-shrink:0; }
         .wssh-ws-bcast-banner[hidden] { display:none!important; }
@@ -110,7 +128,7 @@
         .wssh-ws-resizer[hidden] { display:none!important; }
         .wssh-ws-pane-head { display:none; align-items:center; justify-content:space-between; gap:6px; padding:4px 8px; background:#1a202c; border-bottom:1px solid #262e3d; font-size:11px; color:#cbd5e1; flex-shrink:0; cursor:grab; user-select:none; }
         .wssh-ws-pane-head:active { cursor:grabbing; }
-        .wssh-ws-viewport.layout-split .wssh-ws-pane-head, .wssh-ws-viewport.layout-grid .wssh-ws-pane-head { display:flex; }
+        .wssh-ws-viewport.layout-split .wssh-ws-pane-head, .wssh-ws-viewport.layout-grid .wssh-ws-pane-head, .wssh-ws-pane.is-broadcast-target .wssh-ws-pane-head { display:flex; }
         .wssh-ws-pane-term { flex:1; min-height:0; padding:4px 6px; overflow:hidden; }
         .wssh-ws-empty { margin:auto; text-align:center; color:var(--ws-muted); max-width:440px; padding:24px; }
         .wssh-ws-footer { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:5px 12px; background:#11151d; border-top:1px solid var(--ws-border); font-size:11px; color:var(--ws-muted); flex-shrink:0; }
@@ -121,10 +139,16 @@
         .wssh-ws-share-result { margin-top:12px; display:flex; flex-direction:column; gap:6px; }
         .wssh-ws-share-url-row { display:flex; gap:6px; align-items:center; }
         .wssh-ws-share-url-row input { flex:1; min-width:0; font-family:monospace; }
+        @media (max-width: 720px) {
+            .wssh-ws-wrap { height:auto; min-height:560px; }
+            .wssh-ws-sidebar { width:100%; max-height:300px; border-right:0; border-bottom:1px solid var(--ws-border); }
+            .wssh-ws-body { flex-direction:column; }
+            .wssh-ws-viewport.layout-split, .wssh-ws-viewport.layout-grid { grid-template-columns:1fr; grid-template-rows:auto; }
+        }
     </style>
 
     <div class="wssh-ws-wrap" id="wssh-ws-shell">
-        {{-- Top Workspace Header --}}
+        {{-- Top Workspace Header (calmer bar: sidebar toggle, title, status, Quick open) --}}
         <div class="wssh-ws-topbar">
             <div class="wssh-ws-topbar-group">
                 <button type="button" class="wssh-ws-btn" id="wssh-ws-toggle-sidebar" title="Toggle Device Explorer sidebar" aria-label="Toggle Device Explorer sidebar">
@@ -136,45 +160,9 @@
             </div>
 
             <div class="wssh-ws-topbar-group">
-                {{-- Named Workspaces --}}
-                <select id="wssh-ws-saved" class="wssh-ws-select" title="Restore a saved workspace layout (does not auto-reconnect)" aria-label="Saved workspaces" style="max-width:175px">
-                    <option value="">Workspaces…</option>
-                </select>
-                <button type="button" class="wssh-ws-btn" id="wssh-ws-save-layout" title="Save open tabs and layout as a named workspace" aria-label="Save workspace layout">
-                    <i class="fa fa-save"></i> Save
+                <button type="button" class="wssh-ws-btn" id="wssh-ws-quick-open-btn" title="Quick open (Ctrl+K when terminal is not focused)" aria-label="Quick open">
+                    <i class="fa fa-search"></i> <span>Quick open</span> <kbd style="font-size:10px;padding:0 5px;border:1px solid #364154;border-radius:3px;background:#11151d;color:#8b9bb4">Ctrl+K</kbd>
                 </button>
-                <button type="button" class="wssh-ws-btn is-danger" id="wssh-ws-del-layout" title="Delete selected workspace" aria-label="Delete selected workspace" disabled>
-                    <i class="fa fa-trash"></i>
-                </button>
-
-                <span style="width:1px;height:18px;background:#2b3240;margin:0 2px"></span>
-
-                {{-- Layout Switcher --}}
-                <button type="button" class="wssh-ws-btn is-active" data-ws-layout="single" title="Single pane" aria-label="Single pane layout"><i class="fa fa-square-o"></i> Single</button>
-                <button type="button" class="wssh-ws-btn" data-ws-layout="split" title="2-column split" aria-label="Split pane layout"><i class="fa fa-columns"></i> Split</button>
-                <button type="button" class="wssh-ws-btn" data-ws-layout="grid" title="2×2 grid (up to 4 panes)" aria-label="2 by 2 grid layout"><i class="fa fa-th-large"></i> 2×2</button>
-
-                <span style="width:1px;height:18px;background:#2b3240;margin:0 2px"></span>
-
-                @if(!empty($canBroadcast))
-                <label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#cbd5e1;margin:0;cursor:pointer" title="Send keystrokes to all connected sessions simultaneously">
-                    <input type="checkbox" id="wssh-ws-broadcast" style="margin:0" aria-label="Broadcast input to all connected sessions"> Broadcast
-                </label>
-                @else
-                <input type="checkbox" id="wssh-ws-broadcast" hidden disabled>
-                @endif
-
-                <button type="button" class="wssh-ws-btn" id="wssh-ws-fullscreen" title="Toggle fullscreen" aria-label="Toggle fullscreen"><i class="fa fa-expand"></i></button>
-                <button type="button" class="wssh-ws-btn is-danger" id="wssh-ws-disconnect-all" title="Disconnect all active SSH sessions" aria-label="Disconnect all sessions"><i class="fa fa-power-off"></i> Disconnect all</button>
-                <button type="button" class="wssh-ws-btn is-danger" id="wssh-ws-close-all" title="Disconnect and close all terminal tabs" aria-label="Close all tabs"><i class="fa fa-times"></i> Close all</button>
-
-                @if(!isset($canBulk) || !empty($canBulk))
-                    <a href="{{ route('webssh.bulk.index') }}" class="wssh-ws-btn" title="Bulk Command Runner" aria-label="Open Bulk Command Runner"><i class="fa fa-tasks"></i></a>
-                @endif
-                @if($auditEnabled)
-                    <a href="{{ route('webssh.history') }}" class="wssh-ws-btn" title="Session History" aria-label="Open Session History"><i class="fa fa-history"></i></a>
-                @endif
-                <a href="{{ route('webssh.settings.index') }}" class="wssh-ws-btn" title="My WebSSH Settings" aria-label="Open My WebSSH Settings"><i class="fa fa-sliders"></i></a>
             </div>
         </div>
 
@@ -205,6 +193,21 @@
 
                     <div class="wssh-ws-sec-title"><span>Recent Devices</span><span>{{ count($recents) }}</span></div>
                     <div id="wssh-ws-recents"></div>
+
+                    <div class="wssh-ws-sec-title"><span>Saved workspaces</span></div>
+                    <div class="wssh-ws-side-workspaces" style="padding:4px 2px 8px;border-bottom:0">
+                        <div class="wssh-ws-side-ws-row">
+                            <select id="wssh-ws-saved" class="wssh-ws-select" title="Restore a saved workspace layout (does not auto-reconnect)" aria-label="Saved workspaces" style="flex:1;min-width:0">
+                                <option value="">Workspaces…</option>
+                            </select>
+                            <button type="button" class="wssh-ws-btn is-danger" id="wssh-ws-del-layout" title="Delete selected workspace" aria-label="Delete selected workspace" disabled>
+                                <i class="fa fa-trash"></i>
+                            </button>
+                        </div>
+                        <button type="button" class="wssh-ws-btn" id="wssh-ws-save-layout" style="justify-content:center;width:100%" title="Save open tabs and layout as a named workspace" aria-label="Save open tabs as a workspace">
+                            <i class="fa fa-save"></i> Save open tabs as a workspace
+                        </button>
+                    </div>
 
                     <div id="wssh-ws-neighbors-section" hidden>
                         <details class="wssh-ws-group" id="wssh-ws-neighbors-details">
@@ -237,8 +240,31 @@
 
             {{-- Right Multi-Terminal Workspace --}}
             <section class="wssh-ws-main">
-                {{-- Draggable Tab Strip --}}
-                <div class="wssh-ws-tabs" id="wssh-ws-tabs" role="tablist"></div>
+                {{-- Draggable Tab Strip + Layout (1, 2, 4), Fullscreen, and Tabs menu --}}
+                <div class="wssh-ws-tabs-row">
+                    <div class="wssh-ws-tabs" id="wssh-ws-tabs" role="tablist"></div>
+                    <div class="wssh-ws-tabs-right">
+                        <div role="group" aria-label="Pane layout" style="display:inline-flex;gap:2px">
+                            <button type="button" class="wssh-ws-btn is-active" data-ws-layout="single" title="1 pane" aria-label="1 pane layout">1</button>
+                            <button type="button" class="wssh-ws-btn" data-ws-layout="split" title="2 panes side by side" aria-label="2 pane layout">2</button>
+                            <button type="button" class="wssh-ws-btn" data-ws-layout="grid" title="4 panes (2×2 grid)" aria-label="4 pane layout">4</button>
+                        </div>
+                        <button type="button" class="wssh-ws-btn" id="wssh-ws-fullscreen" title="Full screen" aria-label="Toggle full screen"><i class="fa fa-expand"></i></button>
+                        <div class="wssh-menu-wrap">
+                            <button type="button" class="wssh-ws-btn" id="wssh-ws-tabs-menu-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="wssh-ws-tabs-menu" title="Tabs actions" aria-label="Tabs menu">
+                                <i class="fa fa-ellipsis-h"></i>
+                            </button>
+                            <div class="wssh-menu" id="wssh-ws-tabs-menu" role="menu" hidden>
+                                <button type="button" class="wssh-menu-item is-danger" role="menuitem" id="wssh-ws-disconnect-all" data-wssh-menu-close>
+                                    <i class="fa fa-power-off"></i> <span>Disconnect all</span>
+                                </button>
+                                <button type="button" class="wssh-menu-item is-danger" role="menuitem" id="wssh-ws-close-all" data-wssh-menu-close>
+                                    <i class="fa fa-times"></i> <span>Close all</span>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
 
                 {{-- Device Notes & Open Alerts Context Banner (Issue #15) --}}
                 <div id="wssh-ws-context-banner" style="display:none;margin:0 0 8px;padding:8px 12px;border-radius:6px;border:1px solid #d97706;background:#352408;color:#fde68a;font-size:12px"></div>
@@ -361,26 +387,68 @@
                         <select id="wssh-ws-playbooks" class="wssh-ws-select" style="max-width:155px" title="Run vendor-aware read-only troubleshooting playbook for this device OS" aria-label="Troubleshooting playbooks">
                             <option value="">Playbooks…</option>
                         </select>
-                        <button type="button" class="wssh-ws-btn" id="wssh-ws-snap-btn" title="Capture troubleshooting output snapshot (Before/After)" aria-label="Capture output snapshot"><i class="fa fa-camera"></i></button>
-                        <button type="button" class="wssh-ws-btn" id="wssh-ws-diff-btn" title="Side-by-side output comparison (snapshots or open tabs)" aria-label="Compare outputs side by side"><i class="fa fa-columns"></i> Diff</button>
-                        <button type="button" class="wssh-ws-btn" id="wssh-ws-history-btn" title="Searchable command history (Ctrl+Shift+H)" aria-label="Command history"><i class="fa fa-history"></i></button>
-                        <button type="button" class="wssh-ws-btn" id="wssh-ws-bookmark-btn" title="Bookmark current terminal line" aria-label="Bookmark current line"><i class="fa fa-bookmark-o"></i></button>
-                        <select id="wssh-ws-bookmarks" class="wssh-ws-select" style="max-width:125px;display:none" title="Jump to bookmarked output line" aria-label="Bookmarked terminal lines">
-                            <option value="">Bookmarks…</option>
-                        </select>
-                        <button type="button" class="wssh-ws-btn" id="wssh-ws-ts-btn" title="Toggle [HH:MM:SS] timestamps in downloaded logs" aria-label="Toggle log timestamps"><i class="fa fa-clock-o"></i></button>
-                        <button type="button" class="wssh-ws-btn" id="wssh-ws-find-btn" title="Search terminal or all open tabs (Ctrl+F)" aria-label="Search terminal"><i class="fa fa-search"></i></button>
-                        <button type="button" class="wssh-ws-btn" id="wssh-ws-paste-btn" title="Paste from clipboard (with multi-line safety confirmation)" aria-label="Paste from clipboard"><i class="fa fa-clipboard"></i></button>
-                        <button type="button" class="wssh-ws-btn" id="wssh-ws-font-dec" title="Decrease font size (workspace-wide)" aria-label="Decrease font size">A−</button>
-                        <button type="button" class="wssh-ws-btn" id="wssh-ws-font-inc" title="Increase font size (workspace-wide)" aria-label="Increase font size">A+</button>
-                        <button type="button" class="wssh-ws-btn" id="wssh-ws-sftp-btn" title="SFTP File Manager" aria-label="Open SFTP File Manager"><i class="fa fa-folder-open-o"></i> Files</button>
-                        @if(!isset($canShare) || !empty($canShare))
-                            <button type="button" class="wssh-ws-btn" id="wssh-ws-share-btn" title="Create temporary collaborative share link (requires your live approval)" aria-label="Share active SSH session"><i class="fa fa-share-alt"></i> Share</button>
-                        @endif
-                        <button type="button" class="wssh-ws-btn" id="wssh-ws-clear-btn" title="Clear terminal" aria-label="Clear terminal">Clear</button>
-                        <button type="button" class="wssh-ws-btn" id="wssh-ws-log-btn" title="Download selected text (if highlighted) or full session log" aria-label="Download session log"><i class="fa fa-download"></i></button>
-                        <button type="button" class="wssh-ws-btn" id="wssh-ws-popout-btn" title="Open device in separate browser window" aria-label="Open device in new window"><i class="fa fa-external-link"></i></button>
-                        <button type="button" class="wssh-ws-btn is-danger" id="wssh-ws-disconnect-btn" title="Disconnect active tab" aria-label="Disconnect active session"><i class="fa fa-power-off"></i> Disconnect</button>
+                        <button type="button" class="wssh-ws-btn" id="wssh-ws-snap-btn" title="Capture troubleshooting output snapshot (Before/After)" aria-label="Capture output snapshot"><i class="fa fa-camera"></i> <span>Snapshot</span></button>
+                        <button type="button" class="wssh-ws-btn" id="wssh-ws-find-btn" title="Search terminal or all open tabs (Ctrl+F)" aria-label="Search terminal"><i class="fa fa-search"></i> <span>Find</span></button>
+                        <div class="wssh-menu-wrap">
+                            <button type="button" class="wssh-ws-btn" id="wssh-ws-more-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="wssh-ws-more-menu" title="More terminal actions" aria-label="More actions">
+                                <span>More</span> <i class="fa fa-caret-down"></i>
+                            </button>
+                            <div class="wssh-menu" id="wssh-ws-more-menu" role="menu" hidden>
+                                <button type="button" class="wssh-menu-item" role="menuitem" id="wssh-ws-sftp-btn" data-wssh-menu-close data-wssh-menu-focus="self">
+                                    <i class="fa fa-folder-open-o"></i> <span>Files</span>
+                                </button>
+                                @if(!isset($canShare) || !empty($canShare))
+                                    <button type="button" class="wssh-menu-item" role="menuitem" id="wssh-ws-share-btn" data-wssh-menu-close data-wssh-menu-focus="self">
+                                        <i class="fa fa-share-alt"></i> <span>Share session</span>
+                                    </button>
+                                @endif
+                                <div class="wssh-menu-sep" role="separator"></div>
+                                <button type="button" class="wssh-menu-item" role="menuitem" id="wssh-ws-diff-btn" data-wssh-menu-close data-wssh-menu-focus="self">
+                                    <i class="fa fa-columns"></i> <span>Compare snapshots</span>
+                                </button>
+                                <button type="button" class="wssh-menu-item" role="menuitem" id="wssh-ws-saved-snaps-btn" data-wssh-menu-close data-wssh-menu-focus="self">
+                                    <i class="fa fa-camera-retro"></i> <span>Saved snapshots</span>
+                                </button>
+                                <button type="button" class="wssh-menu-item" role="menuitem" id="wssh-ws-history-btn" data-wssh-menu-close data-wssh-menu-focus="self">
+                                    <i class="fa fa-history"></i> <span>Command history</span>
+                                </button>
+                                <button type="button" class="wssh-menu-item" role="menuitem" id="wssh-ws-bookmark-btn" data-wssh-menu-close>
+                                    <i class="fa fa-bookmark-o"></i> <span>Bookmark line</span>
+                                </button>
+                                <div class="wssh-menu-row" id="wssh-ws-bookmarks-wrap" style="display:none">
+                                    <select id="wssh-ws-bookmarks" class="wssh-ws-select" style="width:100%" title="Jump to bookmarked output line" aria-label="Bookmarked terminal lines">
+                                        <option value="">Bookmarks…</option>
+                                    </select>
+                                </div>
+                                <div class="wssh-menu-sep" role="separator"></div>
+                                <button type="button" class="wssh-menu-item" role="menuitem" id="wssh-ws-paste-btn" data-wssh-menu-close>
+                                    <i class="fa fa-clipboard"></i> <span>Paste</span>
+                                </button>
+                                <button type="button" class="wssh-menu-item" role="menuitem" id="wssh-ws-font-inc">
+                                    <i class="fa fa-search-plus"></i> <span>Larger text</span>
+                                </button>
+                                <button type="button" class="wssh-menu-item" role="menuitem" id="wssh-ws-font-dec">
+                                    <i class="fa fa-search-minus"></i> <span>Smaller text</span>
+                                </button>
+                                <button type="button" class="wssh-menu-item" role="menuitem" id="wssh-ws-ts-btn">
+                                    <i class="fa fa-clock-o"></i> <span>Timestamps in log</span>
+                                </button>
+                                <button type="button" class="wssh-menu-item" role="menuitem" id="wssh-ws-clear-btn" data-wssh-menu-close>
+                                    <i class="fa fa-eraser"></i> <span>Clear screen</span>
+                                </button>
+                                <button type="button" class="wssh-menu-item" role="menuitem" id="wssh-ws-log-btn" data-wssh-menu-close>
+                                    <i class="fa fa-download"></i> <span>Download log</span>
+                                </button>
+                                <div class="wssh-menu-sep" role="separator"></div>
+                                <a href="#" class="wssh-menu-item" role="menuitem" id="wssh-ws-open-device-link" data-wssh-menu-close data-wssh-menu-focus="self" hidden>
+                                    <i class="fa fa-desktop"></i> <span>Open device page</span>
+                                </a>
+                                <button type="button" class="wssh-menu-item" role="menuitem" id="wssh-ws-popout-btn" data-wssh-menu-close data-wssh-menu-focus="self">
+                                    <i class="fa fa-external-link"></i> <span>Open in new window</span>
+                                </button>
+                            </div>
+                        </div>
+                        <button type="button" class="wssh-ws-btn is-danger" id="wssh-ws-disconnect-btn" title="Disconnect active tab" aria-label="Disconnect active session"><i class="fa fa-power-off"></i> <span>Disconnect</span></button>
                     </div>
                 </div>
 
@@ -483,10 +551,20 @@
                     </div>
                 </div>
 
-                {{-- Footer Status Bar --}}
+                {{-- Footer Status Bar + Broadcast Toggle --}}
                 <div class="wssh-ws-footer">
-                    <span id="wssh-ws-footer-summary">0 active sessions · Broadcast off</span>
-                    <span>Drag tabs to reorder · <code>Ctrl+F</code> search · Max {{ $maxTabs }} tabs</span>
+                    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px">
+                        @if(!empty($canBroadcast))
+                            <label class="wssh-ws-bcast-toggle" id="wssh-ws-broadcast-label" title="Send keystrokes to all visible connected terminals">
+                                <input type="checkbox" id="wssh-ws-broadcast" style="margin:0" aria-label="Type in all visible terminals">
+                                <span>Type in all visible terminals</span>
+                            </label>
+                        @else
+                            <input type="checkbox" id="wssh-ws-broadcast" hidden disabled>
+                        @endif
+                        <span id="wssh-ws-footer-summary">0 active sessions · Broadcast off</span>
+                    </div>
+                    <span>Drag tabs to reorder · <code>Ctrl+F</code> find · <code>Ctrl+K</code> quick open · Max {{ $maxTabs }} tabs</span>
                 </div>
             </section>
         </div>
@@ -546,6 +624,22 @@
             </div>
         </div>
     </div>
+
+    {{-- Quick open (Ctrl+K) dialog (4.3) --}}
+    <div class="wssh-qo-bg" id="wssh-ws-qo-bg" role="dialog" aria-modal="true" aria-label="Quick open" hidden>
+        <div class="wssh-qo-dialog">
+            <div class="wssh-qo-head">
+                <i class="fa fa-search" style="color:var(--wssh-muted)" aria-hidden="true"></i>
+                <input id="wssh-ws-qo-input" type="text" class="wssh-qo-input" placeholder="Switch terminal, open workspace, run action, or search devices…" autocomplete="off" aria-label="Quick open search">
+                <button type="button" class="wssh-qo-kbd" id="wssh-ws-qo-close" style="cursor:pointer" aria-label="Close quick open">Esc</button>
+            </div>
+            <div class="wssh-qo-list" id="wssh-ws-qo-list" role="listbox"></div>
+            <div class="wssh-qo-foot">
+                <span><kbd class="wssh-qo-kbd">↑↓</kbd> move · <kbd class="wssh-qo-kbd">Enter</kbd> open · <kbd class="wssh-qo-kbd">Esc</kbd> close</span>
+                <span>Ctrl+K works when a terminal does not have focus</span>
+            </div>
+        </div>
+    </div>
 </div>
 
 <script src="{{ route('webssh.asset', ['file' => 'xterm.min.js', 'v' => \LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion()]) }}"></script>
@@ -554,6 +648,7 @@
 <script src="{{ route('webssh.asset', ['file' => 'webssh-common.js', 'v' => \LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion()]) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'webssh-core.js', 'v' => \LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion()]) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'webssh-terminal.js', 'v' => \LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion()]) }}"></script>
+<script src="{{ route('webssh.asset', ['file' => 'webssh-workspace-ui.js', 'v' => \LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion()]) }}"></script>
 <script>
 (function () {
     'use strict';
@@ -591,6 +686,7 @@
     let savedWorkspaces = @json($workspaces);
 
     const WSSH = window.WebSshCommon;
+    const WSUI = window.WebSshWorkspaceUi;
     const THEME_PALETTES = WSSH.THEME_PALETTES;
     const DANGER_RE = WSSH.DANGER_RE;
     const copyTextFallback = WSSH.copyText;
@@ -653,7 +749,7 @@
     let lastBroadcastTargetsSig = '';
 
     function connectedBroadcastTargets() {
-        return sessions.filter(s => s.state === 'connected' && s.ws && s.ws.readyState === WebSocket.OPEN);
+        return WSUI.computeBroadcastTargets(visibleSessions());
     }
 
     function cancelBroadcastIfTargetsChanged(reason) {
@@ -874,7 +970,7 @@
         paneEl.dataset.tabId = id;
         paneEl.innerHTML =
             '<div class="wssh-ws-pane-head" draggable="true" title="Drag pane header onto another pane to rearrange">' +
-                '<span style="display:inline-flex;align-items:center;gap:6px"><i class="fa fa-th" style="color:#64748b;font-size:10px"></i><strong class="wssh-pane-title">' + escapeHtml(dev.hostname) + '</strong> <span style="color:#8b9bb4">· ' + escapeHtml(dev.os || dev.host) + '</span><span class="wssh-ws-pane-bcast">BROADCAST</span></span>' +
+                '<span style="display:inline-flex;align-items:center;gap:6px"><i class="fa fa-th" style="color:#64748b;font-size:10px"></i><strong class="wssh-pane-title">' + escapeHtml(dev.hostname) + '</strong> <span style="color:#8b9bb4">· ' + escapeHtml(dev.os || dev.host) + '</span><span class="wssh-ws-pane-bcast">Receiving input</span></span>' +
                 '<span style="display:inline-flex;gap:6px;align-items:center">' +
                     '<a href="' + escapeHtml(dev.ssh_url) + '" target="_blank" rel="noopener" class="wssh-ws-tab-act" title="Open in separate window"><i class="fa fa-external-link"></i></a>' +
                 '</span>' +
@@ -979,7 +1075,28 @@
             syncUi();
         });
 
+        term.attachCustomKeyEventHandler((e) => {
+            if (e.type !== 'keydown') return true;
+            if (WSUI.isAnyOverlayOpen()) return false;
+            const mod = e.ctrlKey || e.metaKey;
+            const key = String(e.key || '').toLowerCase();
+            if (mod && !e.shiftKey && !e.altKey && key === 'f') return false;
+            if (mod && e.shiftKey && !e.altKey && key === 'h') return false;
+            return true;
+        });
+
         term.onData((data) => {
+            // Always send automatic terminal replies (e.g. RouterOS ESC[6n -> ESC[row;colR)
+            // ONLY to the queried terminal, never to broadcast targets and never blocked by menus.
+            if (WSUI.isAutoTerminalReply(data)) {
+                if (session.state === 'connected' && session.ws && session.ws.readyState === WebSocket.OPEN) {
+                    session.ws.send(JSON.stringify({ type: 'input', data }));
+                }
+                return;
+            }
+            if (WSUI.isAnyOverlayOpen()) {
+                return;
+            }
             window.WebSshTerminal.handleTerminalData(data, {
                 session,
                 bufKey: 'cmdBuf',
@@ -988,16 +1105,14 @@
                     ? connectedBroadcastTargets().some((t) => window.WebSshTerminal.atSecretPrompt(t))
                     : window.WebSshTerminal.atSecretPrompt(session)),
                 targetLabel: () => (broadcastCb.checked
-                    ? (connectedBroadcastTargets().length + ' connected device(s)')
+                    ? (connectedBroadcastTargets().length + ' visible device(s)')
                     : (session.customLabel || session.device.hostname)),
                 onCommand: (typed) => recordCommandHistory(typed),
                 sendData: (payload) => {
                     if (broadcastCb.checked) {
-                        sessions.forEach(s => {
-                            if (s.state === 'connected' && s.ws && s.ws.readyState === WebSocket.OPEN) {
-                                s.ws.send(JSON.stringify({ type: 'input', data: payload }));
-                                window.WebSshTerminal.trackInput(s, payload);
-                            }
+                        connectedBroadcastTargets().forEach((s) => {
+                            s.ws.send(JSON.stringify({ type: 'input', data: payload }));
+                            window.WebSshTerminal.trackInput(s, payload);
                         });
                     } else if (session.state === 'connected' && session.ws && session.ws.readyState === WebSocket.OPEN) {
                         session.ws.send(JSON.stringify({ type: 'input', data: payload }));
@@ -1186,15 +1301,22 @@
         const vis = visibleSessions();
         const active = getActive();
 
-        cancelBroadcastIfTargetsChanged('connected target set changed');
+        cancelBroadcastIfTargetsChanged('visible target set changed');
         const bcastOn = Boolean(canBroadcast && broadcastCb && broadcastCb.checked);
+        const bcastLabel = document.getElementById('wssh-ws-broadcast-label');
+        if (bcastLabel) bcastLabel.classList.toggle('is-on', bcastOn);
         const bcastTargets = bcastOn ? connectedBroadcastTargets() : [];
+        const bcastTargetIds = new Set(bcastTargets.map((t) => t.id));
         const bcastBanner = document.getElementById('wssh-ws-broadcast-banner');
         const bcastMsg = document.getElementById('wssh-ws-broadcast-msg');
         if (bcastBanner && bcastMsg) {
             if (bcastOn && bcastTargets.length > 0) {
                 const names = bcastTargets.map(x => x.customLabel || x.device.hostname).join(', ');
-                bcastMsg.innerHTML = '<strong>⚠ BROADCAST ACTIVE (' + bcastTargets.length + ' device' + (bcastTargets.length === 1 ? '' : 's') + '):</strong> ' + escapeHtml(names);
+                bcastMsg.textContent = '';
+                const strong = document.createElement('strong');
+                strong.textContent = '⚠ BROADCAST ACTIVE (' + bcastTargets.length + ' visible device' + (bcastTargets.length === 1 ? '' : 's') + '): ';
+                bcastMsg.appendChild(strong);
+                bcastMsg.appendChild(document.createTextNode(names));
                 bcastBanner.hidden = false;
             } else {
                 bcastBanner.hidden = true;
@@ -1207,7 +1329,7 @@
             s.paneEl.style.display = isVis ? '' : 'none';
             s.paneEl.style.order = isVis ? String(visIdx) : '';
             s.paneEl.classList.toggle('is-focused', active && s.id === active.id);
-            s.paneEl.classList.toggle('is-broadcast-target', bcastOn && s.state === 'connected');
+            s.paneEl.classList.toggle('is-broadcast-target', bcastOn && bcastTargetIds.has(s.id));
             const titleEl = s.paneEl.querySelector('.wssh-pane-title');
             if (titleEl) titleEl.textContent = s.customLabel || s.device.hostname;
             if (isVis && !s.opened) {
@@ -1306,13 +1428,25 @@
             }
         }
         const bmSel = document.getElementById('wssh-ws-bookmarks');
+        const bmWrap = document.getElementById('wssh-ws-bookmarks-wrap');
         if (bmSel) {
             if (active.bookmarks.length > 0) {
                 bmSel.style.display = '';
+                if (bmWrap) bmWrap.style.display = '';
                 bmSel.innerHTML = '<option value="">Bookmarks (' + active.bookmarks.length + ')…</option>' +
                     active.bookmarks.map((b, i) => '<option value="' + i + '">' + escapeHtml(b.label) + '</option>').join('');
             } else {
                 bmSel.style.display = 'none';
+                if (bmWrap) bmWrap.style.display = 'none';
+            }
+        }
+        const openDevLink = document.getElementById('wssh-ws-open-device-link');
+        if (openDevLink) {
+            if (!active.device.ad_hoc && active.device.ssh_url) {
+                openDevLink.href = String(active.device.ssh_url);
+                openDevLink.hidden = false;
+            } else {
+                openDevLink.hidden = true;
             }
         }
         const wb = document.getElementById('wssh-ws-watch-badge');
@@ -1850,6 +1984,7 @@
     document.getElementById('wssh-ws-disconnect-all').addEventListener('click', () => {
         const count = sessions.filter(s => s.state === 'connected' || s.state === 'connecting').length;
         if (count === 0) return;
+        if (!window.confirm('Disconnect all ' + count + ' session' + (count === 1 ? '' : 's') + '?')) return;
         sessions.forEach(disconnectSession);
         syncUi();
         showToast('Disconnected ' + count + ' session' + (count === 1 ? '' : 's'));
@@ -2056,6 +2191,7 @@
         if (shareResultEl) shareResultEl.hidden = true;
         if (shareUrlInput) shareUrlInput.value = '';
         shareModal.hidden = false;
+        requestAnimationFrame(() => (shareRoBtn || document.getElementById('wssh-ws-share-close'))?.focus());
     });
     document.getElementById('wssh-ws-share-cancel')?.addEventListener('click', closeShareModal);
     document.getElementById('wssh-ws-share-close')?.addEventListener('click', closeShareModal);
@@ -2272,6 +2408,14 @@
         await loadSavedSnapshotsForOpenDevices();
         renderDiffModal();
         diffModal.hidden = false;
+        requestAnimationFrame(() => document.getElementById('wssh-ws-diff-left')?.focus());
+    });
+    document.getElementById('wssh-ws-saved-snaps-btn')?.addEventListener('click', async () => {
+        if (sessions.length < 1 && snapshots.length < 1) { showToast('Open a device tab first.'); return; }
+        await loadSavedSnapshotsForOpenDevices();
+        renderDiffModal();
+        diffModal.hidden = false;
+        requestAnimationFrame(() => document.getElementById('wssh-ws-diff-left')?.focus());
     });
     document.getElementById('wssh-ws-diff-export')?.addEventListener('click', () => {
         if (!lastDiffReport) return;
@@ -2400,7 +2544,10 @@
     }
     document.getElementById('wssh-ws-history-btn').addEventListener('click', () => {
         histBar.hidden = !histBar.hidden;
-        if (!histBar.hidden) { renderCommandHistory(); histFilter.focus(); }
+        if (!histBar.hidden) {
+            renderCommandHistory();
+            requestAnimationFrame(() => histFilter.focus());
+        }
     });
     document.getElementById('wssh-ws-history-close').addEventListener('click', () => { histBar.hidden = true; });
     histFilter.addEventListener('input', renderCommandHistory);
@@ -2478,18 +2625,137 @@
         if (e.key === 'Enter') { const s = getActive(); if (s && findInput.value) s.searchAddon.findNext(findInput.value); }
         if (e.key === 'Escape') { searchBar.hidden = true; findAllRes.hidden = true; }
     });
+    const tabsMenuCtrl = WSUI.createMenuController({
+        id: 'ws-tabs-menu',
+        triggerEl: document.getElementById('wssh-ws-tabs-menu-btn'),
+        menuEl: document.getElementById('wssh-ws-tabs-menu'),
+    });
+    const moreMenuCtrl = WSUI.createMenuController({
+        id: 'ws-more-menu',
+        triggerEl: document.getElementById('wssh-ws-more-btn'),
+        menuEl: document.getElementById('wssh-ws-more-menu'),
+    });
+    const quickOpenCtrl = WSUI.createQuickOpenController({
+        bgEl: document.getElementById('wssh-ws-qo-bg'),
+        inputEl: document.getElementById('wssh-ws-qo-input'),
+        listEl: document.getElementById('wssh-ws-qo-list'),
+        closeBtn: document.getElementById('wssh-ws-qo-close'),
+        fallbackFocusEl: document.getElementById('wssh-ws-quick-open-btn'),
+        getTabs: () => sessions.map((s) => ({
+            label: s.customLabel || s.device.hostname,
+            meta: (s.device.host || '') + (s.device.os ? ' · ' + s.device.os : ''),
+            state: s.state,
+            run: () => {
+                activeId = s.id;
+                syncUi();
+                if (s.opened) requestAnimationFrame(() => s.term.focus());
+            },
+        })),
+        getWorkspaces: () => savedWorkspaces.map((ws) => ({
+            name: ws.name,
+            meta: (ws.devices ? ws.devices.length : 0) + ' devices · ' + (ws.layout || 'single'),
+            run: () => {
+                savedSelect.value = ws.id;
+                savedSelect.dispatchEvent(new Event('change'));
+            },
+        })),
+        getActions: () => {
+            const list = [
+                { label: 'Toggle Device Explorer sidebar', badge: 'View', run: () => document.getElementById('wssh-ws-toggle-sidebar')?.click() },
+                { label: 'Layout: 1 pane', badge: 'Layout', run: () => root.querySelector('[data-ws-layout="single"]')?.click() },
+                { label: 'Layout: 2 panes', badge: 'Layout', run: () => root.querySelector('[data-ws-layout="split"]')?.click() },
+                { label: 'Layout: 4 panes (2×2)', badge: 'Layout', run: () => root.querySelector('[data-ws-layout="grid"]')?.click() },
+                { label: 'Toggle full screen', badge: 'View', run: () => document.getElementById('wssh-ws-fullscreen')?.click() },
+                { label: 'Save open tabs as a workspace', badge: 'Workspace', run: () => document.getElementById('wssh-ws-save-layout')?.click() },
+            ];
+            document.querySelectorAll('.wssh-nav a.wssh-nav-item').forEach((link) => {
+                const label = (link.textContent || '').trim();
+                if (label) {
+                    list.push({ label: 'Go to ' + label, badge: 'Page', run: () => { window.location.href = link.href; } });
+                }
+            });
+            return list;
+        },
+        searchDevices: async (q) => {
+            const res = await fetch(searchDevicesUrl + '?q=' + encodeURIComponent(q), { headers: { 'Accept': 'application/json' } });
+            if (!res.ok) return [];
+            const data = await res.json();
+            return Array.isArray(data.devices) ? data.devices : [];
+        },
+        onOpenDevice: (dev) => {
+            const s = openDeviceTab(dev, true);
+            if (s && s.state !== 'connected' && s.state !== 'connecting') {
+                requestAnimationFrame(() => {
+                    const userEl = document.getElementById('wssh-ws-user');
+                    const passEl = document.getElementById('wssh-ws-pass');
+                    const authEl = document.getElementById('wssh-ws-auth');
+                    if (authEl && authEl.value === 'password' && userEl && userEl.value.trim() && passEl && !passEl.hidden) {
+                        passEl.focus();
+                    } else if (userEl) {
+                        userEl.focus();
+                    }
+                });
+            }
+        },
+    });
+
+    document.getElementById('wssh-ws-quick-open-btn')?.addEventListener('click', () => {
+        tabsMenuCtrl.close(false);
+        moreMenuCtrl.close(false);
+        quickOpenCtrl.open();
+    });
+
+    // Capture-phase guard: block keys reaching any terminal while an overlay (Quick open / More / Tabs menu) is open,
+    // and catch Ctrl+K only when a terminal does NOT have focus (so Ctrl+K still reaches the device shell).
     document.addEventListener('keydown', (e) => {
-        if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'h' && getActive()) {
-            e.preventDefault();
-            histBar.hidden = !histBar.hidden;
-            if (!histBar.hidden) { renderCommandHistory(); histFilter.focus(); }
+        if (WSUI.isAnyOverlayOpen()) {
+            const inQo = document.getElementById('wssh-ws-qo-bg')?.contains(e.target);
+            const inMore = document.getElementById('wssh-ws-more-menu')?.contains(e.target);
+            const inTabs = document.getElementById('wssh-ws-tabs-menu')?.contains(e.target);
+            if (!inQo && !inMore && !inTabs) {
+                e.preventDefault();
+                e.stopPropagation();
+                if (e.key === 'Escape') {
+                    if (quickOpenCtrl.isOpen()) quickOpenCtrl.close(true);
+                    if (moreMenuCtrl.isOpen()) moreMenuCtrl.close(true);
+                    if (tabsMenuCtrl.isOpen()) tabsMenuCtrl.close(true);
+                } else if (e.key === 'Tab' && quickOpenCtrl.isOpen()) {
+                    document.getElementById('wssh-ws-qo-input')?.focus();
+                }
+            }
             return;
         }
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && getActive()) {
-            e.preventDefault();
-            searchBar.hidden = false;
-            findInput.focus();
+        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
+            if (!WSUI.isTerminalFocused(e.target)) {
+                e.preventDefault();
+                e.stopPropagation();
+                quickOpenCtrl.open();
+            }
+            return;
         }
+        if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'h' && getActive()) {
+            e.preventDefault();
+            e.stopPropagation();
+            histBar.hidden = !histBar.hidden;
+            if (!histBar.hidden) { renderCommandHistory(); requestAnimationFrame(() => histFilter.focus()); }
+            return;
+        }
+        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f' && getActive()) {
+            e.preventDefault();
+            e.stopPropagation();
+            searchBar.hidden = false;
+            requestAnimationFrame(() => findInput.focus());
+        }
+    }, true);
+
+    // Block paste and IME text entry into terminals while an overlay menu or Quick open is open.
+    ['paste', 'beforeinput', 'compositionend'].forEach((evtName) => {
+        document.addEventListener(evtName, (e) => {
+            if (WSUI.isAnyOverlayOpen() && WSUI.isTerminalFocused(e.target)) {
+                e.preventDefault();
+                e.stopPropagation();
+            }
+        }, true);
     });
 
     // SFTP bindings
@@ -2497,7 +2763,10 @@
         const s = getActive();
         if (!s || s.state !== 'connected') return;
         sftpDrawer.hidden = !sftpDrawer.hidden;
-        if (!sftpDrawer.hidden) requestSftpList(s, s.sftpPath || '.');
+        if (!sftpDrawer.hidden) {
+            requestSftpList(s, s.sftpPath || '.');
+            requestAnimationFrame(() => document.getElementById('wssh-ws-sftp-path')?.focus());
+        }
         requestAnimationFrame(fitVisiblePanes);
     });
     document.getElementById('wssh-ws-sftp-close').addEventListener('click', () => { sftpDrawer.hidden = true; requestAnimationFrame(fitVisiblePanes); });

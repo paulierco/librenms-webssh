@@ -47,7 +47,7 @@ Add the plugin as the `librenms` user, from `/opt/librenms`:
 
 ```bash
 ./scripts/composer_wrapper.php config --global repositories.librenms-webssh '{"type":"vcs","url":"https://github.com/paulierco/librenms-webssh.git","no-api":true}'
-./lnms plugin:add paulierco/librenms-webssh 0.33.0
+./lnms plugin:add paulierco/librenms-webssh 0.34.0
 php artisan config:clear && php artisan view:clear && php artisan route:clear
 ```
 

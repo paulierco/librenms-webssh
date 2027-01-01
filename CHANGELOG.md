@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.34.0
+
+- Added one shared menu across all WebSSH pages, with waiting approvals count for admins.
+- Simplified the Workspace toolbar so secondary actions sit in a keyboard-friendly More menu.
+- Moved layout choices and full screen beside the tabs, and Disconnect all / Close all into the tabs menu with confirmation.
+- Moved saved workspaces into the left panel.
+- Moved Broadcast to the bottom bar and highlighted only the visible terminals receiving input.
+- Added Quick open (Ctrl+K outside terminals) to jump to tabs, workspaces, actions, or devices.
+- Fixed Ctrl+F and Ctrl+Shift+H so they no longer send bytes to open terminals, while Ctrl+K still reaches the device.
+- Kept automatic terminal replies working while menus are open, only on the terminal that was queried.
+- Limited database CSV exports so memory stays flat on large history tables.
+
 ## v0.33.0
 
 - Added an admin switch in Settings (**Recordings**) to turn hiding secrets in new recordings and snapshots on or off without restarting the proxy.

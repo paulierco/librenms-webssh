@@ -3,10 +3,10 @@
 @section('content')
 @include('webssh::partials.styles')
 <div class="container-fluid wssh-wrap wssh-page" style="max-width:1200px" data-webssh-approvals-page>
+    @include('webssh::partials.nav', ['active' => 'approvals'])
     <div class="wssh-card">
         <div class="wssh-head">
             <h3><i class="fa fa-shield wssh-head-icon" aria-hidden="true"></i>WebSSH — Change Approvals</h3>
-            <a href="{{ route('webssh.history') }}" class="btn btn-default btn-xs"><i class="fa fa-history"></i> Session History</a>
         </div>
         <div>
             @if(!empty($storageError))

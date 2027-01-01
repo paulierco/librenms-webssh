@@ -6,6 +6,7 @@
 @endphp
 @include('webssh::partials.styles')
 <div class="container-fluid wssh-wrap wssh-page" style="max-width:1200px" data-webssh-settings-page>
+    @include('webssh::partials.nav', ['active' => 'settings'])
     @if(!empty($isAdmin))
         @include('webssh::partials.proxy-warning')
     @endif
@@ -13,9 +14,6 @@
     <div class="wssh-card">
         <div class="wssh-head">
             <h3><i class="fa fa-sliders wssh-head-icon" aria-hidden="true"></i>WebSSH — My Settings</h3>
-            @if(!empty($auditEnabled))
-                <a href="{{ route('webssh.history') }}" class="btn btn-default btn-xs"><i class="fa fa-history"></i> Session History</a>
-            @endif
         </div>
         <div>
             {{-- 1. Terminal preferences --}}

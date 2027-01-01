@@ -198,8 +198,17 @@ final class AuditLogReader
         try {
             if ($useDb) {
                 try {
-                    foreach (AuditDbStore::iterateFilteredIndex($filters, $viewer) as $row) {
+                    $dbTruncated = false;
+                    foreach (AuditDbStore::iterateFilteredIndex($filters, $viewer, $maxRows, $dbTruncated) as $row) {
                         $addIndexEntry($row['ts'], $row['key'], $dbSrcIdx, $row['id'], 0);
+                        if (count($index) > $maxRows + 5000) {
+                            krsort($index, SORT_STRING);
+                            $index = array_slice($index, 0, $maxRows, true);
+                            $truncated = true;
+                        }
+                    }
+                    if ($dbTruncated) {
+                        $truncated = true;
                     }
                 } catch (Throwable $e) {
                     self::logSourceError('database', $e);
