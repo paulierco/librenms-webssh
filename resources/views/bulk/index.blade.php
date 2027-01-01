@@ -3,15 +3,12 @@
 @section('content')
 @include('webssh::partials.styles')
 <div class="container-fluid wssh-wrap wssh-page" style="max-width:1300px" data-webssh-bulk-page>
+    @include('webssh::partials.nav', ['active' => 'bulk'])
     <div class="wssh-card">
         <div class="wssh-head">
             <div>
                 <h3><i class="fa fa-tasks wssh-head-icon" aria-hidden="true"></i>WebSSH — Bulk Command Runner</h3>
                 <div class="wssh-sub">Run one command on up to {{ $maxDevices }} devices</div>
-            </div>
-            <div class="wssh-head-actions">
-                <a href="{{ route('webssh.history') }}" class="btn btn-default btn-xs"><i class="fa fa-history"></i> Session History</a>
-                <a href="{{ route('webssh.settings.index') }}" class="btn btn-default btn-xs"><i class="fa fa-sliders"></i> My Settings</a>
             </div>
         </div>
         <div>

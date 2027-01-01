@@ -3,6 +3,7 @@
 @section('content')
 @include('webssh::partials.styles')
 <div class="container-fluid wssh-wrap wssh-page" style="max-width:1350px">
+    @include('webssh::partials.nav', ['active' => 'history'])
     @if(!empty($isAdmin))
         @include('webssh::partials.proxy-warning')
         @if(isset($redactionPolicy['redact_secrets']) && $redactionPolicy['redact_secrets'] === false)
@@ -33,11 +34,6 @@
                 <span class="label {{ !empty($isAdmin) ? 'label-info' : 'label-default' }}">
                     {{ !empty($isAdmin) ? 'Admin view · All users' : 'Your sessions only' }}
                 </span>
-                @if(!empty($isAdmin))
-                    <a href="{{ route('webssh.approvals.index') }}" class="btn btn-default btn-xs"><i class="fa fa-shield"></i> Approvals</a>
-                    <a href="{{ route('webssh.hostkeys.index') }}" class="btn btn-default btn-xs"><i class="fa fa-key"></i> Host Keys</a>
-                @endif
-                <a href="{{ route('webssh.settings.index') }}" class="btn btn-default btn-xs"><i class="fa fa-sliders"></i> My Settings</a>
             </div>
         </div>
         <div>

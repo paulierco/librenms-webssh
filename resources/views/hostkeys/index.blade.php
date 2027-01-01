@@ -3,6 +3,7 @@
 @section('content')
 @include('webssh::partials.styles')
 <div class="container-fluid wssh-wrap wssh-page" style="max-width:1280px" data-webssh-hostkeys-page>
+    @include('webssh::partials.nav', ['active' => 'hostkeys'])
     <div class="wssh-card">
         <div class="wssh-head">
             <div>
@@ -13,7 +14,6 @@
                 <span class="label {{ !empty($dbEnabled) ? 'label-success' : 'label-default' }}">
                     {{ !empty($dbEnabled) ? 'DB synced' : 'Proxy known_hosts.json' }}
                 </span>
-                <a href="{{ route('webssh.history') }}" class="btn btn-default btn-xs"><i class="fa fa-history"></i> Session History</a>
             </div>
         </div>
         <div>
