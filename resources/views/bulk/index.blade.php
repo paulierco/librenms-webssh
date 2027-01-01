@@ -315,6 +315,13 @@
     let lastAllowTofu = false;
     let lastExecMode = 'auto';
     let lastAutoPaging = true;
+    let lastAuthMode = 'password';
+    let lastSavedKeyId = '';
+    let lastSavedKeyName = '';
+    let lastUsedPassphrase = false;
+    let currentAttempt = 0;
+    let resultsByDevice = new Map();
+    let attemptLog = [];
     let activeGroupKey = '';
     let activeDeviceId = null;
     let showExactOutput = false;
@@ -349,7 +356,7 @@
         const listWrap = el('div', '', '');
         listWrap.style.marginBottom = '10px';
         if (grouped.retryFailed.length > 0) {
-            listWrap.appendChild(el('div', '', 'Failed devices (selected):'));
+            listWrap.appendChild(el('div', '', 'Command not started (selected):'));
             grouped.retryFailed.forEach((r) => {
                 const lbl = el('label', '', '');
                 lbl.style.cssText = 'display:flex;align-items:center;gap:6px;font-weight:normal;font-size:12px;margin:3px 0;cursor:pointer';
@@ -358,13 +365,18 @@
                 cb.checked = true;
                 cb.value = String(r.device_id);
                 cb.className = 'wssh-retry-cb';
+                cb.setAttribute('data-retry-kind', 'not_started');
                 lbl.appendChild(cb);
                 lbl.appendChild(el('span', '', (r.hostname || r.host) + ' (' + BulkUI.failureCategory(r).label + ')'));
                 listWrap.appendChild(lbl);
             });
         }
         if (grouped.retryUnknown.length > 0) {
-            const warn = el('div', 'alert alert-warning', 'Result unknown — the command may already have changed something on these devices. Select only if you want to run it again.');
+            const hasSent = grouped.retryUnknown.some((r) => r.command_sent === true);
+            const warnText = hasSent
+                ? 'The command was sent. It may already have changed something.'
+                : 'Result unknown — the command may already have changed something.';
+            const warn = el('div', 'alert alert-warning', warnText + ' Select only if you want to run it again.');
             warn.style.cssText = 'padding:6px 10px;font-size:12px;margin:8px 0 4px';
             listWrap.appendChild(warn);
             grouped.retryUnknown.forEach((r) => {
@@ -375,14 +387,19 @@
                 cb.checked = false;
                 cb.value = String(r.device_id);
                 cb.className = 'wssh-retry-cb';
+                cb.setAttribute('data-retry-kind', r.command_sent === true ? 'sent' : 'unknown');
                 lbl.appendChild(cb);
-                lbl.appendChild(el('span', '', (r.hostname || r.host) + ' (' + (r.truncated ? 'Output cut off' : BulkUI.failureCategory(r).label) + ')'));
+                const reasonLabel = r.truncated
+                    ? 'Output cut off'
+                    : BulkUI.failureCategory(r).label;
+                lbl.appendChild(el('span', '', (r.hostname || r.host) + ' (' + reasonLabel + ') — ' + BulkUI.retryReasonText(r)));
                 listWrap.appendChild(lbl);
             });
         }
         retryPanelEl.appendChild(listWrap);
 
-        const mode = authSel ? authSel.value : 'password';
+        // Always use the login method of the ORIGINAL run, never whatever is currently selected in the form.
+        const mode = lastAuthMode || 'password';
         const credRow = el('div', '', '');
         credRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;align-items:center';
         const uInp = document.createElement('input');
@@ -394,6 +411,8 @@
         uInp.id = 'wssh-retry-user';
         credRow.appendChild(uInp);
         let pInp = null;
+        let kInp = null;
+        let ppInp = null;
         if (mode === 'password') {
             pInp = document.createElement('input');
             pInp.type = 'password';
@@ -403,8 +422,30 @@
             pInp.autocomplete = 'current-password';
             pInp.id = 'wssh-retry-pass';
             credRow.appendChild(pInp);
-        } else {
-            credRow.appendChild(el('span', 'text-muted', 'Uses currently selected key authentication.'));
+        } else if (mode === 'key') {
+            kInp = document.createElement('textarea');
+            kInp.className = 'form-control input-sm';
+            kInp.rows = 3;
+            kInp.style.cssText = 'width:100%;max-width:460px';
+            kInp.placeholder = 'Paste private key again (-----BEGIN OPENSSH PRIVATE KEY-----)';
+            kInp.id = 'wssh-retry-privkey';
+            retryPanelEl.appendChild(kInp);
+            ppInp = document.createElement('input');
+            ppInp.type = 'password';
+            ppInp.className = 'form-control input-sm';
+            ppInp.style.width = '200px';
+            ppInp.placeholder = lastUsedPassphrase ? 'Enter key passphrase again' : 'Key passphrase (optional)';
+            ppInp.id = 'wssh-retry-passphrase';
+            credRow.appendChild(ppInp);
+        } else if (mode === 'saved_key') {
+            credRow.appendChild(el('span', 'text-muted', 'Saved key: ' + (lastSavedKeyName || lastSavedKeyId)));
+            ppInp = document.createElement('input');
+            ppInp.type = 'password';
+            ppInp.className = 'form-control input-sm';
+            ppInp.style.width = '210px';
+            ppInp.placeholder = lastUsedPassphrase ? 'Enter key passphrase again' : 'Key passphrase (optional)';
+            ppInp.id = 'wssh-retry-passphrase';
+            credRow.appendChild(ppInp);
         }
         const goBtn = el('button', 'btn btn-primary btn-sm', 'Run retry');
         goBtn.type = 'button';
@@ -413,15 +454,30 @@
             const ids = Array.from(retryPanelEl.querySelectorAll('.wssh-retry-cb:checked')).map((c) => Number(c.value));
             if (!ids.length) return;
             if (pInp && !pInp.value) { pInp.focus(); return; }
+            if (kInp && !kInp.value.trim()) { kInp.focus(); return; }
+            if (ppInp && lastUsedPassphrase && !ppInp.value) { ppInp.focus(); return; }
+            if (WSSH.DANGER_RE.test(lastCommandText) && !window.confirm('WARNING: This command looks destructive and will run on ' + ids.length + ' device(s):\n\n' + lastCommandText + '\n\nContinue?')) {
+                return;
+            }
             const passVal = pInp ? pInp.value : '';
+            const keyVal = kInp ? kInp.value.trim() : '';
+            const ppVal = ppInp ? ppInp.value : '';
             if (pInp) pInp.value = '';
+            if (kInp) kInp.value = '';
+            if (ppInp) ppInp.value = '';
             retryPanelEl.hidden = true;
             startBulkJob({
+                isRetry: true,
                 deviceIds: ids,
                 command: lastCommandText,
                 reason: lastReasonText,
                 username: uInp.value.trim(),
+                authMode: mode,
                 password: passVal,
+                savedKeyId: mode === 'saved_key' ? lastSavedKeyId : '',
+                savedKeyName: mode === 'saved_key' ? lastSavedKeyName : '',
+                privateKey: keyVal,
+                passphrase: ppVal,
                 jumpId: lastJumpId,
                 legacy: lastLegacy,
                 allowTofu: lastAllowTofu,
@@ -432,6 +488,8 @@
         credRow.appendChild(goBtn);
         retryPanelEl.appendChild(credRow);
         if (pInp) pInp.focus();
+        else if (kInp) kInp.focus();
+        else if (ppInp) ppInp.focus();
     }
 
     function renderResults(results) {
@@ -439,12 +497,13 @@
         const grouped = BulkUI.groupResults(results);
         const sig = JSON.stringify([
             activeJobId,
+            currentAttempt,
             activeGroupKey,
             activeDeviceId,
             showExactOutput,
             Array.from(expandedFullIds),
             Array.from(savedSnapIds),
-            results.map((r) => [r.device_id, r.ok, r.status, r.truncated, r.duration_ms, (r.stdout || '').length, (r.stderr || '').length]),
+            results.map((r) => [r.device_id, r.attempt || 1, r.job_id || '', r.ok, r.status, r.command_sent, r.truncated, r.duration_ms, (r.stdout || '').length, (r.stderr || '').length]),
         ]);
         if (sig === lastResultsSig) return;
         lastResultsSig = sig;
@@ -455,7 +514,6 @@
         }
         if (results.length === 0) return;
 
-        // Hidden data-bulk-dev markers preserve poll-patching identity compatibility
         if (!grouped.groups.some((g) => g.key === activeGroupKey)) {
             activeGroupKey = grouped.groups[0].key;
         }
@@ -464,8 +522,9 @@
             activeDeviceId = activeGroup.items[0].device_id;
         }
         const activeItem = activeGroup.items.find((it) => Number(it.device_id) === Number(activeDeviceId)) || activeGroup.items[0];
+        const maxAttempt = results.reduce((m, r) => Math.max(m, Number(r.attempt || 1)), 1);
 
-        // Header bar: command + counts + Retry failed + Export + New command
+        // Header bar: command + counts + Retry + Export + New command
         const headRow = el('div', 'wssh-head', '');
         headRow.style.marginBottom = '6px';
         const leftHead = el('div', '', '');
@@ -474,6 +533,7 @@
         leftHead.appendChild(cmdTitle);
         const subParts = ['Ran on ' + grouped.counts.total + ' device(s)'];
         if (lastUsernameText) subParts[0] += ' as ' + lastUsernameText;
+        if (maxAttempt > 1) subParts.push(maxAttempt + ' attempts');
         if (lastReasonText) subParts.push(lastReasonText);
         leftHead.appendChild(el('div', 'wssh-sub', subParts.join(', ')));
         headRow.appendChild(leftHead);
@@ -486,8 +546,8 @@
         const retryCount = grouped.retryFailed.length + grouped.retryUnknown.length;
         if (retryCount > 0 && !jobActive) {
             const retryLabel = grouped.retryFailed.length > 0
-                ? ('Retry ' + grouped.retryFailed.length + ' failed')
-                : ('Retry (' + grouped.retryUnknown.length + ' unknown)');
+                ? ('Retry ' + grouped.retryFailed.length + ' not started')
+                : 'Retry (0 not started)';
             const retryBtn = el('button', 'btn btn-default btn-sm', retryLabel);
             retryBtn.type = 'button';
             retryBtn.id = 'wssh-bulk-retry-btn';
@@ -571,6 +631,11 @@
         const dHead = el('div', 'wssh-bulk-detail-head', '');
         const dTitleWrap = el('span', '', '');
         dTitleWrap.appendChild(el('strong', '', activeItem.hostname || activeItem.host));
+        if (maxAttempt > 1) {
+            const attBadge = el('span', 'label label-default', 'Attempt ' + Number(activeItem.attempt || 1));
+            attBadge.style.marginLeft = '6px';
+            dTitleWrap.appendChild(attBadge);
+        }
         if (activeGroup.kind === 'diff') {
             dTitleWrap.append(' compared with the ' + activeGroup.baselineCount + ' matching device' + (activeGroup.baselineCount === 1 ? '' : 's'));
         } else if (activeItem.host) {
@@ -588,11 +653,14 @@
             renderResults(lastResults);
         });
         dBtns.appendChild(exactBtn);
-        if (activeJobId && activeItem.ok && activeItem.stdout) {
-            const snapBtn = el('button', 'btn btn-default btn-xs', savedSnapIds.has(Number(activeItem.device_id)) ? '✓ Saved' : 'Save snapshot');
+        const itemJobId = activeItem.job_id || activeJobId;
+        const snapKey = itemJobId + ':' + Number(activeItem.device_id);
+        if (itemJobId && activeItem.ok && activeItem.stdout) {
+            const snapBtn = el('button', 'btn btn-default btn-xs', savedSnapIds.has(snapKey) ? '✓ Saved' : 'Save snapshot');
             snapBtn.type = 'button';
             snapBtn.setAttribute('data-bulk-snap', String(activeItem.device_id));
-            if (savedSnapIds.has(Number(activeItem.device_id))) snapBtn.disabled = true;
+            snapBtn.setAttribute('data-bulk-job', String(itemJobId));
+            if (savedSnapIds.has(snapKey)) snapBtn.disabled = true;
             dBtns.appendChild(snapBtn);
         }
         dHead.appendChild(dBtns);
@@ -601,7 +669,8 @@
         if (activeGroup.items.length > 1) {
             const pills = el('div', 'wssh-bulk-dev-pills', '');
             activeGroup.items.forEach((it) => {
-                const pill = el('button', 'wssh-bulk-dev-pill' + (Number(it.device_id) === Number(activeItem.device_id) ? ' is-active' : ''), it.hostname || it.host);
+                const pillLabel = (it.hostname || it.host) + (maxAttempt > 1 ? (' (Attempt ' + Number(it.attempt || 1) + ')') : '');
+                const pill = el('button', 'wssh-bulk-dev-pill' + (Number(it.device_id) === Number(activeItem.device_id) ? ' is-active' : ''), pillLabel);
                 pill.type = 'button';
                 pill.addEventListener('click', () => {
                     activeDeviceId = it.device_id;
@@ -617,25 +686,60 @@
         let footNote = '';
         if (activeItem.truncated) {
             footNote = 'Output was cut off by the size limit; this device is kept separate from complete answers.';
-        } else if (activeGroup.kind === 'unknown') {
-            footNote = 'Result unknown — the command may already have run on this device.';
+        } else if (activeGroup.kind === 'unknown' || (!activeItem.ok && activeItem.command_sent !== false)) {
+            footNote = BulkUI.retryReasonText(activeItem);
         }
 
         if (activeGroup.kind === 'diff' && !showExactOutput) {
-            const devNorm = BulkUI.normalizeForCompare(rawOut);
+            const devNorm = BulkUI.normalizeForCompare(rawOut, activeItem.exec_mode, activeItem.detected_prompt);
             const diff = BulkUI.computeBoundedDiff(grouped.baselineNorm, devNorm);
             const frag = document.createDocumentFragment();
-            diff.ops.forEach((op) => {
-                const sp = document.createElement('span');
-                sp.className = 'wssh-diff-line' + (op.type === 'del' ? ' wssh-diff-del' : (op.type === 'add' ? ' wssh-diff-add' : ''));
-                sp.textContent = (op.type === 'del' ? '- ' : (op.type === 'add' ? '+ ' : '  ')) + op.line + '\n';
-                frag.appendChild(sp);
-            });
-            pre.appendChild(frag);
-            footNote = 'Red lines are what the other ' + activeGroup.baselineCount + ' device(s) show. Blue lines are what this device shows.';
-            if (diff.capped) footNote += ' Diff capped to first 2,000 lines / 256 KB — click "Show exact output" for full text.';
+            if (diff.diffAfterLine && diff.afterLineContext) {
+                const note = el('div', 'wssh-diff-line wssh-diff-add', 'The first difference is after line ' + (diff.diffAfterLine - 1) + '.\n\n');
+                frag.appendChild(note);
+                const ctx = diff.afterLineContext;
+                const before = ctx.beforeCount || 0;
+                for (let b = 0; b < before; b++) {
+                    const lineNum = ctx.startLine + b;
+                    const sp = document.createElement('span');
+                    sp.className = 'wssh-diff-line';
+                    sp.textContent = '  ' + lineNum + ': ' + ctx.baseLines[b] + '\n';
+                    frag.appendChild(sp);
+                }
+                if (ctx.aAtDiff !== null) {
+                    const spD = document.createElement('span');
+                    spD.className = 'wssh-diff-line wssh-diff-del';
+                    spD.textContent = '- ' + ctx.line + ': ' + ctx.aAtDiff + '\n';
+                    frag.appendChild(spD);
+                }
+                if (ctx.bAtDiff !== null) {
+                    const spA = document.createElement('span');
+                    spA.className = 'wssh-diff-line wssh-diff-add';
+                    spA.textContent = '+ ' + ctx.line + ': ' + ctx.bAtDiff + '\n';
+                    frag.appendChild(spA);
+                }
+                for (let after = before + 1; after < ctx.devLines.length; after++) {
+                    const lineNum = ctx.startLine + after;
+                    const sp = document.createElement('span');
+                    sp.className = 'wssh-diff-line';
+                    sp.textContent = '  ' + lineNum + ': ' + ctx.devLines[after] + '\n';
+                    frag.appendChild(sp);
+                }
+                pre.appendChild(frag);
+                footNote = 'The first difference is after line ' + (diff.diffAfterLine - 1) + '. Click "Show exact output" for full text.';
+            } else {
+                diff.ops.forEach((op) => {
+                    const sp = document.createElement('span');
+                    sp.className = 'wssh-diff-line' + (op.type === 'del' ? ' wssh-diff-del' : (op.type === 'add' ? ' wssh-diff-add' : ''));
+                    sp.textContent = (op.type === 'del' ? '- ' : (op.type === 'add' ? '+ ' : '  ')) + op.line + '\n';
+                    frag.appendChild(sp);
+                });
+                pre.appendChild(frag);
+                footNote = 'Red lines are what the other ' + activeGroup.baselineCount + ' device(s) show. Blue lines are what this device shows.';
+                if (diff.capped) footNote += ' Diff capped to first 2,000 lines / 256 KB — click "Show exact output" for full text.';
+            }
         } else {
-            const textToShow = showExactOutput ? (rawOut || '(no output)') : (BulkUI.normalizeForCompare(rawOut) || '(no output)');
+            const textToShow = showExactOutput ? (rawOut || '(no output)') : (BulkUI.normalizeForCompare(rawOut, activeItem.exec_mode, activeItem.detected_prompt) || '(no output)');
             const devIdNum = Number(activeItem.device_id);
             if (!expandedFullIds.has(devIdNum) && textToShow.length > BulkUI.MAX_PREVIEW_BYTES) {
                 pre.textContent = textToShow.slice(0, BulkUI.MAX_PREVIEW_BYTES) + '\n… (preview capped at 256 KB of ' + (textToShow.length / 1048576).toFixed(1) + ' MB)';
@@ -664,19 +768,22 @@
 
     resultsEl?.addEventListener('click', async (e) => {
         const snapBtn = e.target.closest ? e.target.closest('[data-bulk-snap]') : null;
-        if (!snapBtn || !activeJobId) return;
+        if (!snapBtn) return;
+        const jobId = snapBtn.dataset.bulkJob || activeJobId;
+        if (!jobId) return;
         e.preventDefault();
         e.stopPropagation();
         const devId = Number(snapBtn.dataset.bulkSnap);
+        const snapKey = jobId + ':' + devId;
         snapBtn.disabled = true;
         try {
-            const resp = await fetch(jobsBaseUrl + '/' + encodeURIComponent(activeJobId) + '/snapshot', {
+            const resp = await fetch(jobsBaseUrl + '/' + encodeURIComponent(jobId) + '/snapshot', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
                 body: JSON.stringify({ device_id: devId, tag: 'baseline' }),
             });
             if (resp.ok) {
-                savedSnapIds.add(devId);
+                savedSnapIds.add(snapKey);
                 snapBtn.textContent = '✓ Saved';
             } else {
                 snapBtn.textContent = 'Error';
@@ -705,6 +812,24 @@
         if (errEl) { errEl.hidden = true; errEl.textContent = ''; }
         if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
         activeJobId = null;
+        const isRetry = Boolean(opts.isRetry);
+        const mode = isRetry ? (opts.authMode || lastAuthMode || 'password') : (authSel?.value || 'password');
+        const savedKeySel = document.getElementById('wssh-bulk-saved-key');
+        const savedKeyId = isRetry
+            ? (opts.savedKeyId || '')
+            : (mode === 'saved_key' ? (savedKeySel?.value || '') : '');
+        const savedKeyName = isRetry
+            ? (opts.savedKeyName || '')
+            : (mode === 'saved_key' && savedKeySel && savedKeySel.selectedIndex >= 0
+                ? (savedKeySel.options[savedKeySel.selectedIndex]?.text || '')
+                : '');
+        const privateKeyVal = isRetry
+            ? (opts.privateKey || '')
+            : (mode === 'key' ? (document.getElementById('wssh-bulk-privkey')?.value || '').trim() : '');
+        const passphraseVal = isRetry
+            ? (opts.passphrase || '')
+            : ((mode === 'key' || mode === 'saved_key') ? (document.getElementById('wssh-bulk-passphrase')?.value || '') : '');
+
         lastCommandText = opts.command;
         lastReasonText = opts.reason;
         lastUsernameText = opts.username;
@@ -713,24 +838,36 @@
         lastAllowTofu = opts.allowTofu;
         lastExecMode = opts.execMode;
         lastAutoPaging = opts.autoPaging;
+        if (!isRetry) {
+            lastAuthMode = mode;
+            lastSavedKeyId = savedKeyId;
+            lastSavedKeyName = savedKeyName;
+            lastUsedPassphrase = Boolean(passphraseVal);
+            currentAttempt = 1;
+            resultsByDevice = new Map();
+            attemptLog = [];
+            savedSnapIds = new Set();
+            skippedListCache = [];
+            if (resultsEl) resultsEl.textContent = '';
+            if (exportBtn) exportBtn.hidden = true;
+        } else {
+            currentAttempt += 1;
+            if (passphraseVal) lastUsedPassphrase = true;
+        }
         activeGroupKey = '';
         activeDeviceId = null;
         showExactOutput = false;
         expandedFullIds = new Set();
-        savedSnapIds = new Set();
         lastResultsSig = '';
-        skippedListCache = [];
+        const attemptNum = currentAttempt;
 
         jobActive = true;
         syncRunButton();
         if (cancelBtn) { cancelBtn.hidden = true; cancelBtn.disabled = false; }
         if (retryPanelEl) retryPanelEl.hidden = true;
-        if (statusEl) statusEl.textContent = 'Starting background job for ' + opts.deviceIds.length + ' device(s)…';
-        if (resultsEl) resultsEl.textContent = '';
-        if (exportBtn) exportBtn.hidden = true;
+        if (statusEl) statusEl.textContent = (isRetry ? ('Retrying (attempt ' + attemptNum + ') ') : 'Starting background job for ') + opts.deviceIds.length + ' device(s)…';
 
         try {
-            const mode = authSel.value;
             const resp = await fetch(jobsStartUrl, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
@@ -740,9 +877,9 @@
                     reason: opts.reason,
                     username: opts.username,
                     password: mode === 'password' ? opts.password : '',
-                    saved_key_id: mode === 'saved_key' ? (document.getElementById('wssh-bulk-saved-key')?.value || '') : '',
-                    private_key: mode === 'key' ? (document.getElementById('wssh-bulk-privkey')?.value || '').trim() : '',
-                    passphrase: (mode === 'key' || mode === 'saved_key') ? (document.getElementById('wssh-bulk-passphrase')?.value || '') : '',
+                    saved_key_id: mode === 'saved_key' ? savedKeyId : '',
+                    private_key: mode === 'key' ? privateKeyVal : '',
+                    passphrase: (mode === 'key' || mode === 'saved_key') ? passphraseVal : '',
                     jump_id: opts.jumpId,
                     legacy: opts.legacy,
                     allow_tofu: opts.allowTofu,
@@ -752,15 +889,38 @@
             });
             const started = await resp.json();
             if (!resp.ok || !started.job_id) {
-                skippedListCache = Array.isArray(started.skipped) ? started.skipped : [];
-                renderSkipped(skippedListCache);
+                if (!isRetry) {
+                    skippedListCache = Array.isArray(started.skipped) ? started.skipped : [];
+                    renderSkipped(skippedListCache);
+                }
                 throw new Error(started.error || 'Failed to start bulk job');
             }
             const myJobId = started.job_id;
             activeJobId = myJobId;
-            skippedListCache = Array.isArray(started.skipped) ? started.skipped : [];
-            renderSkipped(skippedListCache);
+            if (!isRetry) {
+                skippedListCache = Array.isArray(started.skipped) ? started.skipped : [];
+                renderSkipped(skippedListCache);
+            }
             if (cancelBtn) cancelBtn.hidden = false;
+
+            const mergeAttemptResults = (rawRows) => {
+                const tagged = (Array.isArray(rawRows) ? rawRows : []).map((r) => ({
+                    ...r,
+                    attempt: attemptNum,
+                    job_id: myJobId,
+                }));
+                tagged.forEach((r) => {
+                    resultsByDevice.set(Number(r.device_id), r);
+                });
+                let logEntry = attemptLog.find((a) => a.job_id === myJobId);
+                if (!logEntry) {
+                    logEntry = { attempt: attemptNum, job_id: myJobId, results: [] };
+                    attemptLog.push(logEntry);
+                }
+                logEntry.results = tagged;
+                lastResults = Array.from(resultsByDevice.values());
+                return tagged;
+            };
 
             let retryDelay = 1000;
             const scheduleNext = (delay) => {
@@ -792,7 +952,7 @@
                     if (myJobId !== activeJobId) return;
                     retryDelay = 1000;
                     if (errEl) { errEl.hidden = true; errEl.textContent = ''; }
-                    lastResults = Array.isArray(job.results) ? job.results : [];
+                    const thisAttemptRows = mergeAttemptResults(job.results);
                     if (job.status === 'running') {
                         const okCount = lastResults.filter((r) => r.ok && !r.truncated).length;
                         if (statusEl) statusEl.textContent = 'Running: ' + job.completed + '/' + job.total + ' done (' + okCount + ' ok)…';
@@ -815,7 +975,7 @@
                         if (statusEl) {
                             statusEl.textContent = job.status === 'cancelled'
                                 ? label + ' (' + okCount + '/' + lastResults.length + ' succeeded.)'
-                                : (label + ': ' + okCount + '/' + lastResults.length + ' succeeded.');
+                                : (label + ': ' + okCount + '/' + lastResults.length + ' succeeded' + (isRetry ? (' (attempt ' + attemptNum + ' ran on ' + thisAttemptRows.length + ' device(s)).') : '.'));
                         }
                         renderResults(lastResults);
                         if (exportBtn) exportBtn.hidden = lastResults.length === 0;
@@ -868,10 +1028,19 @@
     });
 
     exportBtn?.addEventListener('click', () => {
-        const text = lastResults.map((r) =>
-            '=== ' + r.hostname + ' (' + r.host + ') [' + (r.ok ? 'OK' : (r.status === 'incomplete' ? 'INCOMPLETE' : 'FAILED')) + '] ===\n'
-            + (r.stdout || '') + (r.stderr ? '\n[stderr]\n' + r.stderr : '') + '\n'
-        ).join('\n');
+        const blocks = [];
+        const list = attemptLog.length > 0 ? attemptLog : [{ attempt: 1, job_id: activeJobId || '', results: lastResults }];
+        list.forEach((entry) => {
+            (entry.results || []).forEach((r) => {
+                const st = r.ok ? 'OK' : (r.status === 'incomplete' || r.status === 'timeout' ? 'TIMED OUT' : 'FAILED');
+                const att = list.length > 1 ? (' [Attempt ' + entry.attempt + ']') : '';
+                blocks.push(
+                    '=== ' + r.hostname + ' (' + r.host + ')' + att + ' [' + st + '] ===\n'
+                    + (r.stdout || '') + (r.stderr ? '\n[stderr]\n' + r.stderr : '') + '\n'
+                );
+            });
+        });
+        const text = blocks.join('\n');
         const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
         const a = document.createElement('a');
         a.href = URL.createObjectURL(blob);

@@ -1,11 +1,14 @@
 /**
  * Real headless Chrome + real proxy + multiple real recording SSH servers browser test
- * for PR 4c (v0.36.0):
- *   - 4.6 Bulk Runner grouped results, diff, "Show exact output", cancel, "Retry failed",
- *     non-reexecution on succeeded devices, XSS safety, and 1280/390 light/dark screenshots.
+ * for PR 4c (v0.36.0) + PR #45 review fixes (items 1-6):
+ *   - 4.6 Bulk Runner grouped results, distinct answer groups, no prompt guessing,
+ *     exact command_sent retry safety, attempt history & export, job-specific Save snapshot,
+ *     original auth method + pasted/saved key re-prompt on retry, DANGER_RE confirm on retry,
+ *     differences after line 2,000, XSS safety, and 1280/390 light/dark screenshots.
  *   - 4.7 Settings hash-routed sections, legacy #wssh-recordings-policy-card link, non-admin
  *     exclusion of admin sections, unsaved-changes guard, delete confirm naming item,
- *     secret-free System status with proxy down, and 1280/390 light/dark screenshots.
+ *     secret-free System status with Unknown (never On/Off) when proxy offline or older,
+ *     real proxy flags via /internal/status, and 1280/390 light/dark screenshots.
  */
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
@@ -23,8 +26,9 @@ const PROXY_DIR = path.join(REPO, 'proxy');
 const ASSETS_DIR = path.join(REPO, 'resources/assets');
 
 const requireFromProxy = createRequire(path.join(PROXY_DIR, 'package.json'));
-const { Server: SshServer } = requireFromProxy('ssh2');
+const { Server: SshServer, utils: sshUtils } = requireFromProxy('ssh2');
 const { createProxyServer } = await import(path.join(PROXY_DIR, 'src/server.js'));
+const { HostKeyStore } = await import(path.join(PROXY_DIR, 'src/hostkeys.js'));
 
 const SECRET = 'browser-test-bulk-secret-0123456789abcdefghijklmnopqrstuvwxyz';
 const INTERNAL_TOKEN = 'browser-test-internal-tok-0123456789abcdef';
@@ -52,12 +56,15 @@ async function createExecSshServer(hostKey, opts) {
     client.on('error', () => {});
     client.on('authentication', (ctx) => {
       if (opts.rejectAuth) { ctx.reject(['password']); return; }
+      if (opts.acceptAnyAuth) { ctx.accept(); return; }
       if (ctx.method === 'password' && ctx.password === 'bulkpass') { ctx.accept(); return; }
+      if (ctx.method === 'publickey') { ctx.accept(); return; }
       ctx.reject(['password']);
     });
     client.on('ready', () => {
       client.on('session', (accept) => {
         const s = accept();
+        s.on('pty', (acc) => acc());
         s.on('exec', (acceptExec, _rej, info) => {
           execCommands.push(info.command);
           const ch = acceptExec();
@@ -65,13 +72,15 @@ async function createExecSshServer(hostKey, opts) {
             setTimeout(() => {
               try {
                 ch.write(opts.output || '');
-                ch.exit(0);
+                ch.exit(opts.exitCode ?? 0);
                 ch.end();
               } catch {}
             }, opts.delayMs);
             return;
           }
-          ch.write(opts.output || '');
+          const outVal = typeof opts.outputFn === 'function' ? opts.outputFn(info.command, execCommands.length) : (opts.output || '');
+          ch.write(outVal);
+          if (opts.stderr) ch.stderr.write(opts.stderr);
           ch.exit(opts.exitCode ?? 0);
           ch.end();
         });
@@ -113,9 +122,10 @@ function buildBulkHtml(origin, devices) {
     .replace(/\{\{\s*\$maxDevices\s*\}\}/g, '25')
     .replace(/\{\{\s*\$defaultUser\s*\}\}/g, 'netops')
     .replace(/@if\(count\(\$groups\) > 0\)[\s\S]*?@endif/g, '')
-    .replace(/@if\(\$allowSavedKeys\)[\s\S]*?@endif/g, '')
     .replace(/@if\(count\(\$jumpHosts\) > 0\)[\s\S]*?@endif/g, '')
     .replace(/@if\(\$allowLegacyCrypto\)[\s\S]*?@endif/g, '')
+    .replace(/@foreach\(\$savedKeys as \$sk\)[\s\S]*?@endforeach/g, '<option value="sk1">Ops Saved Key</option>')
+    .replace(/@if\(\$allowSavedKeys\)([\s\S]*?)@endif/g, '$1')
     .replace(/@if\(!empty\(\$canTrustHostKey\)\)([\s\S]*?)@endif/g, '$1');
 
   const devHtml = devices.map((d) =>
@@ -182,14 +192,12 @@ function buildSettingsHtml(origin, isAdmin) {
     .replace(/@json\(\$librenmsUser\)/g, JSON.stringify('alice'))
     .replace(/\{\{\s*route\('webssh\.settings\.export'\)\s*\}\}/g, `${origin}/api/export`);
 
-  // Keep or strip admin sections strictly matching @if(!empty($isAdmin))
   if (!isAdmin) {
     raw = raw.replace(/<div class="wssh-settings-group">For everyone \(admin\)<\/div>[\s\S]*?(?=<\/nav>)/, '');
     raw = raw.replace(/<form id="wssh-tpl-form"[\s\S]*?<\/form>/, '');
     raw = raw.replace(/<section class="wssh-settings-section" data-settings-section="recordings"[\s\S]*?<section class="wssh-settings-section" data-settings-section="system"[\s\S]*?<\/section>/, '');
   }
 
-  // Fill one sample saved key so delete confirmation naming can be tested directly.
   raw = raw
     .replace(/@forelse\(\$savedKeys as \$sk\)[\s\S]*?@endforelse/,
       '<tr data-key-row="k1"><td><strong>Core ed25519</strong></td><td><code>SHA256:abc123</code></td><td>None</td><td>2027-01-01</td><td class="text-right"><button type="button" class="btn btn-danger btn-xs" data-wssh-del-key="k1" data-wssh-del-label="Core ed25519">Delete</button></td></tr>')
@@ -298,13 +306,30 @@ async function main() {
     publicKeyEncoding: { type: 'pkcs1', format: 'pem' },
   });
 
-  // 4 real recording SSH servers: two matching (differing only in trailing space + prompt),
-  // one different (with an XSS string), one rejecting auth. Plus one closed port (unreachable).
-  const swSame1 = await createExecSshServer(hostKey, { output: 'NTP client enabled  \nClock synchronized\nsw-same-1#\n' });
-  const swSame2 = await createExecSshServer(hostKey, { output: 'NTP client enabled\nClock synchronized \nsw-same-2#\n' });
-  const swDiff = await createExecSshServer(hostKey, { output: 'NTP client enabled\nClock not synchronized <img src=x onerror=window.__bulkXss=1>\nsw-diff#\n' });
+  // Real recording SSH servers:
+  // 1 & 2: identical exec output (differing only by trailing space)
+  // 3: different exec output with XSS string
+  // 4: third distinct exec output (CPU 95%)
+  // 5: exits 1 after partial output with "rejected" in stderr (command WAS sent!)
+  // 6: rejects auth (command NOT sent!)
+  // 7: closed port (command NOT sent!)
+  // 8: slow exec (for cancel test)
+  // 9 & 10: 2100-line output differing only at line 2055
+  const longBase = Array.from({ length: 2100 }, (_, i) => `line ${i + 1}`).join('\n');
+  const longDiffArr = longBase.split('\n');
+  longDiffArr[2054] = 'line 2055 CHANGED_HERE';
+  const longDiff = longDiffArr.join('\n');
+
+  const swSame1 = await createExecSshServer(hostKey, { output: 'NTP client enabled  \nClock synchronized\nCPU 12%\n' });
+  const swSame2 = await createExecSshServer(hostKey, { output: 'NTP client enabled\nClock synchronized \nCPU 12%\n' });
+  const swDiff = await createExecSshServer(hostKey, { output: 'NTP client enabled\nClock not synchronized <img src=x onerror=window.__bulkXss=1>\nCPU 12%\n' });
+  const swCpu95 = await createExecSshServer(hostKey, { output: 'NTP client enabled  \nClock synchronized\nCPU 95%\n' });
+  const swExit1 = await createExecSshServer(hostKey, { output: 'step 1 done\n', stderr: 'rejected by switch cli\n', exitCode: 1 });
   const swFail = await createExecSshServer(hostKey, { rejectAuth: true });
   const swSlow = await createExecSshServer(hostKey, { output: 'slow-ok\n', delayMs: 2500 });
+  const swLong1 = await createExecSshServer(hostKey, { output: longBase });
+  const swLong2 = await createExecSshServer(hostKey, { output: longDiff });
+  const swKeyRetry = await createExecSshServer(hostKey, { acceptAnyAuth: true, output: 'key-ok\n' });
 
   const deadServer = http.createServer();
   await new Promise((r) => deadServer.listen(0, '127.0.0.1', r));
@@ -315,17 +340,30 @@ async function main() {
     { device_id: 1, hostname: 'sw-same-1', host: '127.0.0.1', port: swSame1.port, os: 'ios' },
     { device_id: 2, hostname: 'sw-same-2', host: '127.0.0.1', port: swSame2.port, os: 'ios' },
     { device_id: 3, hostname: 'sw-diff', host: '127.0.0.1', port: swDiff.port, os: 'ios' },
-    { device_id: 4, hostname: 'sw-auth-fail', host: '127.0.0.1', port: swFail.port, os: 'ios' },
-    { device_id: 5, hostname: 'sw-unreachable', host: '127.0.0.1', port: deadPort, os: 'ios' },
-    { device_id: 6, hostname: 'sw-slow', host: '127.0.0.1', port: swSlow.port, os: 'ios' },
+    { device_id: 4, hostname: 'sw-cpu95', host: '127.0.0.1', port: swCpu95.port, os: 'ios' },
+    { device_id: 5, hostname: 'sw-exit1', host: '127.0.0.1', port: swExit1.port, os: 'ios' },
+    { device_id: 6, hostname: 'sw-auth-fail', host: '127.0.0.1', port: swFail.port, os: 'ios' },
+    { device_id: 7, hostname: 'sw-unreachable', host: '127.0.0.1', port: deadPort, os: 'ios' },
+    { device_id: 8, hostname: 'sw-slow', host: '127.0.0.1', port: swSlow.port, os: 'ios' },
+    { device_id: 9, hostname: 'sw-long-1', host: '127.0.0.1', port: swLong1.port, os: 'ios' },
+    { device_id: 10, hostname: 'sw-long-2', host: '127.0.0.1', port: swLong2.port, os: 'ios' },
+    { device_id: 11, hostname: 'sw-key-1', host: '127.0.0.1', port: swKeyRetry.port, os: 'ios' },
   ];
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wssh-browser4c-'));
+  const hkStore = new HostKeyStore({ auditDir: tmpDir });
+  const parsedHostKey = sshUtils.parseKey(hostKey);
+  const hostFp = HostKeyStore.fingerprint(parsedHostKey.getPublicSSH());
+  for (const d of devices) {
+    hkStore.seedFingerprint(d.host, d.port, hostFp, '', 'test');
+  }
   const { httpServer: proxyServer } = createProxyServer({
     secret: SECRET,
     internalToken: INTERNAL_TOKEN,
     auditDir: tmpDir,
-    strictHostKey: false,
+    hostKeys: hkStore,
+    strictHostKey: true,
+    recordTranscripts: false,
     allowLegacyCrypto: false,
     idleTimeoutSeconds: 60,
     bulkConcurrency: 4,
@@ -334,6 +372,9 @@ async function main() {
   await new Promise((r) => proxyServer.listen(0, '127.0.0.1', r));
   const proxyPort = proxyServer.address().port;
 
+  let proxyStatusMode = 'offline'; // 'offline' | 'older' | 'online'
+  const snapshotPosts = [];
+  const jobPosts = [];
   let origin = '';
   const webServer = http.createServer(async (req, res) => {
     const u = new URL(req.url || '/', 'http://127.0.0.1');
@@ -358,6 +399,7 @@ async function main() {
     }
     if (u.pathname === '/api/bulk/jobs' && req.method === 'POST') {
       const body = await readJsonBody(req);
+      jobPosts.push({ ...body, password: body.password ? '[set]' : '', private_key: body.private_key ? '[set]' : '', passphrase: body.passphrase ? '[set]' : '' });
       const targets = (body.device_ids || [])
         .map((id) => devices.find((d) => d.device_id === Number(id)))
         .filter(Boolean)
@@ -369,8 +411,10 @@ async function main() {
           targets,
           command: body.command,
           username: body.username,
-          password: body.password,
-          execMode: 'exec',
+          password: body.password || (body.saved_key_id ? 'bulkpass' : ''),
+          privateKey: body.private_key || undefined,
+          passphrase: body.passphrase || undefined,
+          mode: body.exec_mode || 'exec',
           allowTofu: true,
           ownerUid: 1,
           ownerUser: 'admin',
@@ -378,6 +422,14 @@ async function main() {
       });
       res.writeHead(pr.status, { 'Content-Type': 'application/json' });
       res.end(await pr.text());
+      return;
+    }
+    if (u.pathname.startsWith('/api/bulk/jobs/') && u.pathname.endsWith('/snapshot') && req.method === 'POST') {
+      const jobId = u.pathname.split('/')[4];
+      const body = await readJsonBody(req);
+      snapshotPosts.push({ jobId, device_id: body.device_id });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
       return;
     }
     if (u.pathname.startsWith('/api/bulk/jobs/') && u.pathname.endsWith('/cancel') && req.method === 'POST') {
@@ -401,8 +453,34 @@ async function main() {
       return;
     }
     if (u.pathname === '/api/proxy-status') {
+      if (proxyStatusMode === 'offline') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ running: false, plugin_version: '0.36.0', proxy_version: '', versions_match: false, proxy_flags: { strict_hostkey: null, record_transcripts: null } }));
+        return;
+      }
+      if (proxyStatusMode === 'older') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ running: true, plugin_version: '0.36.0', proxy_version: '0.35.0', versions_match: false, proxy_flags: { strict_hostkey: null, record_transcripts: null } }));
+        return;
+      }
+      // Real internal status query to our proxy
+      const pr = await fetch(`http://127.0.0.1:${proxyPort}/internal/status`, {
+        headers: { 'X-WebSSH-Internal-Token': INTERNAL_TOKEN },
+      });
+      const flags = await pr.json();
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ running: false, plugin_version: '0.36.0', proxy_version: '', versions_match: false }));
+      res.end(JSON.stringify({
+        running: true,
+        plugin_version: '0.36.0',
+        proxy_version: '0.36.0',
+        versions_match: true,
+        proxy_flags: {
+          strict_hostkey: flags.strict_hostkey,
+          record_transcripts: flags.record_transcripts,
+          allow_legacy_crypto: flags.allow_legacy_crypto,
+          allow_share_rw: flags.allow_share_rw,
+        },
+      }));
       return;
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -435,49 +513,51 @@ async function main() {
   await cdp.send('Page.enable');
 
   try {
-    // ── PART 1: Bulk Runner grouped results ──
+    // ── PART 1: Bulk Runner grouped results + PR #45 items 1, 2, 3 ──
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false });
     await cdp.send('Page.navigate', { url: `${origin}/bulk` });
     await cdp.waitFor('document.readyState === "complete" && Boolean(document.getElementById("wssh-bulk-form"))', 'bulk page loaded');
 
-    // Run on devices 1..5 (2 same, 1 diff+XSS, 1 auth-fail, 1 unreachable)
+    // Run on devices 1..7 (2 same, 1 diff+XSS, 1 CPU 95%, 1 exit1-sent, 1 auth-fail, 1 unreachable)
     await cdp.eval(`
-      [1,2,3,4,5].forEach((id) => {
+      [1,2,3,4,5,6,7].forEach((id) => {
         const cb = document.querySelector('.wssh-bulk-cb[value="' + id + '"]');
         cb.checked = true;
         cb.dispatchEvent(new Event('change', { bubbles: true }));
       });
+      document.getElementById('wssh-bulk-mode').value = 'exec';
       document.getElementById('wssh-bulk-user').value = 'netops';
       document.getElementById('wssh-bulk-pass').value = 'bulkpass';
       document.getElementById('wssh-bulk-cmd').value = 'show ntp status';
       document.getElementById('wssh-bulk-form').requestSubmit();
     `);
-    try {
-      await cdp.waitFor('Boolean(document.getElementById("wssh-bulk-retry-btn")) && document.getElementById("wssh-bulk-status").textContent.startsWith("Done")', 'bulk job finished', 15000);
-    } catch (e) {
-      const dbg = await cdp.eval(`({
-        err: document.getElementById('wssh-bulk-error')?.textContent,
-        status: document.getElementById('wssh-bulk-status')?.textContent,
-        counts: document.querySelector('.wssh-bulk-counts')?.textContent,
-      })`);
-      console.error('BULK_DEBUG:', dbg, 'JS_ERRS:', cdp.errors);
-      throw e;
-    }
+    await cdp.waitFor('Boolean(document.getElementById("wssh-bulk-retry-btn")) && document.getElementById("wssh-bulk-status").textContent.startsWith("Done")', 'bulk job finished', 15000);
 
     const bulkCheck = await cdp.eval(`(() => ({
       counts: document.querySelector('.wssh-bulk-counts')?.textContent || '',
-      groups: Array.from(document.querySelectorAll('[data-bulk-group]')).map((b) => b.textContent),
-      diffDels: document.querySelectorAll('.wssh-diff-del').length,
-      diffAdds: document.querySelectorAll('.wssh-diff-add').length,
+      groups: Array.from(document.querySelectorAll('[data-bulk-group]')).map((b) => ({ key: b.dataset.bulkGroup, text: b.textContent })),
+      retryBtn: document.getElementById('wssh-bulk-retry-btn')?.textContent || '',
       xss: window.__bulkXss || 0,
       hasExact: Boolean(document.getElementById('wssh-bulk-exact-toggle')),
     }))()`);
     assert.match(bulkCheck.counts, /2 gave the same answer/, `expected 2 same, got ${bulkCheck.counts}`);
-    assert.match(bulkCheck.counts, /1 gave a different answer/, `expected 1 diff, got ${bulkCheck.counts}`);
-    assert.match(bulkCheck.counts, /2 failed/, `expected 2 failed, got ${bulkCheck.counts}`);
-    assert.ok(bulkCheck.diffDels >= 1 && bulkCheck.diffAdds >= 1, 'diff view must highlight red and blue lines');
+    assert.match(bulkCheck.counts, /2 gave a different answer/, `expected 2 distinct diffs (sw-diff + sw-cpu95), got ${bulkCheck.counts}`);
+    assert.match(bulkCheck.counts, /3 failed/, `expected 3 failed (exit1 + auth + unreachable), got ${bulkCheck.counts}`);
     assert.equal(bulkCheck.xss, 0, 'XSS in device output must NEVER execute');
     assert.equal(bulkCheck.hasExact, true, 'Show exact output toggle must exist');
+    assert.equal(bulkCheck.retryBtn, 'Retry 2 not started', `retry button must count only command_sent===false, got ${bulkCheck.retryBtn}`);
+    // Verify 3 separate answer groups sorted largest first
+    const ansGroupTexts = bulkCheck.groups.filter((g) => g.key === 'same' || g.key.startsWith('diff-')).map((g) => g.text);
+    assert.equal(ansGroupTexts.length, 3, `expected 3 separate answer groups, got ${JSON.stringify(ansGroupTexts)}`);
+    assert.match(ansGroupTexts[0], /2 devices/, 'largest group must be first');
+    // Verify sw-exit1 stderr word "rejected" did NOT classify it as hostkey!
+    assert.ok(!bulkCheck.groups.some((g) => g.key === 'hostkey'), `device stderr "rejected" must NOT create hostkey group: ${JSON.stringify(bulkCheck.groups)}`);
+    assert.ok(bulkCheck.groups.some((g) => g.key === 'cmd_error'), `exit1 with command_sent:true must group as cmd_error: ${JSON.stringify(bulkCheck.groups)}`);
+
+    // Click into first diff group and verify red/blue diff lines
+    await cdp.eval('document.querySelector(\'[data-bulk-group="diff-1"]\').click()');
+    const diffCounts = await cdp.eval('({ del: document.querySelectorAll(".wssh-diff-del").length, add: document.querySelectorAll(".wssh-diff-add").length })');
+    assert.ok(diffCounts.del >= 1 && diffCounts.add >= 1, 'diff view must highlight red and blue lines');
 
     await cdp.shot('bulk-results-1280-light');
     await cdp.eval('document.body.classList.add("dark")');
@@ -488,39 +568,123 @@ async function main() {
     await cdp.shot('bulk-results-390-light');
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false });
 
+    // Record snapshot on run 1 device 1
+    await cdp.eval('document.querySelector(\'[data-bulk-group="same"]\').click()');
+    await cdp.eval('document.querySelector(\'[data-bulk-snap="1"]\').click()');
+    await cdp.waitFor('document.querySelector(\'[data-bulk-snap="1"]\').textContent.includes("Saved")', 'run1 snap saved');
+    const run1JobId = snapshotPosts[0]?.jobId;
+    assert.ok(run1JobId, 'Save snapshot must include run 1 jobId');
+
     // Toggle "Show exact output"
     await cdp.eval('document.getElementById("wssh-bulk-exact-toggle").click()');
     const exactText = await cdp.eval('document.querySelector(".wssh-bulk-pre").textContent');
-    assert.ok(exactText.includes('sw-diff#'), 'Show exact output must reveal prompt line');
-    console.log('PASS Bulk Runner groups same/diff/failed/unreachable, shows diff + exact output, zero XSS, and screenshots');
+    assert.ok(exactText.includes('NTP client enabled  '), 'Show exact output must reveal trailing spaces');
+    console.log('PASS PR45 items 1-3: exact command_sent grouping, 3 distinct answer groups, no prompt guessing, diff, zero XSS');
 
-    // Retry failed → succeeded devices (1,2,3) MUST NOT receive the command a second time!
+    // Change main form auth dropdown to "key" BEFORE clicking Retry — Retry MUST still ask for PASSWORD (original run!)
     const before1 = swSame1.execCommands.length;
-    const before2 = swSame2.execCommands.length;
-    const before3 = swDiff.execCommands.length;
-    const before4 = swFail.execCommands.length;
-    await cdp.eval('document.getElementById("wssh-bulk-retry-btn").click()');
-    await cdp.waitFor('!document.getElementById("wssh-bulk-retry-panel").hidden && Boolean(document.getElementById("wssh-retry-pass"))', 'retry panel opened');
-    const retryIds = await cdp.eval('Array.from(document.querySelectorAll(".wssh-retry-cb")).map((c) => Number(c.value)).sort()');
-    assert.deepEqual(retryIds, [4, 5], 'Retry must include ONLY failed devices 4 and 5 (never succeeded 1,2,3)');
+    const before5 = swExit1.execCommands.length;
+    await cdp.eval(`
+      document.getElementById('wssh-bulk-auth').value = 'key';
+      document.getElementById('wssh-bulk-auth').dispatchEvent(new Event('change'));
+      document.getElementById('wssh-bulk-retry-btn').click();
+    `);
+    await cdp.waitFor('!document.getElementById("wssh-bulk-retry-panel").hidden && Boolean(document.getElementById("wssh-retry-pass"))', 'retry panel uses original password method');
+    const retryState = await cdp.eval(`(() => ({
+      ticked: Array.from(document.querySelectorAll('.wssh-retry-cb:checked')).map((c) => Number(c.value)).sort(),
+      unticked: Array.from(document.querySelectorAll('.wssh-retry-cb:not(:checked)')).map((c) => Number(c.value)).sort(),
+      text: document.getElementById('wssh-bulk-retry-panel').textContent,
+    }))()`);
+    assert.deepEqual(retryState.ticked, [6, 7], 'ONLY command_sent===false devices (6, 7) may be ticked');
+    assert.deepEqual(retryState.unticked, [5], 'exit1 device 5 (command_sent===true) must be unticked');
+    assert.ok(retryState.text.includes('The command was sent. It may already have changed something.'), 'must show exact sent warning');
     assert.equal(await cdp.eval('document.getElementById("wssh-retry-pass").value'), '', 'Retry must ask for password again');
+
     await cdp.eval(`
       document.getElementById('wssh-retry-pass').value = 'bulkpass';
       document.getElementById('wssh-retry-run-btn').click();
     `);
-    await cdp.waitFor('/^(Done|Aborted):/.test(document.getElementById("wssh-bulk-status").textContent)', 'retry finished', 15000);
+    await cdp.waitFor('/^(Done|Aborted):/.test(document.getElementById("wssh-bulk-status").textContent) && document.getElementById("wssh-bulk-status").textContent.includes("attempt 2")', 'retry attempt 2 finished', 15000);
     assert.equal(swSame1.execCommands.length, before1, 'succeeded device 1 must NOT receive command a second time');
-    assert.equal(swSame2.execCommands.length, before2, 'succeeded device 2 must NOT receive command a second time');
-    assert.equal(swDiff.execCommands.length, before3, 'succeeded device 3 must NOT receive command a second time');
-    assert.equal(swFail.execCommands.length, before4, 'auth-failed device was retried (rejected before exec)');
-    console.log('PASS Retry failed asks for password again and never re-runs on succeeded devices');
+    assert.equal(swExit1.execCommands.length, before5, 'sent-but-failed device 5 must NOT be retried when unticked');
+
+    // Run 1 results MUST still be displayed with Attempt 1 / Attempt 2 counts!
+    const afterRetryInfo = await cdp.eval(`(() => ({
+      counts: document.querySelector('.wssh-bulk-counts')?.textContent || '',
+      sub: document.querySelector('#wssh-bulk-results .wssh-sub')?.textContent || '',
+      snapJobId: document.querySelector('[data-bulk-snap="1"]')?.dataset?.bulkJob || '',
+    }))()`);
+    assert.match(afterRetryInfo.counts, /2 gave the same answer/, 'Run 1 results must remain visible after retry');
+    assert.equal(afterRetryInfo.snapJobId, run1JobId, 'Run 1 device Save snapshot must keep its original job_id after retry');
+    assert.match(afterRetryInfo.sub, /2 attempts/, 'Header must note multiple attempts');
+    console.log('PASS PR45 item 4: Retry preserves run 1 results, uses original auth method, keeps original job_id, never re-runs succeeded or sent devices');
+
+    // Test DANGER_RE confirmation on retry + pasted key re-prompt + saved key passphrase re-prompt
+    await cdp.eval(`
+      window.__confirms = [];
+      window.confirm = (m) => { window.__confirms.push(m); return true; };
+      document.querySelectorAll('.wssh-bulk-cb').forEach((c) => { c.checked = false; });
+      document.querySelector('.wssh-bulk-cb[value="6"]').checked = true;
+      document.getElementById('wssh-bulk-auth').value = 'key';
+      document.getElementById('wssh-bulk-auth').dispatchEvent(new Event('change'));
+      document.getElementById('wssh-bulk-privkey').value = '-----BEGIN TEST KEY-----\\nabc\\n-----END TEST KEY-----';
+      document.getElementById('wssh-bulk-passphrase').value = 'kpw';
+      document.getElementById('wssh-bulk-cmd').value = 'reload';
+      document.getElementById('wssh-bulk-form').requestSubmit();
+    `);
+    await cdp.waitFor('Boolean(document.getElementById("wssh-bulk-retry-btn")) && /^(Done|Aborted):/.test(document.getElementById("wssh-bulk-status").textContent)', 'pasted key job done', 15000);
+    await cdp.eval(`
+      window.__confirms = [];
+      window.confirm = (m) => { window.__confirms.push(m); return false; };
+      document.getElementById('wssh-bulk-retry-btn').click();
+    `);
+    await cdp.waitFor('Boolean(document.getElementById("wssh-retry-privkey")) && Boolean(document.getElementById("wssh-retry-passphrase"))', 'pasted key retry re-prompts key and passphrase');
+    await cdp.eval(`
+      document.getElementById('wssh-retry-privkey').value = '-----BEGIN TEST KEY-----\\nabc\\n-----END TEST KEY-----';
+      document.getElementById('wssh-retry-passphrase').value = 'kpw';
+      document.getElementById('wssh-retry-run-btn').click();
+    `);
+    const dangerConfirms = await cdp.eval('window.__confirms');
+    assert.ok(dangerConfirms.some((m) => /destructive/i.test(m) && /1 device/.test(m)), `Retry of dangerous command must confirm with device count, got ${JSON.stringify(dangerConfirms)}`);
+
+    // Saved key retry asks for passphrase again
+    await cdp.eval(`
+      document.querySelectorAll('.wssh-bulk-cb').forEach((c) => { c.checked = false; });
+      document.querySelector('.wssh-bulk-cb[value="6"]').checked = true;
+      document.getElementById('wssh-bulk-auth').value = 'saved_key';
+      document.getElementById('wssh-bulk-auth').dispatchEvent(new Event('change'));
+      document.getElementById('wssh-bulk-saved-key').value = 'sk1';
+      document.getElementById('wssh-bulk-passphrase').value = 'skpass';
+      document.getElementById('wssh-bulk-cmd').value = 'show version';
+      document.getElementById('wssh-bulk-form').requestSubmit();
+    `);
+    await cdp.waitFor('Boolean(document.getElementById("wssh-bulk-retry-btn")) && /^(Done|Aborted):/.test(document.getElementById("wssh-bulk-status").textContent)', 'saved key job done', 15000);
+    await cdp.eval('document.getElementById("wssh-bulk-retry-btn").click()');
+    await cdp.waitFor('Boolean(document.getElementById("wssh-retry-passphrase")) && !document.getElementById("wssh-retry-privkey")', 'saved key retry asks for passphrase');
+    console.log('PASS PR45 item 4b: DANGER_RE confirm on retry, pasted-key re-prompt, and saved-key passphrase re-prompt');
+
+    // Item 5: Difference after line 2,000
+    await cdp.eval(`
+      document.querySelectorAll('.wssh-bulk-cb').forEach((c) => { c.checked = false; });
+      document.querySelector('.wssh-bulk-cb[value="9"]').checked = true;
+      document.querySelector('.wssh-bulk-cb[value="10"]').checked = true;
+      document.getElementById('wssh-bulk-auth').value = 'password';
+      document.getElementById('wssh-bulk-auth').dispatchEvent(new Event('change'));
+      document.getElementById('wssh-bulk-pass').value = 'bulkpass';
+      document.getElementById('wssh-bulk-cmd').value = 'show running-config';
+      document.getElementById('wssh-bulk-form').requestSubmit();
+    `);
+    await cdp.waitFor('document.getElementById("wssh-bulk-status").textContent.startsWith("Done") && Boolean(document.querySelector("[data-bulk-group=diff-1]"))', 'long diff job finished', 15000);
+    await cdp.eval('document.querySelector(\'[data-bulk-group="diff-1"]\').click()');
+    const longPre = await cdp.eval('document.querySelector(".wssh-bulk-pre").textContent');
+    assert.ok(longPre.includes('The first difference is after line 2054.'), `expected after-line notice, got: ${longPre.slice(0, 300)}`);
+    assert.ok(longPre.includes('line 2055 CHANGED_HERE'), 'must show differing line context');
+    console.log('PASS PR45 item 5: difference after line 2,000 reports line number and context');
 
     // Cancel test on slow device
     await cdp.eval(`
       document.querySelectorAll('.wssh-bulk-cb').forEach((c) => { c.checked = false; });
-      const cb6 = document.querySelector('.wssh-bulk-cb[value="6"]');
-      cb6.checked = true;
-      cb6.dispatchEvent(new Event('change', { bubbles: true }));
+      document.querySelector('.wssh-bulk-cb[value="8"]').checked = true;
       document.getElementById('wssh-bulk-pass').value = 'bulkpass';
       document.getElementById('wssh-bulk-cmd').value = 'show tech-support';
       document.getElementById('wssh-bulk-form').requestSubmit();
@@ -530,7 +694,7 @@ async function main() {
     await cdp.waitFor('/cancel/i.test(document.getElementById("wssh-bulk-status").textContent)', 'cancel status shown', 10000);
     console.log('PASS Cancel stops running bulk job cleanly');
 
-    // ── PART 2: Settings in sections ──
+    // ── PART 2: Settings in sections + PR #45 item 6 ──
     // Non-admin: admin sections are NOT in the DOM at all!
     await cdp.send('Page.navigate', { url: `${origin}/settings?admin=0` });
     await cdp.waitFor('document.readyState === "complete" && Boolean(document.querySelector("[data-settings-nav=terminal]"))', 'non-admin settings loaded');
@@ -542,10 +706,36 @@ async function main() {
     assert.deepEqual(nonAdminDom, { hasRecordings: false, hasAdhoc: false, hasSystem: false }, 'Admin sections must not exist in DOM for non-admins');
     console.log('PASS Non-admin Settings excludes all admin sections from DOM');
 
-    // Re-set admin switch visual state cleanly for screenshots
+    // 6a: Proxy offline → Strict host key & Session recordings MUST show "Unknown", never On/Off
+    proxyStatusMode = 'offline';
     await cdp.send('Page.navigate', { url: `${origin}/settings#wssh-recordings-policy-card` });
-    await cdp.waitFor('document.readyState === "complete" && Boolean(document.querySelector("[data-settings-section=recordings]"))', 'admin settings loaded');
+    await cdp.waitFor('document.readyState === "complete" && document.getElementById("wssh-sys-recordings-badge").textContent === "Unknown"', 'recordings badge shows Unknown when proxy offline');
     assert.equal(await cdp.eval('document.querySelector("[data-settings-section=recordings]").hidden'), false, 'Legacy hash must open #recordings');
+    await cdp.eval('document.querySelector("[data-settings-nav=system]").click()');
+    await cdp.waitFor('document.getElementById("wssh-sys-proxy-badge").textContent === "Offline"', 'System status shows proxy offline');
+    assert.equal(await cdp.eval('document.getElementById("wssh-sys-strict-badge").textContent'), 'Unknown');
+    assert.equal(await cdp.eval('document.getElementById("wssh-sys-recordings-table-badge").textContent'), 'Unknown');
+    const sysText = await cdp.eval('document.querySelector("[data-settings-section=system]").textContent');
+    assert.ok(!sysText.includes(SECRET) && !sysText.includes(INTERNAL_TOKEN), 'System status must never leak secrets or tokens');
+
+    // 6b: Proxy older (no proxy_flags) → MUST show "Unknown", never On/Off
+    proxyStatusMode = 'older';
+    await cdp.send('Page.navigate', { url: `${origin}/settings?m=older#system` });
+    await cdp.waitFor('document.getElementById("wssh-sys-proxy-badge").textContent === "Version mismatch"', 'older proxy status loaded');
+    assert.equal(await cdp.eval('document.getElementById("wssh-sys-strict-badge").textContent'), 'Unknown');
+    assert.equal(await cdp.eval('document.getElementById("wssh-sys-recordings-badge").textContent'), 'Unknown');
+    assert.equal(await cdp.eval('document.getElementById("wssh-sys-recordings-table-badge").textContent'), 'Unknown');
+
+    // 6c: Proxy online (real /internal/status: strictHostKey=true, recordTranscripts=false)
+    proxyStatusMode = 'online';
+    await cdp.send('Page.navigate', { url: `${origin}/settings?m=online#system` });
+    await cdp.waitFor('document.getElementById("wssh-sys-proxy-badge").textContent === "Running"', 'live proxy status loaded');
+    assert.equal(await cdp.eval('document.getElementById("wssh-sys-strict-badge").textContent'), 'On');
+    assert.equal(await cdp.eval('document.getElementById("wssh-sys-recordings-badge").textContent'), 'Off');
+    assert.equal(await cdp.eval('document.getElementById("wssh-sys-recordings-table-badge").textContent'), 'Off');
+    console.log('PASS PR45 item 6: System status & Recordings show Unknown when offline/older and exact proxy values when online');
+
+    await cdp.eval('document.querySelector("[data-settings-nav=recordings]").click()');
     await cdp.shot('settings-recordings-1280-light');
     await cdp.eval('document.body.classList.add("dark")');
     await cdp.shot('settings-recordings-1280-dark');
@@ -554,12 +744,6 @@ async function main() {
     await cdp.eval('document.body.classList.remove("dark")');
     await cdp.shot('settings-recordings-390-light');
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 860, deviceScaleFactor: 1, mobile: false });
-
-    // System status loads fast, shows Offline badge, zero secrets/tokens
-    await cdp.eval('document.querySelector("[data-settings-nav=system]").click()');
-    await cdp.waitFor('document.getElementById("wssh-sys-proxy-badge").textContent === "Offline"', 'System status shows proxy offline');
-    const sysText = await cdp.eval('document.querySelector("[data-settings-section=system]").textContent');
-    assert.ok(!sysText.includes(SECRET) && !sysText.includes(INTERNAL_TOKEN), 'System status must never leak secrets or tokens');
 
     // Unsaved-changes guard when leaving section
     await cdp.eval('document.querySelector("[data-settings-nav=terminal]").click()');
@@ -596,12 +780,17 @@ async function main() {
     await new Promise((r) => setTimeout(r, 200));
     try { chromeProc.kill('SIGKILL'); } catch {}
     await webServer.close?.();
-    proxyServer.close();
+    await new Promise((r) => proxyServer.close(r));
     await swSame1.close();
     await swSame2.close();
     await swDiff.close();
+    await swCpu95.close();
+    await swExit1.close();
     await swFail.close();
     await swSlow.close();
+    await swLong1.close();
+    await swLong2.close();
+    await swKeyRetry.close();
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
   }
 }

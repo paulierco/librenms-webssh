@@ -468,9 +468,9 @@
                         <div class="wssh-set-row">
                             <div>
                                 <div class="wssh-set-row-title">Session recordings</div>
-                                <p class="wssh-set-row-desc">{{ !empty($sys['audit_enabled']) ? 'Enabled. Controlled by the proxy configuration on the server.' : 'Disabled on the server.' }}</p>
+                                <p class="wssh-set-row-desc" id="wssh-sys-recordings-desc">Checking proxy setting (<code>WEBSSH_RECORD_TRANSCRIPTS</code>)…</p>
                             </div>
-                            <span class="label {{ !empty($sys['audit_enabled']) ? 'label-success' : 'label-default' }}">{{ !empty($sys['audit_enabled']) ? 'On' : 'Off' }}</span>
+                            <span id="wssh-sys-recordings-badge" class="label label-default">Checking…</span>
                         </div>
 
                         <div class="wssh-set-row">
@@ -537,15 +537,16 @@
                                 </thead>
                                 <tbody>
                                     <tr><td>Plugin version</td><td class="text-right"><code>{{ $sys['plugin_version'] ?? '' }}</code></td></tr>
-                                    <tr><td>Session audit logging</td><td class="text-right"><span class="label {{ !empty($sys['audit_enabled']) ? 'label-success' : 'label-default' }}">{{ !empty($sys['audit_enabled']) ? 'On' : 'Off' }}</span></td></tr>
+                                    <tr><td>Session History pages <small class="text-muted">(<code>WEBSSH_AUDIT_ENABLED</code>)</small></td><td class="text-right"><span class="label {{ !empty($sys['audit_enabled']) ? 'label-success' : 'label-default' }}">{{ !empty($sys['audit_enabled']) ? 'On' : 'Off' }}</span></td></tr>
                                     <tr><td>Audit database table</td><td class="text-right"><span class="label {{ !empty($sys['audit_db_available']) ? 'label-success' : 'label-warning' }}">{{ !empty($sys['audit_db_available']) ? 'Available' : 'Not set up' }}</span></td></tr>
-                                    <tr><td>Strict host key checking</td><td class="text-right"><span class="label {{ !empty($sys['strict_hostkey']) ? 'label-success' : 'label-warning' }}">{{ !empty($sys['strict_hostkey']) ? 'On' : 'Off' }}</span></td></tr>
-                                    <tr><td>Legacy SSH crypto allowed</td><td class="text-right"><span class="label {{ !empty($sys['allow_legacy_crypto']) ? 'label-warning' : 'label-default' }}">{{ !empty($sys['allow_legacy_crypto']) ? 'On' : 'Off' }}</span></td></tr>
+                                    <tr><td>Strict host key checking <small class="text-muted">(proxy)</small></td><td class="text-right"><span id="wssh-sys-strict-badge" class="label label-default">Checking…</span></td></tr>
+                                    <tr><td>Session recordings <small class="text-muted">(proxy)</small></td><td class="text-right"><span id="wssh-sys-recordings-table-badge" class="label label-default">Checking…</span></td></tr>
+                                    <tr><td>Legacy SSH crypto globally allowed @if(!empty($sys['legacy_os_configured']))<small class="text-muted">(per-OS rules set)</small>@endif</td><td class="text-right"><span id="wssh-sys-legacy-badge" class="label {{ !empty($sys['allow_legacy_crypto']) ? 'label-warning' : 'label-default' }}">{{ !empty($sys['allow_legacy_crypto']) ? 'On' : 'Off' }}</span></td></tr>
                                     <tr><td>Saved SSH keys</td><td class="text-right"><span class="label {{ !empty($sys['allow_saved_keys']) ? 'label-success' : 'label-default' }}">{{ !empty($sys['allow_saved_keys']) ? 'On' : 'Off' }}</span></td></tr>
                                     <tr><td>Personal jump hosts</td><td class="text-right"><span class="label {{ !empty($sys['allow_user_jump_hosts']) ? 'label-warning' : 'label-default' }}">{{ !empty($sys['allow_user_jump_hosts']) ? 'On' : 'Off' }}</span></td></tr>
                                     <tr><td>Bulk Runner</td><td class="text-right"><span class="label {{ !empty($sys['allow_bulk']) ? 'label-success' : 'label-default' }}">{{ !empty($sys['allow_bulk']) ? 'On' : 'Off' }}</span></td></tr>
                                     <tr><td>Broadcast input</td><td class="text-right"><span class="label {{ !empty($sys['allow_broadcast']) ? 'label-success' : 'label-default' }}">{{ !empty($sys['allow_broadcast']) ? 'On' : 'Off' }}</span></td></tr>
-                                    <tr><td>Read-write session sharing</td><td class="text-right"><span class="label {{ !empty($sys['allow_share_rw']) ? 'label-warning' : 'label-default' }}">{{ !empty($sys['allow_share_rw']) ? 'On' : 'Off' }}</span></td></tr>
+                                    <tr><td>Read-write session sharing</td><td class="text-right"><span id="wssh-sys-share-rw-badge" class="label {{ !empty($sys['allow_share_rw']) ? 'label-warning' : 'label-default' }}">{{ !empty($sys['allow_share_rw']) ? 'On' : 'Off' }}</span></td></tr>
                                     <tr><td>Second-person approval</td><td class="text-right"><span class="label {{ !empty($sys['require_second_person']) ? 'label-success' : 'label-default' }}">{{ !empty($sys['require_second_person']) ? 'Required' : 'Off' }}</span></td></tr>
                                 </tbody>
                             </table>
@@ -606,35 +607,90 @@
         return sections[0] ? sections[0].getAttribute('data-settings-section') : 'terminal';
     }
 
+    function applyTriStateBadge(elNode, val, onClass, offClass) {
+        if (!elNode) return;
+        if (val === true) {
+            elNode.className = 'label ' + (onClass || 'label-success');
+            elNode.textContent = 'On';
+        } else if (val === false) {
+            elNode.className = 'label ' + (offClass || 'label-default');
+            elNode.textContent = 'Off';
+        } else {
+            elNode.className = 'label label-default';
+            elNode.textContent = 'Unknown';
+        }
+    }
+
     async function loadSystemProxyStatus() {
         if (proxyStatusChecked) return;
         const badgeEl = document.getElementById('wssh-sys-proxy-badge');
         const descEl = document.getElementById('wssh-sys-proxy-desc');
-        if (!badgeEl || !descEl) return;
+        const recBadge = document.getElementById('wssh-sys-recordings-badge');
+        const recDesc = document.getElementById('wssh-sys-recordings-desc');
+        const recTableBadge = document.getElementById('wssh-sys-recordings-table-badge');
+        const strictBadge = document.getElementById('wssh-sys-strict-badge');
+        const legacyBadge = document.getElementById('wssh-sys-legacy-badge');
+        const shareRwBadge = document.getElementById('wssh-sys-share-rw-badge');
+        if (!badgeEl && !recBadge) return;
         proxyStatusChecked = true;
+        const setUnknownFlags = (reasonText) => {
+            applyTriStateBadge(strictBadge, null, 'label-success', 'label-warning');
+            applyTriStateBadge(recBadge, null, 'label-success', 'label-default');
+            applyTriStateBadge(recTableBadge, null, 'label-success', 'label-default');
+            if (recDesc) recDesc.textContent = reasonText;
+        };
         try {
             const resp = await fetch(proxyStatusUrl, { headers: { Accept: 'application/json' } });
             if (!resp.ok) throw new Error('HTTP ' + resp.status);
             const data = await resp.json();
+            const flags = (data && data.proxy_flags && typeof data.proxy_flags === 'object') ? data.proxy_flags : {};
             if (data && data.running) {
-                if (data.versions_match) {
-                    badgeEl.className = 'label label-success';
-                    badgeEl.textContent = 'Running';
-                    descEl.textContent = 'Proxy is answering (version ' + (data.proxy_version || 'unknown') + ').';
-                } else {
-                    badgeEl.className = 'label label-warning';
-                    badgeEl.textContent = 'Version mismatch';
-                    descEl.textContent = 'Proxy version ' + (data.proxy_version || 'older') + ' does not match plugin version ' + (data.plugin_version || '') + '.';
+                if (badgeEl && descEl) {
+                    if (data.versions_match) {
+                        badgeEl.className = 'label label-success';
+                        badgeEl.textContent = 'Running';
+                        descEl.textContent = 'Proxy is answering (version ' + (data.proxy_version || 'unknown') + ').';
+                    } else {
+                        badgeEl.className = 'label label-warning';
+                        badgeEl.textContent = 'Version mismatch';
+                        descEl.textContent = 'Proxy version ' + (data.proxy_version || 'older') + ' does not match plugin version ' + (data.plugin_version || '') + '.';
+                    }
+                }
+                applyTriStateBadge(strictBadge, flags.strict_hostkey, 'label-success', 'label-warning');
+                applyTriStateBadge(recBadge, flags.record_transcripts, 'label-success', 'label-default');
+                applyTriStateBadge(recTableBadge, flags.record_transcripts, 'label-success', 'label-default');
+                if (recDesc) {
+                    if (flags.record_transcripts === true) {
+                        recDesc.textContent = 'On. Controlled by WEBSSH_RECORD_TRANSCRIPTS in the proxy.';
+                    } else if (flags.record_transcripts === false) {
+                        recDesc.textContent = 'Off. Controlled by WEBSSH_RECORD_TRANSCRIPTS in the proxy.';
+                    } else {
+                        recDesc.textContent = 'Unknown. Update the proxy to report WEBSSH_RECORD_TRANSCRIPTS.';
+                    }
+                }
+                if (flags.allow_legacy_crypto === false && legacyBadge) {
+                    legacyBadge.className = 'label label-default';
+                    legacyBadge.textContent = 'Off (blocked by proxy)';
+                }
+                if (flags.allow_share_rw === false && shareRwBadge) {
+                    shareRwBadge.className = 'label label-default';
+                    shareRwBadge.textContent = 'Off (blocked by proxy)';
                 }
             } else {
-                badgeEl.className = 'label label-danger';
-                badgeEl.textContent = 'Offline';
-                descEl.textContent = 'Proxy did not answer.';
+                if (badgeEl && descEl) {
+                    badgeEl.className = 'label label-danger';
+                    badgeEl.textContent = 'Offline';
+                    descEl.textContent = 'Proxy did not answer.';
+                }
+                setUnknownFlags('Unknown — proxy did not answer.');
             }
         } catch (_) {
-            badgeEl.className = 'label label-danger';
-            badgeEl.textContent = 'Unavailable';
-            descEl.textContent = 'Could not check proxy status.';
+            if (badgeEl && descEl) {
+                badgeEl.className = 'label label-danger';
+                badgeEl.textContent = 'Unavailable';
+                descEl.textContent = 'Could not check proxy status.';
+            }
+            setUnknownFlags('Unknown — could not check proxy status.');
         }
     }
 
@@ -653,7 +709,7 @@
         if (updateHash && window.history && window.history.replaceState) {
             window.history.replaceState(null, '', '#' + target);
         }
-        if (target === 'system') loadSystemProxyStatus();
+        if (target === 'system' || target === 'recordings') loadSystemProxyStatus();
     }
 
     sections.forEach((sec) => {

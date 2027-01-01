@@ -42,14 +42,15 @@ final class WebSshPreferencesController
 
         // Build secret-free local status flags only for admins (no proxy network wait on page load,
         // no tokens, passwords, or raw config values exposed).
+        // Proxy-only flags (strict_hostkey, record_transcripts) are fetched lazily from /internal/status.
         $systemStatus = null;
         if ($isAdmin) {
             $systemStatus = [
                 'plugin_version' => \LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion(),
                 'audit_enabled' => $auditEnabled,
                 'audit_db_available' => AuditDbStore::isAvailable(),
-                'strict_hostkey' => (bool) config('webssh.strict_hostkey', false),
                 'allow_legacy_crypto' => (bool) config('webssh.allow_legacy_crypto', false),
+                'legacy_os_configured' => trim((string) config('webssh.legacy_os', '')) !== '',
                 'allow_saved_keys' => $allowSavedKeys,
                 'allow_user_jump_hosts' => $allowUserJumps,
                 'allow_bulk' => (bool) config('webssh.allow_bulk', true),

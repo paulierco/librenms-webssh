@@ -41,7 +41,17 @@ final class WebSshStatusController
                 .'. Update both and restart the proxy. See "Upgrade" in docs/INSTALL.md.';
         }
 
+        $flags = $status['running']
+            ? $health->internalFlags()
+            : [
+                'strict_hostkey' => null,
+                'record_transcripts' => null,
+                'allow_legacy_crypto' => null,
+                'allow_share_rw' => null,
+            ];
+
         return response()->json($status + [
+            'proxy_flags' => $flags,
             'warning' => $warning,
             'message' => $warning !== '' ? $warning
                 : 'The WebSSH proxy is running, but it did not accept the connection. Check the WebSocket settings of your web server, WEBSSH_ALLOWED_ORIGIN, and that WEBSSH_SECRET is the same in both files. See docs/TROUBLESHOOTING.md.',

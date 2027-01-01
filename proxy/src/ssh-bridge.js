@@ -2009,6 +2009,12 @@ export function execSshCommand(params, options = {}) {
     let truncated = false;
     let authenticated = false;
     let authFailed = false;
+    let commandSent = false;
+    let detectedPrompt = '';
+    const markCommandSent = () => {
+      commandSent = true;
+      try { params.onCommandSent?.(); } catch {}
+    };
     const MAX_OUT = 256 * 1024;
     const jumpScope = params.jump && params.jump.host ? `${params.jump.host}:${Number(params.jump.port || 22)}` : '';
 
@@ -2029,6 +2035,8 @@ export function execSshCommand(params, options = {}) {
         auth_failed: authFailed,
         auth_state: authState,
         ...result,
+        command_sent: commandSent,
+        detected_prompt: detectedPrompt || null,
         truncated,
         duration_ms: Date.now() - started,
       });
@@ -2050,7 +2058,7 @@ export function execSshCommand(params, options = {}) {
       const verdict = evaluateCommandPolicy(String(params.command || ''), bulkPolicy);
       if (!verdict.allowed) {
         options.metrics?.incBlockedCommands();
-        finish({ ok: false, status: 'error', exit_code: null, stdout: '', stderr: `Command blocked by policy: ${verdict.reason}` });
+        finish({ ok: false, status: 'policy_blocked', exit_code: null, stdout: '', stderr: `Command blocked by policy: ${verdict.reason}` });
         return;
       }
     }
@@ -2087,7 +2095,7 @@ export function execSshCommand(params, options = {}) {
         onTimeout();
         return;
       }
-      finish({ ok: false, exit_code: null, stdout, stderr: stderr || 'Command timed out.' });
+      finish({ ok: false, status: 'timeout', exit_code: null, stdout, stderr: stderr || 'Command timed out.' });
     }, timeoutMs);
 
     const username = String(params.username || '').trim();
@@ -2098,12 +2106,12 @@ export function execSshCommand(params, options = {}) {
       try {
         privateKey = unsealKey(String(params.sealedKey), options.secret, String(params.jti), options.secretPrevious);
       } catch {
-        finish({ ok: false, exit_code: null, stdout: '', stderr: 'Failed to decrypt saved SSH key.' });
+        finish({ ok: false, status: 'missing_credentials', exit_code: null, stdout: '', stderr: 'Failed to decrypt saved SSH key.' });
         return;
       }
     }
     if (!username || (!password && !privateKey)) {
-      finish({ ok: false, exit_code: null, stdout: '', stderr: 'Missing credentials.' });
+      finish({ ok: false, status: 'missing_credentials', exit_code: null, stdout: '', stderr: 'Missing credentials.' });
       return;
     }
 
@@ -2137,7 +2145,7 @@ export function execSshCommand(params, options = {}) {
     const runViaShell = () => {
       ssh.shell({ term: 'vt100', cols: 200, rows: 60 }, (err, sh) => {
         if (err) {
-          finish({ ok: false, exit_code: null, stdout, stderr: err.message, exec_mode: 'shell' });
+          finish({ ok: false, status: commandSent ? 'error' : 'connect_error', exit_code: null, stdout, stderr: err.message, exec_mode: 'shell' });
           return;
         }
         const dec = new StringDecoder('utf8');
@@ -2145,7 +2153,7 @@ export function execSshCommand(params, options = {}) {
         let pagerAdvances = 0;
         let buf = '';
         let bannerText = '';
-        let detectedPrompt = '';
+        detectedPrompt = '';
         const idleNoPromptMs = Math.min(5000, Math.max(3000, Math.floor(timeoutMs * 0.4)));
         const idlePromptMs = 450;
 
@@ -2217,6 +2225,7 @@ export function execSshCommand(params, options = {}) {
               phase = 'cmd';
               stdout = '';
               buf = '';
+              markCommandSent();
               sh.write(`${bulkCmd}\n`);
               if (!detectedPrompt) {
                 shellSettleTimer = setTimeout(advancePhase, idleNoPromptMs);
@@ -2228,6 +2237,7 @@ export function execSshCommand(params, options = {}) {
             phase = 'cmd';
             stdout = '';
             buf = '';
+            markCommandSent();
             sh.write(`${bulkCmd}\n`);
             if (!detectedPrompt) {
               shellSettleTimer = setTimeout(advancePhase, idleNoPromptMs);
@@ -2326,14 +2336,17 @@ export function execSshCommand(params, options = {}) {
       } else {
         authFailed = true;
         done([]);
-        finish({ ok: false, exit_code: null, stdout, stderr: 'Interactive MFA/OTP prompt is not supported in bulk mode.' });
+        finish({ ok: false, status: 'auth_failed', exit_code: null, stdout, stderr: 'Interactive MFA/OTP prompt is not supported in bulk mode.' });
       }
     });
     ssh.on('error', (err) => {
       if (!hostKeyError && err && err.level === 'client-authentication') {
         authFailed = true;
       }
-      finish({ ok: false, exit_code: null, stdout, stderr: hostKeyError || err.message });
+      const errStatus = hostKeyError
+        ? 'host_key_error'
+        : (authFailed ? 'auth_failed' : (authenticated ? 'error' : 'connect_error'));
+      finish({ ok: false, status: errStatus, exit_code: null, stdout, stderr: hostKeyError || err.message });
     });
     ssh.on('ready', () => {
       authenticated = true;
@@ -2341,13 +2354,14 @@ export function execSshCommand(params, options = {}) {
         runViaShell();
         return;
       }
+      markCommandSent();
       ssh.exec(bulkCmd, (err, ch) => {
         if (err) {
           if (execMode === 'auto') {
             runViaShell();
             return;
           }
-          finish({ ok: false, exit_code: null, stdout, stderr: err.message, exec_mode: 'exec' });
+          finish({ ok: false, status: 'error', exit_code: null, stdout, stderr: err.message, exec_mode: 'exec' });
           return;
         }
         const outDec = new StringDecoder('utf8');
@@ -2434,7 +2448,7 @@ export function execSshCommand(params, options = {}) {
 
     if (params.jump && params.jump.host) {
       if (params.brokered && params.jump.scope === 'user') {
-        finish({ ok: false, exit_code: null, stdout: '', stderr: 'Personal jump hosts cannot be used with brokered credentials.' });
+        finish({ ok: false, status: 'connect_error', exit_code: null, stdout: '', stderr: 'Personal jump hosts cannot be used with brokered credentials.' });
         return;
       }
       const jAuth = params.jumpAuth || {};
@@ -2444,14 +2458,14 @@ export function execSshCommand(params, options = {}) {
       let jKey = reuse ? privateKey : String(jAuth.privateKey || '').trim();
       const jPassphrase = reuse ? passphrase : (jAuth.passphrase ? String(jAuth.passphrase) : undefined);
       if (params.brokered && !jUser) {
-        finish({ ok: false, exit_code: null, stdout: '', stderr: 'Separate jump host credentials are required when using brokered credentials.' });
+        finish({ ok: false, status: 'missing_credentials', exit_code: null, stdout: '', stderr: 'Separate jump host credentials are required when using brokered credentials.' });
         return;
       }
       if (!jKey && jAuth.sealedKey && params.jti) {
         try {
           jKey = unsealKey(String(jAuth.sealedKey), options.secret, String(params.jti), options.secretPrevious);
         } catch {
-          finish({ ok: false, exit_code: null, stdout: '', stderr: 'Failed to decrypt saved jump key.' });
+          finish({ ok: false, status: 'missing_credentials', exit_code: null, stdout: '', stderr: 'Failed to decrypt saved jump key.' });
           return;
         }
       }
@@ -2479,19 +2493,20 @@ export function execSshCommand(params, options = {}) {
         } else {
           authFailed = true;
           done([]);
-          finish({ ok: false, exit_code: null, stdout, stderr: 'Jump host interactive MFA/OTP prompt is not supported in bulk mode.' });
+          finish({ ok: false, status: 'auth_failed', exit_code: null, stdout, stderr: 'Jump host interactive MFA/OTP prompt is not supported in bulk mode.' });
         }
       });
       jumpSsh.on('error', (err) => {
         if (!hostKeyError && err && err.level === 'client-authentication') {
           authFailed = true;
         }
-        finish({ ok: false, exit_code: null, stdout, stderr: `Jump error: ${hostKeyError || err.message}` });
+        const jStatus = hostKeyError ? 'host_key_error' : (authFailed ? 'auth_failed' : 'connect_error');
+        finish({ ok: false, status: jStatus, exit_code: null, stdout, stderr: `Jump error: ${hostKeyError || err.message}` });
       });
       jumpSsh.on('ready', () => {
         jumpSsh.forwardOut('127.0.0.1', 0, params.host, Number(params.port || 22), (fErr, chan) => {
           if (fErr) {
-            finish({ ok: false, exit_code: null, stdout, stderr: `Jump tunnel failed: ${fErr.message}` });
+            finish({ ok: false, status: 'connect_error', exit_code: null, stdout, stderr: `Jump tunnel failed: ${fErr.message}` });
             return;
           }
           const tunneled = { ...cfg, sock: chan };
@@ -2500,9 +2515,9 @@ export function execSshCommand(params, options = {}) {
           ssh.connect(tunneled);
         });
       });
-      try { jumpSsh.connect(jCfg); } catch (e) { finish({ ok: false, exit_code: null, stdout, stderr: e.message }); }
+      try { jumpSsh.connect(jCfg); } catch (e) { finish({ ok: false, status: 'connect_error', exit_code: null, stdout, stderr: e.message }); }
     } else {
-      try { ssh.connect(cfg); } catch (e) { finish({ ok: false, exit_code: null, stdout, stderr: e.message }); }
+      try { ssh.connect(cfg); } catch (e) { finish({ ok: false, status: 'connect_error', exit_code: null, stdout, stderr: e.message }); }
     }
   });
 }
