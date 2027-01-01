@@ -32,8 +32,9 @@ final class WebSshApprovalController
         $user = $request->user();
         abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::isAdmin($user) && $user !== null, 403);
         $res = $store->decide($id, (int) ($user->user_id ?? $user->id ?? 0), (string) ($user->username ?? 'admin'), true);
+        $status = $res['ok'] ? 200 : (! empty($res['storage_error']) ? 503 : 422);
 
-        return response()->json($res, $res['ok'] ? 200 : 422);
+        return response()->json($res, $status);
     }
 
     public function deny(string $id, Request $request, ChangeApprovalStore $store): JsonResponse
@@ -41,7 +42,8 @@ final class WebSshApprovalController
         $user = $request->user();
         abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::isAdmin($user) && $user !== null, 403);
         $res = $store->decide($id, (int) ($user->user_id ?? $user->id ?? 0), (string) ($user->username ?? 'admin'), false);
+        $status = $res['ok'] ? 200 : (! empty($res['storage_error']) ? 503 : 422);
 
-        return response()->json($res, $res['ok'] ? 200 : 422);
+        return response()->json($res, $status);
     }
 }

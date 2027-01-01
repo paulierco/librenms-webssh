@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace LibreNMS\Plugins\WebSsh\Services;
 
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use LibreNMS\Plugins\WebSsh\Contracts\CredentialProvider;
+use RuntimeException;
 use Throwable;
 
 /**
@@ -92,23 +94,28 @@ final class CredentialBroker implements CredentialProvider
         $url = $addr.'/v1/'.$mount.'/data/'.$path;
         try {
             $resp = Http::timeout(4)->withHeaders(['X-Vault-Token' => $token])->get($url);
-            if (! $resp->ok()) {
-                return null;
-            }
-            $data = $resp->json('data.data');
-            if (! is_array($data)) {
-                return null;
-            }
-
-            return [
-                'ref' => 'vault:'.$mount.'/'.$path,
-                'username' => (string) ($data['username'] ?? ''),
-                'password' => (string) ($data['password'] ?? ''),
-                'private_key' => (string) ($data['private_key'] ?? ''),
-            ];
-        } catch (Throwable) {
+        } catch (Throwable $e) {
+            $this->logError('vault', null, $e->getMessage());
+            throw new RuntimeException('Credential provider (vault) could not be reached.');
+        }
+        if ($resp->status() === 404) {
             return null;
         }
+        if (! $resp->ok()) {
+            $this->logError('vault', $resp->status(), 'unexpected HTTP status');
+            throw new RuntimeException('Credential provider (vault) returned HTTP '.$resp->status().'.');
+        }
+        $data = $resp->json('data.data');
+        if (! is_array($data)) {
+            return null;
+        }
+
+        return [
+            'ref' => 'vault:'.$mount.'/'.$path,
+            'username' => (string) ($data['username'] ?? ''),
+            'password' => (string) ($data['password'] ?? ''),
+            'private_key' => (string) ($data['private_key'] ?? ''),
+        ];
     }
 
     /** @return null|array{ref:string,username:string,password:string,private_key:string} */
@@ -130,22 +137,42 @@ final class CredentialBroker implements CredentialProvider
                 'os' => (string) ($device->os ?? ''),
                 'user' => (string) ($user?->username ?? ''),
             ]);
-            if (! $resp->ok()) {
-                return null;
-            }
-            $data = $resp->json();
-            if (! is_array($data)) {
-                return null;
-            }
-
-            return [
-                'ref' => (string) ($data['ref'] ?? ('broker:'.($device->hostname ?? 'device'))),
-                'username' => (string) ($data['username'] ?? ''),
-                'password' => (string) ($data['password'] ?? ''),
-                'private_key' => (string) ($data['private_key'] ?? ''),
-            ];
-        } catch (Throwable) {
+        } catch (Throwable $e) {
+            $this->logError('http', null, $e->getMessage());
+            throw new RuntimeException('Credential provider (http) could not be reached.');
+        }
+        if ($resp->status() === 404) {
             return null;
+        }
+        if (! $resp->ok()) {
+            $this->logError('http', $resp->status(), 'unexpected HTTP status');
+            throw new RuntimeException('Credential provider (http) returned HTTP '.$resp->status().'.');
+        }
+        $data = $resp->json();
+        if (! is_array($data)) {
+            return null;
+        }
+
+        return [
+            'ref' => (string) ($data['ref'] ?? ('broker:'.($device->hostname ?? 'device'))),
+            'username' => (string) ($data['username'] ?? ''),
+            'password' => (string) ($data['password'] ?? ''),
+            'private_key' => (string) ($data['private_key'] ?? ''),
+        ];
+    }
+
+    /** Log provider errors for admins without ever logging response bodies or tokens. */
+    private function logError(string $provider, ?int $status, string $reason): void
+    {
+        try {
+            if (class_exists(Log::class)) {
+                Log::warning('[WebSSH] Credential provider error.', [
+                    'provider' => $provider,
+                    'status' => $status,
+                    'error' => $reason,
+                ]);
+            }
+        } catch (Throwable) {
         }
     }
 }

@@ -1,6 +1,6 @@
 {
   "name": "librenms-webssh-proxy",
-  "version": "0.31.0",
+  "version": "0.31.1",
   "description": "Lightweight WebSocket-to-SSH bridge for paulierco/librenms-webssh",
   "private": true,
   "type": "module",
@@ -11,11 +11,11 @@
     "test": "node --test test/proxy.test.js"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.0.0"
   },
   "dependencies": {
     "ssh2": "^1.16.0",
-    "ws": "^8.18.0"
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "eslint": "^9.39.5"

@@ -340,7 +340,7 @@ final class WebSshAuditController
         }
 
         $fh = fopen('php://temp', 'r+');
-        fputcsv($fh, ['Event', 'Timestamp (UTC)', 'Ended (UTC)', 'LibreNMS User', 'SSH User', 'Device', 'Target', 'Jump Host', 'Reason / Command / Path', 'Auth', 'Duration (s)', 'Status / OK', 'Session ID']);
+        fputcsv($fh, ['Event', 'Timestamp (UTC)', 'Ended (UTC)', 'LibreNMS User', 'SSH User', 'Device', 'Target', 'Jump Host', 'Reason / Command / Path', 'Auth', 'Duration (s)', 'Status / OK', 'Session ID'], ',', '"', '');
         foreach ($rows as $r) {
             $evt = (string) ($r['event'] ?? 'session_end');
             $detail = (string) ($r['reason'] ?? $r['command'] ?? $r['path'] ?? '');
@@ -359,7 +359,7 @@ final class WebSshAuditController
                 (string) ($r['duration_s'] ?? 0),
                 $statusVal,
                 (string) ($r['session_id'] ?? ''),
-            ]));
+            ]), ',', '"', '');
         }
         rewind($fh);
         $csv = (string) stream_get_contents($fh);

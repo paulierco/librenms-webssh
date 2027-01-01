@@ -21,6 +21,7 @@ use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
 use LibreNMS\Plugins\WebSsh\Services\KeyVault;
 use LibreNMS\Plugins\WebSsh\Services\SnapshotStore;
 use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
+use LibreNMS\Plugins\WebSsh\Services\TextLimit;
 use LibreNMS\Plugins\WebSsh\Services\TicketSigner;
 use LibreNMS\Plugins\WebSsh\Services\TroubleshootingPlaybooks;
 use LibreNMS\Plugins\WebSsh\Services\UserPreferences;
@@ -181,7 +182,7 @@ final class WebSshWorkspaceController
         }
         $initialPort = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', (string) $request->query('port', '')));
         if (strlen($initialPort) > 64) {
-            $initialPort = substr($initialPort, 0, 64);
+            $initialPort = TextLimit::bytes($initialPort, 64);
         }
 
         $adhocStore = app(AdhocPolicyStore::class);
@@ -508,6 +509,56 @@ final class WebSshWorkspaceController
                 $idTargets = array_values(array_map('intval', array_filter($groupTokens, static fn (string $t): bool => ctype_digit($t))));
                 try {
                     $targetBin = @inet_pton($validated['ip']);
+                    $targetIsV6 = filter_var($validated['ip'], FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false;
+                    $targetV6Expanded = '';
+                    $targetV6Canonical = $validated['ip'];
+                    if ($targetIsV6 && $targetBin !== false && strlen($targetBin) === 16) {
+                        $canonical = @inet_ntop($targetBin);
+                        if (is_string($canonical)) {
+                            $targetV6Canonical = $canonical;
+                        }
+                        $hex = bin2hex($targetBin);
+                        $targetV6Expanded = implode(':', str_split($hex, 4));
+                    }
+
+                    // Check all LibreNMS-known interface addresses (ipv4/ipv6) of sensitive devices in ONE query before DNS.
+                    $altMatch = Device::query()
+                        ->whereHas('groups', static function ($q) use ($nameTargets, $idTargets): void {
+                            $q->where(static function ($sub) use ($nameTargets, $idTargets): void {
+                                $placeholders = implode(',', array_fill(0, count($nameTargets), '?'));
+                                $sub->whereRaw('LOWER(name) IN ('.$placeholders.')', $nameTargets);
+                                if ($idTargets !== []) {
+                                    $sub->orWhereIn('device_groups.id', $idTargets);
+                                }
+                            });
+                        })
+                        ->where(static function ($q) use ($validated, $targetIsV6, $targetV6Canonical, $targetV6Expanded): void {
+                            if ($targetIsV6) {
+                                $candidates = array_values(array_unique(array_filter([
+                                    $validated['ip'],
+                                    $targetV6Canonical,
+                                    $targetV6Expanded,
+                                    strtolower($validated['ip']),
+                                    strtolower($targetV6Expanded),
+                                ])));
+                                $q->whereHas('ipv6', static function ($aq) use ($candidates): void {
+                                    $aq->whereIn('ipv6_address', $candidates);
+                                });
+                            } else {
+                                $q->whereHas('ipv4', static function ($aq) use ($validated): void {
+                                    $aq->where('ipv4_address', $validated['ip']);
+                                });
+                            }
+                        })
+                        ->select(['device_id', 'hostname'])
+                        ->first();
+                    if ($altMatch !== null) {
+                        return response()->json([
+                            'error' => 'Target matches sensitive LibreNMS device "'.((string) $altMatch->hostname).'". Connect via its device page so sensitive-group approval controls apply.',
+                            'sensitive_device' => true,
+                        ], 403);
+                    }
+
                     $resolver = app(TargetResolver::class);
                     $sensitiveDevices = Device::query()
                         ->whereHas('groups', static function ($q) use ($nameTargets, $idTargets): void {
@@ -637,7 +688,7 @@ final class WebSshWorkspaceController
 
         $reason = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', (string) $request->input('reason', '')));
         if (strlen($reason) > 120) {
-            $reason = substr($reason, 0, 120);
+            $reason = TextLimit::bytes($reason, 120);
         }
         if (! empty($policy['require_reason']) && $reason === '') {
             return response()->json(['error' => 'A Reason / Ticket is required for ad-hoc Quick Connect sessions.'], 422);

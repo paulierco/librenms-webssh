@@ -239,7 +239,11 @@ final class WebSshPreferencesController
             return response()->json(['error' => $e->getMessage()], 422);
         }
 
-        return response()->json(['ok' => true, 'counts' => $counts]);
+        return response()->json([
+            'ok' => true,
+            'counts' => $counts,
+            'skipped_jump_hosts' => (int) ($counts['skipped_jump_hosts'] ?? 0),
+        ]);
     }
 
     public function storeTemplate(

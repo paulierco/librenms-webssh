@@ -458,7 +458,9 @@ export function attachSshBridge(ws, ticket, options) {
   const startedAt = new Date(startedMs).toISOString();
   const idleTimeoutMs = Math.max(60, Number(options.idleTimeoutSeconds || 3600)) * 1000;
   const maxSessionSeconds = Math.max(0, Number(options.maxSessionSeconds ?? process.env.WEBSSH_MAX_SESSION_SECONDS ?? 0));
-  const connectTimeoutMs = Math.max(3, Number(options.connectTimeoutSeconds || 15)) * 1000;
+  const connectTimeoutMs = Math.max(50, Number(options.connectTimeoutMs ?? (Number(options.connectTimeoutSeconds || 15) * 1000)));
+  const kiPromptTimeoutMs = Math.max(50, Number(options.kiPromptTimeoutMs ?? 60000));
+  const maxLoginMs = Math.max(100, Number(options.maxLoginMs ?? 180000));
   // Many network switches (e.g. MikroTik RouterOS, OmniSwitch) ignore OpenSSH keepalive@openssh.com
   // global requests, which causes ssh2 to abort with "Keepalive timeout". Default to 0 (disabled).
   const sshKeepaliveMs = Math.max(0, Number(options.sshKeepaliveMs ?? process.env.WEBSSH_SSH_KEEPALIVE_MS ?? 0));
@@ -466,10 +468,14 @@ export function attachSshBridge(ws, ticket, options) {
   let ssh = null;
   let jumpSsh = null;
   let tcpSock = null;
+  let jumpSock = null;
   let tcpTimer = null;
+  let loginTimer = null;
+  let maxLoginTimer = null;
   let stream = null;
   let sftpClient = null;
   let authenticated = false;
+  let sessionReady = false;
   let closed = false;
   let authMethod = 'none';
   let sshUser = '';
@@ -501,6 +507,7 @@ export function attachSshBridge(ws, ticket, options) {
   const watchers = new Map();
   const watcherDropCounts = new Map();
   const collaborators = new Map(); // ws -> { id, user, uid, access, cmdBuf }
+  const collabDropCounts = new Map();
   const pendingCollabs = new Map(); // reqId -> { ws, user, uid, access, timer }
   let shareRevokedBefore = 0;
   let recentOutput = '';
@@ -573,10 +580,57 @@ export function attachSshBridge(ws, ticket, options) {
       }
     }
     for (const cw of Array.from(collaborators.keys())) {
-      if (cw.readyState === 1 && cw.bufferedAmount <= MAX_WATCHER_BUFFERED) {
+      if (cw.readyState !== 1) continue;
+      if (cw.bufferedAmount <= MAX_WATCHER_BUFFERED) {
+        collabDropCounts.set(cw, 0);
         sendJson(cw, { type: 'output', data: str });
+      } else {
+        const drops = (collabDropCounts.get(cw) || 0) + 1;
+        collabDropCounts.set(cw, drops);
+        if (drops >= 20 || cw.bufferedAmount > MAX_WATCHER_BUFFERED * 8) {
+          const info = collaborators.get(cw);
+          collaborators.delete(cw);
+          collabDropCounts.delete(cw);
+          if (info) {
+            auditCollab('collab_left', { collab_id: info.id, collab_user: info.user, collab_uid: info.uid, access: info.access, reason: 'slow_connection' });
+            transcript.write(`\n[WebSSH] Collaborator ${info.user} disconnected (connection too slow)\n`);
+          }
+          try {
+            sendJson(cw, { type: 'error', message: 'Disconnected: collaborator connection too slow.' });
+            cw.close(1008, 'slow_collaborator');
+          } catch {}
+          notifyCollaborators();
+        }
       }
     }
+  };
+
+  const pauseLoginTimer = () => {
+    if (loginTimer) { clearTimeout(loginTimer); loginTimer = null; }
+  };
+
+  const startLoginTimer = () => {
+    if (closed || sessionReady) return;
+    pauseLoginTimer();
+    loginTimer = setTimeout(() => {
+      if (!closed && !sessionReady) {
+        status = 'connect_timeout';
+        emitDiag(phaseStep, phaseLabel, 'error', Date.now() - phaseStartedMs, 'Timed out while waiting for SSH handshake.');
+        sendJson(ws, { type: 'error', message: 'SSH error: Timed out while waiting for handshake.' });
+        cleanup();
+      }
+    }, connectTimeoutMs);
+  };
+
+  const startMaxLoginTimer = () => {
+    if (closed || sessionReady || maxLoginTimer) return;
+    maxLoginTimer = setTimeout(() => {
+      if (!closed && !sessionReady) {
+        status = 'login_timeout';
+        sendJson(ws, { type: 'error', message: 'Login took too long. Connect again to try again.' });
+        cleanup();
+      }
+    }, maxLoginMs);
   };
 
   const handleKeyboardInteractive = (name, instructions, prompts, finish, fallbackPass) => {
@@ -593,24 +647,28 @@ export function attachSshBridge(ws, ticket, options) {
       finish([fallbackPass]);
       return;
     }
+    // Pause the SSH handshake timer while waiting for the user to type a one-time code.
+    pauseLoginTimer();
     if (pendingKiTimer) clearTimeout(pendingKiTimer);
     pendingKiFinish = finish;
     sendJson(ws, {
       type: 'kbd_interactive',
       name: String(name || ''),
       instructions: String(instructions || ''),
+      timeout_s: Math.max(1, Math.ceil(kiPromptTimeoutMs / 1000)),
       prompts: prompts.map((p) => ({
         prompt: String(p?.prompt || 'Prompt:'),
         echo: Boolean(p?.echo),
       })),
     });
     pendingKiTimer = setTimeout(() => {
-      if (pendingKiFinish) {
-        const fn = pendingKiFinish;
+      if (pendingKiFinish && !closed) {
         pendingKiFinish = null;
-        fn(prompts.map(() => ''));
+        status = 'ki_timeout';
+        sendJson(ws, { type: 'error', message: 'The code was not entered in time. Connect again to get a new prompt.' });
+        cleanup();
       }
-    }, 60000);
+    }, kiPromptTimeoutMs);
   };
 
   const resetIdle = () => {
@@ -641,16 +699,21 @@ export function attachSshBridge(ws, ticket, options) {
     if (maxSessionTimer) { clearTimeout(maxSessionTimer); maxSessionTimer = null; }
     if (backpressureTimer) { clearInterval(backpressureTimer); backpressureTimer = null; }
     if (pendingKiTimer) { clearTimeout(pendingKiTimer); pendingKiTimer = null; }
+    if (loginTimer) { clearTimeout(loginTimer); loginTimer = null; }
+    if (maxLoginTimer) { clearTimeout(maxLoginTimer); maxLoginTimer = null; }
     if (initTimer) { clearTimeout(initTimer); initTimer = null; }
     if (tcpTimer) { clearTimeout(tcpTimer); tcpTimer = null; }
     pendingKiFinish = null;
     watcherDropCounts.clear();
+    collabDropCounts.clear();
     const curTcp = tcpSock; tcpSock = null;
+    const curJumpSock = jumpSock; jumpSock = null;
     const curSftp = sftpClient; sftpClient = null;
     const curStream = stream; stream = null;
     const curSsh = ssh; ssh = null;
     const curJump = jumpSsh; jumpSsh = null;
     try { curTcp?.destroy(); } catch {}
+    try { curJumpSock?.destroy(); } catch {}
     try { curSftp?.end(); } catch {}
     try { curStream?.end(); } catch {}
     try { curSsh?.end(); curSsh?.destroy?.(); } catch {}
@@ -925,7 +988,7 @@ export function attachSshBridge(ws, ticket, options) {
         host: ticket.host,
         port: ticket.port,
         username,
-        readyTimeout: connectTimeoutMs,
+        readyTimeout: 0,
         keepaliveInterval: sshKeepaliveMs,
         keepaliveCountMax: 20,
         tryKeyboard: !privateKey,
@@ -997,6 +1060,9 @@ export function attachSshBridge(ws, ticket, options) {
 
       ssh.on('ready', () => {
         if (closed || !ssh) return;
+        sessionReady = true;
+        pauseLoginTimer();
+        if (maxLoginTimer) { clearTimeout(maxLoginTimer); maxLoginTimer = null; }
         status = 'connected';
         options.metrics?.incSessions();
         options.metrics?.observeConnectLatency(Date.now() - startedMs);
@@ -1165,10 +1231,13 @@ export function attachSshBridge(ws, ticket, options) {
           tcpSock.once('connect', () => {
             if (tcpTimer) { clearTimeout(tcpTimer); tcpTimer = null; }
             if (closed) { try { tcpSock?.destroy(); } catch {} return; }
+            try { tcpSock.setKeepAlive(true, 30000); } catch {}
             emitDiag('tcp', `TCP connection to port ${ticket.port}`, 'ok', Date.now() - phaseStartedMs, `${resolvedIp}:${ticket.port}`);
             phaseStep = 'handshake';
             phaseLabel = 'SSH algorithm negotiation';
             phaseStartedMs = Date.now();
+            startMaxLoginTimer();
+            startLoginTimer();
             const sockCfg = { ...connectCfg, sock: tcpSock };
             delete sockCfg.host;
             delete sockCfg.port;
@@ -1253,7 +1322,7 @@ export function attachSshBridge(ws, ticket, options) {
           host: ticket.jump.host,
           port: ticket.jump.port,
           username: jUser,
-          readyTimeout: connectTimeoutMs,
+          readyTimeout: 0,
           keepaliveInterval: sshKeepaliveMs,
           keepaliveCountMax: 20,
           tryKeyboard: !jKey,
@@ -1337,6 +1406,7 @@ export function attachSshBridge(ws, ticket, options) {
             phaseStep = 'handshake';
             phaseLabel = 'SSH algorithm negotiation';
             phaseStartedMs = Date.now();
+            startLoginTimer();
             const tunneledCfg = { ...connectCfg, sock: channel };
             delete tunneledCfg.host;
             delete tunneledCfg.port;
@@ -1359,7 +1429,37 @@ export function attachSshBridge(ws, ticket, options) {
           cleanup();
         });
         try {
-          jumpSsh.connect(jumpCfg);
+          jumpSock = net.createConnection({ host: ticket.jump.host, port: ticket.jump.port });
+          tcpTimer = setTimeout(() => {
+            jumpSock?.destroy(new Error(`TCP connection to jump host ${ticket.jump.host}:${ticket.jump.port} timed out (ETIMEDOUT)`));
+          }, connectTimeoutMs);
+          jumpSock.once('connect', () => {
+            if (tcpTimer) { clearTimeout(tcpTimer); tcpTimer = null; }
+            if (closed) { try { jumpSock?.destroy(); } catch {} return; }
+            try { jumpSock.setKeepAlive(true, 30000); } catch {}
+            startMaxLoginTimer();
+            startLoginTimer();
+            const jSockCfg = { ...jumpCfg, sock: jumpSock };
+            delete jSockCfg.host;
+            delete jSockCfg.port;
+            try {
+              jumpSsh.connect(jSockCfg);
+            } catch (err) {
+              status = 'jump_error';
+              const hint = classifySshError(err.message);
+              emitDiag('jump', `Jump host (${ticket.jump.host}:${ticket.jump.port})`, 'error', Date.now() - phaseStartedMs, err.message, hint);
+              sendJson(ws, { type: 'error', message: `Jump host error: ${err.message}`, hint });
+              cleanup();
+            }
+          });
+          jumpSock.once('error', (err) => {
+            if (tcpTimer) { clearTimeout(tcpTimer); tcpTimer = null; }
+            status = 'jump_error';
+            const hint = classifySshError(err.message);
+            emitDiag('jump', `Jump host (${ticket.jump.host}:${ticket.jump.port})`, 'error', Date.now() - phaseStartedMs, err.message, hint);
+            sendJson(ws, { type: 'error', message: `Jump host error: ${err.message}`, hint });
+            cleanup();
+          });
         } catch (err) {
           status = 'jump_error';
           const hint = classifySshError(err.message);
@@ -1511,6 +1611,7 @@ export function attachSshBridge(ws, ticket, options) {
         clearTimeout(pendingKiTimer);
         pendingKiTimer = null;
       }
+      startLoginTimer();
       const answers = Array.isArray(msg.responses) ? msg.responses.map((v) => String(v ?? '')) : [];
       fn(answers);
       return;

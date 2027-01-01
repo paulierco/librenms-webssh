@@ -7,6 +7,7 @@ namespace LibreNMS\Plugins\WebSsh\Services;
 use App\Models\DeviceGroup;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
+use RuntimeException;
 use Throwable;
 
 /**
@@ -15,6 +16,8 @@ use Throwable;
  */
 final class ChangeApprovalStore
 {
+    public const STORAGE_ERROR_MESSAGE = "Approvals can't be saved on the server. Ask your administrator to check the storage folder.";
+
     public function __construct(private readonly ?string $filePath = null) {}
 
     public function path(): string
@@ -167,7 +170,7 @@ final class ChangeApprovalStore
         return $this->withLock(function () use ($deviceId, $hostname, $requesterUid, $requesterUser, $reason): array {
             $now = time();
             $all = $this->prune($this->loadUnsafe());
-            $cleanReason = substr(trim($reason), 0, 120);
+            $cleanReason = TextLimit::bytes(trim($reason), 120);
             foreach ($all as $existing) {
                 if (
                     ($existing['status'] ?? '') === 'pending'
@@ -187,10 +190,10 @@ final class ChangeApprovalStore
             $req = [
                 'id' => $id,
                 'device_id' => $deviceId,
-                'hostname' => substr($hostname, 0, 255),
+                'hostname' => TextLimit::bytes($hostname, 255),
                 'requester_uid' => $requesterUid,
-                'requester_user' => substr($requesterUser, 0, 128),
-                'reason' => substr(trim($reason), 0, 120),
+                'requester_user' => TextLimit::bytes($requesterUser, 128),
+                'reason' => $cleanReason,
                 'status' => 'pending',
                 'approver_uid' => null,
                 'approver_user' => null,
@@ -221,30 +224,36 @@ final class ChangeApprovalStore
     /** Approve or deny a pending request (enforces second-person: approver !== requester). */
     public function decide(string $id, int $approverUid, string $approverUser, bool $approve): array
     {
-        return $this->withLock(function () use ($id, $approverUid, $approverUser, $approve): array {
-            $all = $this->loadUnsafe();
-            $now = time();
-            foreach ($all as &$item) {
-                if (($item['id'] ?? '') !== $id) {
-                    continue;
-                }
-                if (($item['status'] ?? '') !== 'pending' || ($item['expires_at'] ?? 0) < $now) {
-                    return ['ok' => false, 'error' => 'Approval request is no longer pending or has expired.'];
-                }
-                if ($approverUid > 0 && (int) ($item['requester_uid'] ?? -1) === $approverUid) {
-                    return ['ok' => false, 'error' => 'Second-person rule: you cannot approve your own access request.'];
-                }
-                $item['status'] = $approve ? 'approved' : 'denied';
-                $item['approver_uid'] = $approverUid;
-                $item['approver_user'] = substr($approverUser, 0, 128);
-                $item['decided_at'] = $now;
-                $this->saveUnsafe($all);
+        try {
+            return $this->withLock(function () use ($id, $approverUid, $approverUser, $approve): array {
+                $all = $this->loadUnsafe();
+                $now = time();
+                foreach ($all as &$item) {
+                    if (($item['id'] ?? '') !== $id) {
+                        continue;
+                    }
+                    if (($item['status'] ?? '') !== 'pending' || ($item['expires_at'] ?? 0) < $now) {
+                        return ['ok' => false, 'error' => 'Approval request is no longer pending or has expired.'];
+                    }
+                    if ($approverUid > 0 && (int) ($item['requester_uid'] ?? -1) === $approverUid) {
+                        return ['ok' => false, 'error' => 'Second-person rule: you cannot approve your own access request.'];
+                    }
+                    $item['status'] = $approve ? 'approved' : 'denied';
+                    $item['approver_uid'] = $approverUid;
+                    $item['approver_user'] = TextLimit::bytes($approverUser, 128);
+                    $item['decided_at'] = $now;
+                    $this->saveUnsafe($all);
 
-                return ['ok' => true, 'request' => $item];
-            }
+                    return ['ok' => true, 'request' => $item];
+                }
 
-            return ['ok' => false, 'error' => 'Approval request not found.'];
-        });
+                return ['ok' => false, 'error' => 'Approval request not found.'];
+            });
+        } catch (Throwable $e) {
+            self::logStorageError('decide', $this->path(), $e);
+
+            return ['ok' => false, 'storage_error' => true, 'error' => self::STORAGE_ERROR_MESSAGE];
+        }
     }
 
     /** Verify an approved ID belongs to this user, device, and (when provided) exact reason, and hasn't expired. */
@@ -275,33 +284,39 @@ final class ChangeApprovalStore
         }
         $oneShot = $singleUse ?? (bool) config('webssh.approval_single_use', true);
 
-        return $this->withLock(function () use ($approvalId, $deviceId, $requesterUid, $oneShot, $reason): bool {
-            $all = $this->loadUnsafe();
-            $now = time();
-            foreach ($all as &$item) {
-                if (($item['id'] ?? '') !== $approvalId) {
-                    continue;
-                }
-                if (
-                    ($item['status'] ?? '') !== 'approved'
-                    || (int) ($item['device_id'] ?? 0) !== $deviceId
-                    || (int) ($item['requester_uid'] ?? -1) !== $requesterUid
-                    || (int) ($item['expires_at'] ?? 0) < $now
-                    || ($reason !== null && strtolower(trim((string) ($item['reason'] ?? ''))) !== strtolower(trim($reason)))
-                ) {
-                    return false;
-                }
-                if ($oneShot) {
-                    $item['status'] = 'used';
-                    $item['used_at'] = $now;
-                    $this->saveUnsafe($all);
+        try {
+            return $this->withLock(function () use ($approvalId, $deviceId, $requesterUid, $oneShot, $reason): bool {
+                $all = $this->loadUnsafe();
+                $now = time();
+                foreach ($all as &$item) {
+                    if (($item['id'] ?? '') !== $approvalId) {
+                        continue;
+                    }
+                    if (
+                        ($item['status'] ?? '') !== 'approved'
+                        || (int) ($item['device_id'] ?? 0) !== $deviceId
+                        || (int) ($item['requester_uid'] ?? -1) !== $requesterUid
+                        || (int) ($item['expires_at'] ?? 0) < $now
+                        || ($reason !== null && strtolower(trim((string) ($item['reason'] ?? ''))) !== strtolower(trim($reason)))
+                    ) {
+                        return false;
+                    }
+                    if ($oneShot) {
+                        $item['status'] = 'used';
+                        $item['used_at'] = $now;
+                        $this->saveUnsafe($all);
+                    }
+
+                    return true;
                 }
 
-                return true;
-            }
+                return false;
+            });
+        } catch (Throwable $e) {
+            self::logStorageError('consume', $this->path(), $e);
 
             return false;
-        });
+        }
     }
 
     /** @return list<array<string, mixed>> */
@@ -314,12 +329,21 @@ final class ChangeApprovalStore
     private function loadUnsafe(): array
     {
         $p = $this->path();
-        if (! is_file($p) || ! is_readable($p)) {
+        if (! is_file($p)) {
             return [];
         }
-        $decoded = json_decode((string) @file_get_contents($p), true);
+        $raw = @file_get_contents($p);
+        if ($raw === false) {
+            self::logStorageError('read', $p, new RuntimeException('Unable to read approvals file.'));
+            throw new RuntimeException(self::STORAGE_ERROR_MESSAGE);
+        }
+        $decoded = json_decode($raw, true);
+        if (json_last_error() !== JSON_ERROR_NONE || ! is_array($decoded)) {
+            self::logStorageError('parse', $p, new RuntimeException('Invalid JSON in approvals file: '.json_last_error_msg()));
+            throw new RuntimeException(self::STORAGE_ERROR_MESSAGE);
+        }
 
-        return is_array($decoded) ? array_values($decoded) : [];
+        return array_values($decoded);
     }
 
     /** @param list<array<string, mixed>> $all */
@@ -333,15 +357,22 @@ final class ChangeApprovalStore
     /** @param list<array<string, mixed>> $all */
     private function saveUnsafe(array $all): void
     {
+        $json = json_encode($all, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
         $p = $this->path();
         $dir = dirname($p);
-        if (! is_dir($dir)) {
-            @mkdir($dir, 0750, true);
+        if (! is_dir($dir) && ! @mkdir($dir, 0750, true) && ! is_dir($dir)) {
+            throw new RuntimeException(self::STORAGE_ERROR_MESSAGE);
         }
         $tmp = $p.'.tmp.'.bin2hex(random_bytes(4));
-        @file_put_contents($tmp, (string) json_encode($all, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES), LOCK_EX);
+        if (@file_put_contents($tmp, $json, LOCK_EX) === false) {
+            @unlink($tmp);
+            throw new RuntimeException(self::STORAGE_ERROR_MESSAGE);
+        }
         @chmod($tmp, 0640);
-        @rename($tmp, $p);
+        if (! @rename($tmp, $p)) {
+            @unlink($tmp);
+            throw new RuntimeException(self::STORAGE_ERROR_MESSAGE);
+        }
     }
 
     /**
@@ -355,21 +386,36 @@ final class ChangeApprovalStore
     {
         $p = $this->path();
         $dir = dirname($p);
-        if (! is_dir($dir)) {
-            @mkdir($dir, 0750, true);
+        if (! is_dir($dir) && ! @mkdir($dir, 0750, true) && ! is_dir($dir)) {
+            throw new RuntimeException(self::STORAGE_ERROR_MESSAGE);
         }
         $lockPath = $p.'.lock';
         $fh = @fopen($lockPath, 'c');
         if ($fh === false) {
-            return $fn();
+            throw new RuntimeException(self::STORAGE_ERROR_MESSAGE);
         }
         try {
-            @flock($fh, LOCK_EX);
+            if (! @flock($fh, LOCK_EX)) {
+                throw new RuntimeException(self::STORAGE_ERROR_MESSAGE);
+            }
 
             return $fn();
         } finally {
             @flock($fh, LOCK_UN);
             @fclose($fh);
+        }
+    }
+
+    private static function logStorageError(string $op, string $file, Throwable $e): void
+    {
+        try {
+            if (class_exists(Log::class)) {
+                Log::error('[WebSSH] Approval store error during '.$op.'.', [
+                    'file' => $file,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        } catch (Throwable) {
         }
     }
 }

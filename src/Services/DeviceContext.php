@@ -37,7 +37,7 @@ final class DeviceContext
             }
         }
         if (strlen($notes) > 1000) {
-            $notes = substr($notes, 0, 1000).'…';
+            $notes = TextLimit::bytes($notes, 1000).'…';
         }
 
         $openAlerts = 0;

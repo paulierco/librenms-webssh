@@ -139,8 +139,19 @@ final class WebSshHostKeyController
             if ($jh === null) {
                 return response()->json(['error' => 'Invalid jump host scope. Select a configured jump host or Direct.'], 422);
             }
-            $jumpClaim = ['host' => $jh['host'], 'port' => $jh['port']];
-            $jumpScope = $jh['host'].':'.$jh['port'];
+            $jScope = ($jh['scope'] ?? 'user') === 'global' ? 'global' : 'user';
+            if ($jScope === 'user') {
+                try {
+                    $pinnedIp = JumpHostStore::assertUserJumpTargetSafe($jh['host'], (int) $jh['port']);
+                } catch (\InvalidArgumentException $e) {
+                    return response()->json(['error' => $e->getMessage()], 422);
+                }
+                $jumpClaim = ['host' => $pinnedIp, 'display_host' => $jh['host'], 'port' => $jh['port'], 'scope' => $jScope];
+                $jumpScope = $pinnedIp.':'.$jh['port'];
+            } else {
+                $jumpClaim = ['host' => $jh['host'], 'port' => $jh['port'], 'scope' => $jScope];
+                $jumpScope = $jh['host'].':'.$jh['port'];
+            }
         }
 
         $proxyUrl = (string) config('webssh.proxy_internal_url', 'http://127.0.0.1:8765');

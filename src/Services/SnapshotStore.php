@@ -67,7 +67,7 @@ final class SnapshotStore
             $clean = self::stripAnsiRaw($rawText);
         }
         if (strlen($clean) > self::MAX_TEXT_BYTES) {
-            $clean = substr($clean, -self::MAX_TEXT_BYTES);
+            $clean = TextLimit::tailBytes($clean, self::MAX_TEXT_BYTES);
         }
         if (trim($clean) === '') {
             throw new InvalidArgumentException('Cannot save an empty diagnostic snapshot.');
@@ -77,22 +77,22 @@ final class SnapshotStore
         $record = [
             'id' => $id,
             'device_id' => $deviceId,
-            'hostname' => substr(trim((string) ($input['hostname'] ?? 'device')), 0, 255),
-            'os' => substr(trim((string) ($input['os'] ?? '')), 0, 64),
+            'hostname' => TextLimit::bytes(trim((string) ($input['hostname'] ?? 'device')), 255),
+            'os' => TextLimit::bytes(trim((string) ($input['os'] ?? '')), 64),
             'label' => $label,
             'tag' => $tag,
             'uid' => (int) ($input['uid'] ?? 0),
-            'user' => substr(trim((string) ($input['user'] ?? 'user')), 0, 128),
+            'user' => TextLimit::bytes(trim((string) ($input['user'] ?? 'user')), 128),
             'created_at' => gmdate('Y-m-d H:i:s').' UTC',
             'created_ts' => time(),
             'size_bytes' => strlen($clean),
             'text' => $clean,
         ];
 
+        $json = json_encode($record, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
         $this->ensureDir();
         $path = $this->filePath($id);
         $tmp = $path.'.'.bin2hex(random_bytes(4)).'.tmp';
-        $json = json_encode($record, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
         if (@file_put_contents($tmp, $json, LOCK_EX) === false || ! @rename($tmp, $path)) {
             @unlink($tmp);
             throw new InvalidArgumentException('Failed to persist diagnostic snapshot.');

@@ -37,7 +37,7 @@
     $ctxReqAck = !empty($deviceContext['notes_required']);
     $ctxAlertsUrl = (string) ($deviceContext['alerts_url'] ?? '#');
 @endphp
-<link rel="stylesheet" href="{{ route('webssh.asset', ['file' => 'xterm.css']) }}">
+<link rel="stylesheet" href="{{ route('webssh.asset', ['file' => 'xterm.css', 'v' => \LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion()]) }}">
 <div class="row" data-webssh-root>
     <div class="col-md-12">
         @include('webssh::partials.styles')
@@ -681,12 +681,12 @@
         </div>
     </div>
 </div>
-<script src="{{ route('webssh.asset', ['file' => 'xterm.min.js']) }}"></script>
-<script src="{{ route('webssh.asset', ['file' => 'xterm-addon-fit.min.js']) }}"></script>
-<script src="{{ route('webssh.asset', ['file' => 'xterm-addon-search.min.js']) }}"></script>
-<script src="{{ route('webssh.asset', ['file' => 'webssh-common.js']) }}?v=0.30.3"></script>
-<script src="{{ route('webssh.asset', ['file' => 'webssh-core.js']) }}?v=0.19.0"></script>
-<script src="{{ route('webssh.asset', ['file' => 'webssh-terminal.js']) }}?v=0.30.1"></script>
+<script src="{{ route('webssh.asset', ['file' => 'xterm.min.js', 'v' => \LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion()]) }}"></script>
+<script src="{{ route('webssh.asset', ['file' => 'xterm-addon-fit.min.js', 'v' => \LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion()]) }}"></script>
+<script src="{{ route('webssh.asset', ['file' => 'xterm-addon-search.min.js', 'v' => \LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion()]) }}"></script>
+<script src="{{ route('webssh.asset', ['file' => 'webssh-common.js', 'v' => \LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion()]) }}"></script>
+<script src="{{ route('webssh.asset', ['file' => 'webssh-core.js', 'v' => \LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion()]) }}"></script>
+<script src="{{ route('webssh.asset', ['file' => 'webssh-terminal.js', 'v' => \LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion()]) }}"></script>
 <script>
 (function () {
     'use strict';
@@ -1929,9 +1929,12 @@
                     sock.send(JSON.stringify(authPayload));
                     clearConnectSecrets();
                 } else if (msg.type === 'kbd_interactive' && Array.isArray(msg.prompts)) {
+                    const timeoutSec = Math.max(1, Number(msg.timeout_s || 60));
+                    const deadline = Date.now() + timeoutSec * 1000;
                     const header = [msg.name, msg.instructions].filter(Boolean).join('\n');
                     const answers = msg.prompts.map((p) => {
-                        const label = (header ? header + '\n\n' : '') + (p.prompt || 'Authentication prompt:');
+                        const rem = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+                        const label = (header ? header + '\n\n' : '') + (p.prompt || 'Authentication prompt:') + ' (' + rem + 's remaining)';
                         const ans = window.prompt(label, '');
                         return ans === null ? '' : ans;
                     });

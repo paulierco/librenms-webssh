@@ -18,6 +18,7 @@ use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
 use LibreNMS\Plugins\WebSsh\Services\KeyVault;
 use LibreNMS\Plugins\WebSsh\Services\SessionInitProfiles;
 use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
+use LibreNMS\Plugins\WebSsh\Services\TextLimit;
 use LibreNMS\Plugins\WebSsh\Services\TicketSigner;
 use LibreNMS\Plugins\WebSsh\Services\UserPreferences;
 use LibreNMS\Plugins\WebSsh\Services\WebSshPolicy;
@@ -128,7 +129,7 @@ final class WebSshDeviceController
 
         $reason = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', (string) $request->input('reason', '')));
         if (strlen($reason) > 120) {
-            $reason = substr($reason, 0, 120);
+            $reason = TextLimit::bytes($reason, 120);
         }
 
         // Sensitive device group change approval / break-glass enforcement (Issues #11, #18, #19).
@@ -150,7 +151,7 @@ final class WebSshDeviceController
                     return response()->json(['error' => 'Break-glass override requires a justification reason.'], 422);
                 }
                 $breakGlass = true;
-                $reason = substr('[BREAK-GLASS] '.$bgReason, 0, 120);
+                $reason = TextLimit::bytes('[BREAK-GLASS] '.$bgReason, 120);
             } else {
                 $pattern = (string) config('webssh.sensitive_reason_pattern', '^CHG-\d+');
                 if (! ChangeApprovalStore::reasonMatchesPattern($reason)) {
@@ -165,13 +166,17 @@ final class WebSshDeviceController
                     $approvalStore = app(ChangeApprovalStore::class);
                     $approvalId = trim((string) $request->input('approval_id', ''));
                     if (! $approvalStore->isApprovedFor($approvalId, (int) $device->device_id, $approvalUid, $reason)) {
-                        $pending = $approvalStore->createRequest(
-                            (int) $device->device_id,
-                            (string) ($device->hostname ?? $target['host']),
-                            $approvalUid,
-                            (string) ($user?->username ?? 'user'),
-                            $reason
-                        );
+                        try {
+                            $pending = $approvalStore->createRequest(
+                                (int) $device->device_id,
+                                (string) ($device->hostname ?? $target['host']),
+                                $approvalUid,
+                                (string) ($user?->username ?? 'user'),
+                                $reason
+                            );
+                        } catch (RuntimeException) {
+                            return response()->json(['error' => ChangeApprovalStore::STORAGE_ERROR_MESSAGE], 503);
+                        }
 
                         return response()->json([
                             'approval_required' => true,
@@ -254,7 +259,11 @@ final class WebSshDeviceController
         $brokerUser = null;
         $brokerPass = null;
         if ($wantBroker && $plainKey === null) {
-            $resolvedCred = app(CredentialBroker::class)->resolve($device, $user);
+            try {
+                $resolvedCred = app(CredentialBroker::class)->resolve($device, $user);
+            } catch (RuntimeException $e) {
+                return response()->json(['error' => $e->getMessage()], 502);
+            }
             if ($resolvedCred === null) {
                 return response()->json(['error' => 'Credential broker returned no credentials for this device.'], 404);
             }

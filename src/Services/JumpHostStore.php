@@ -72,7 +72,7 @@ final class JumpHostStore
     }
 
     /** @return array{id:string,name:string,host:string,port:int,username:string,saved_key_id:string,auto_subnets:string,scope:string} */
-    public static function validate(array $input, string $scope = 'user'): array
+    public static function validate(array $input, string $scope = 'user', bool $checkNetwork = true): array
     {
         $name = trim((string) ($input['name'] ?? ''));
         $host = trim((string) ($input['host'] ?? ''));
@@ -90,7 +90,7 @@ final class JumpHostStore
         if ($port < 1 || $port > 65535) {
             throw new InvalidArgumentException('Jump host port must be between 1 and 65535.');
         }
-        if ($scope === 'user') {
+        if ($scope === 'user' && $checkNetwork) {
             self::assertUserJumpTargetSafe($host, $port);
         }
         if (strlen($username) > 128 || preg_match('/[\x00-\x1f\x7f]/', $username)) {
@@ -314,7 +314,7 @@ final class JumpHostStore
                 continue;
             }
             try {
-                $out[] = self::validate($item, 'user');
+                $out[] = self::validate($item, 'user', false);
             } catch (InvalidArgumentException) {
                 continue;
             }

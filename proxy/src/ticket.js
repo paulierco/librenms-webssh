@@ -266,9 +266,15 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
     : '';
 
   let cmdPolicy = null;
-  if (payload.cmd_policy && typeof payload.cmd_policy === 'object') {
-    const allow = typeof payload.cmd_policy.allow === 'string' && payload.cmd_policy.allow.length <= 256 ? payload.cmd_policy.allow : '';
-    const deny = typeof payload.cmd_policy.deny === 'string' && payload.cmd_policy.deny.length <= 256 ? payload.cmd_policy.deny : '';
+  if (payload.cmd_policy !== undefined && payload.cmd_policy !== null) {
+    if (typeof payload.cmd_policy !== 'object' || Array.isArray(payload.cmd_policy) || payload.cmd_policy.invalid) {
+      throw new Error('Invalid command policy');
+    }
+    const allow = payload.cmd_policy.allow === undefined ? '' : payload.cmd_policy.allow;
+    const deny = payload.cmd_policy.deny === undefined ? '' : payload.cmd_policy.deny;
+    if (typeof allow !== 'string' || allow.length > 256 || typeof deny !== 'string' || deny.length > 256) {
+      throw new Error('Invalid command policy');
+    }
     if (allow || deny) {
       cmdPolicy = {
         role: String(payload.cmd_policy.role || '').slice(0, 64),

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 
 const DEFAULT_RETENTION_MS = 4 * 60 * 60 * 1000;
 const MAX_JOBS = 100;
+const DEFAULT_MAX_TOTAL_BYTES = 64 * 1024 * 1024;
 
 /**
  * In-memory bounded background Bulk Command job manager (Issue #3).
@@ -10,7 +11,7 @@ const MAX_JOBS = 100;
  * before fanning out in parallel, aborting on the first authentication failure
  * so a mistyped password never locks RADIUS/TACACS+ accounts even if earlier devices are down.
  */
-export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 10, retentionMs = DEFAULT_RETENTION_MS }) {
+export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 10, retentionMs = DEFAULT_RETENTION_MS, maxTotalBytes = DEFAULT_MAX_TOTAL_BYTES }) {
   /** @type {Map<string, any>} */
   const jobs = new Map();
   let shuttingDown = false;
@@ -36,6 +37,14 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
     if (next) next();
   };
 
+  function jobBytes(job) {
+    let total = 0;
+    for (const r of job.results || []) {
+      total += Buffer.byteLength(String(r.stdout || ''), 'utf8') + Buffer.byteLength(String(r.stderr || ''), 'utf8');
+    }
+    return total;
+  }
+
   function prune() {
     const cutoff = Date.now() - retentionMs;
     for (const [id, job] of jobs.entries()) {
@@ -44,11 +53,31 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
       }
     }
     while (jobs.size > MAX_JOBS) {
-      const oldest = jobs.keys().next().value;
-      if (!oldest) break;
-      const j = jobs.get(oldest);
-      if (j && j.status === 'running') break;
-      jobs.delete(oldest);
+      let oldestFinished = null;
+      for (const [id, j] of jobs.entries()) {
+        if (j.status !== 'running') {
+          oldestFinished = id;
+          break;
+        }
+      }
+      if (!oldestFinished) break;
+      jobs.delete(oldestFinished);
+    }
+    let totalBytes = 0;
+    for (const j of jobs.values()) totalBytes += jobBytes(j);
+    while (totalBytes > maxTotalBytes) {
+      let oldestFinished = null;
+      let oldestBytes = 0;
+      for (const [id, j] of jobs.entries()) {
+        if (j.status !== 'running') {
+          oldestFinished = id;
+          oldestBytes = jobBytes(j);
+          break;
+        }
+      }
+      if (!oldestFinished) break;
+      jobs.delete(oldestFinished);
+      totalBytes -= oldestBytes;
     }
   }
 
@@ -209,6 +238,7 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
       });
       job.results.push(row);
       job.completed += 1;
+      prune();
       return row;
     };
 

@@ -562,9 +562,16 @@ namespace App\Models {
         /** @var array<string, mixed> */
         private array $attribs;
 
+        /** @var list<string> */
+        public array $ipv4Addresses = [];
+        /** @var list<string> */
+        public array $ipv6Addresses = [];
+
         /**
          * @param list<object> $groups
          * @param array<string, mixed> $attribs
+         * @param list<string> $ipv4Addresses
+         * @param list<string> $ipv6Addresses
          */
         public function __construct(
             int $id,
@@ -574,7 +581,9 @@ namespace App\Models {
             int $disabled = 0,
             string $notes = '',
             array $groups = [],
-            array $attribs = []
+            array $attribs = [],
+            array $ipv4Addresses = [],
+            array $ipv6Addresses = []
         ) {
             $this->device_id = $id;
             $this->hostname = $hostname;
@@ -585,6 +594,8 @@ namespace App\Models {
             $this->notes = $notes;
             $this->groups = $groups;
             $this->attribs = $attribs;
+            $this->ipv4Addresses = $ipv4Addresses;
+            $this->ipv6Addresses = $ipv6Addresses;
         }
 
         public function getAttrib(string $key): mixed
@@ -613,6 +624,44 @@ namespace App\Models {
 
                 public function whereHas(string $relation, callable $cb): self
                 {
+                    if ($relation === 'ipv4' || $relation === 'ipv6') {
+                        $addrCollector = new class {
+                            /** @var list<string> */
+                            public array $vals = [];
+
+                            public function where(string $col, mixed $val = null): self
+                            {
+                                if (is_string($val)) {
+                                    $this->vals[] = strtolower($val);
+                                }
+
+                                return $this;
+                            }
+
+                            /** @param list<mixed> $vals */
+                            public function whereIn(string $col, array $vals): self
+                            {
+                                foreach ($vals as $v) {
+                                    $this->vals[] = strtolower((string) $v);
+                                }
+
+                                return $this;
+                            }
+                        };
+                        $cb($addrCollector);
+                        $this->rows = array_values(array_filter($this->rows, static function (Device $d) use ($relation, $addrCollector): bool {
+                            $list = $relation === 'ipv4' ? $d->ipv4Addresses : $d->ipv6Addresses;
+                            foreach ($list as $addr) {
+                                if (in_array(strtolower($addr), $addrCollector->vals, true)) {
+                                    return true;
+                                }
+                            }
+
+                            return false;
+                        }));
+
+                        return $this;
+                    }
                     if ($relation !== 'groups') {
                         return $this;
                     }
@@ -685,8 +734,13 @@ namespace App\Models {
                     return $this;
                 }
 
-                public function where(string $col, mixed $val): self
+                public function where(string|callable $col, mixed $val = null): self
                 {
+                    if (is_callable($col)) {
+                        $col($this);
+
+                        return $this;
+                    }
                     if ($col === 'hostname') {
                         $this->orConds[] = ['col' => 'hostname', 'val' => $val];
 
@@ -719,6 +773,13 @@ namespace App\Models {
                     }
 
                     return null;
+                }
+
+                public function first(): ?Device
+                {
+                    $all = $this->get();
+
+                    return $all[0] ?? null;
                 }
 
                 /** @return list<Device> */
@@ -1503,11 +1564,11 @@ namespace {
 
     JumpHostStore::setDnsResolver(null);
     $GLOBALS['wssh_devices'] = $savedDevs7;
-    itOk($rScaleIp['status'] === 403 && $qCountIp === 1 && $rowsLoadedIp === 2 && $dnsCallsOnIpMatch === 0
+    itOk($rScaleIp['status'] === 403 && $qCountIp === 2 && $rowsLoadedIp === 2 && $dnsCallsOnIpMatch === 0
         && $rScaleMiss1['status'] === 200 && $rScaleMiss2['status'] === 200
         && $dnsAfterMiss1 >= 1 && $dnsAfterMiss2 === $dnsAfterMiss1
         && $rScaleUnres['status'] === 200 && $warnedUnres,
-        'v0.28.1 Item 7: Quick Connect loads only 2 sensitive devices out of 1000 in 1 query, avoids DNS on IP match, caches DNS 60s, warns on unresolvable');
+        'v0.28.1 Item 7: Quick Connect loads only 2 sensitive devices out of 1000 in 1 interface query + 1 sensitive query, avoids DNS on IP match, caches DNS 60s, warns on unresolvable');
 
     // ── 21. v0.28.1 Item 9: documented WEBSSH_COMMAND_POLICIES example allows safe RouterOS print & blocks comment=print and /system reboot ──
     $readmeText = (string) file_get_contents($repoRoot.'/docs/CONFIGURATION.md');
@@ -1804,6 +1865,148 @@ namespace {
     itOk(\LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion() === json_decode((string) file_get_contents($repoRoot.'/proxy/package.json'), true)['version'],
         'v0.30.3: plugin version is read from the shipped proxy files');
     $GLOBALS['wssh_http_handler'] = $savedHandler;
+
+    // ── 30. v0.31.1 1.1 & 1.2: ChangeApprovalStore UTF-8 safety, read-only fail-closed, corrupt JSON refusal, SnapshotStore tail, DeviceContext notes ──
+    $apFile311 = $tmpBase.'/approvals-v311/approvals.json';
+    @mkdir(dirname($apFile311), 0755, true);
+    $apStore311 = new \LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore($apFile311);
+    $roReason = 'CHG-12 '.str_repeat('ș', 80);
+    $ap1 = $apStore311->createRequest(1, 'sw1', 10, 'alice', 'CHG-100 valid');
+    $ap2 = $apStore311->createRequest(2, 'sw2', 11, 'bob', $roReason);
+    $allAfterUtf8 = $apStore311->listAll();
+    itOk(count($allAfterUtf8) === 2 && mb_check_encoding((string) $ap2['reason'], 'UTF-8') && strlen((string) $ap2['reason']) <= 120,
+        'v0.31.1 1.1: ChangeApprovalStore preserves existing approvals and handles multi-byte UTF-8 reasons');
+
+    $apRoDir = $tmpBase.'/approvals-ro';
+    @mkdir($apRoDir, 0755, true);
+    $apRoFile = $apRoDir.'/approvals.json';
+    $apRoStore = new \LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore($apRoFile);
+    $apRoReq = $apRoStore->createRequest(1, 'sw1', 10, 'alice', 'CHG-200');
+    $apRoStore->decide($apRoReq['id'], 99, 'admin', true);
+    $apRoPending = $apRoStore->createRequest(2, 'sw2', 10, 'alice', 'CHG-201');
+    chmod($apRoDir, 0555);
+    $roC1 = $apRoStore->consumeIfApproved($apRoReq['id'], 1, 10, true, 'CHG-200');
+    $roC2 = $apRoStore->consumeIfApproved($apRoReq['id'], 1, 10, true, 'CHG-200');
+    $roDecide = $apRoStore->decide($apRoPending['id'], 99, 'admin', false);
+    chmod($apRoDir, 0755);
+    itOk($roC1 === false && $roC2 === false && ($roDecide['ok'] ?? true) === false && ! empty($roDecide['storage_error']),
+        'v0.31.1 1.2: ChangeApprovalStore fails closed on read-only folder (no double-consume, returns storage_error)');
+
+    file_put_contents($apFile311, '{corrupt json');
+    $corruptThrew = false;
+    try {
+        $apStore311->listAll();
+    } catch (\RuntimeException) {
+        $corruptThrew = true;
+    }
+    itOk($corruptThrew && file_get_contents($apFile311) === '{corrupt json',
+        'v0.31.1 1.2: ChangeApprovalStore refuses corrupt JSON without overwriting file');
+
+    $savedUtf8Tail = $snapStore302->save([
+        'device_id' => 10, 'hostname' => 'sw1', 'os' => 'ios',
+        'label' => 'UTF-8 tail test', 'tag' => 'other', 'uid' => 1, 'user' => 'u',
+        'text' => str_repeat('更', 100000),
+    ]);
+    itOk(mb_check_encoding((string) $savedUtf8Tail['text'], 'UTF-8') && strlen((string) $savedUtf8Tail['text']) <= \LibreNMS\Plugins\WebSsh\Services\SnapshotStore::MAX_TEXT_BYTES,
+        'v0.31.1 1.1: SnapshotStore::save() tail-truncates multi-byte UTF-8 without breaking JSON');
+
+    $ctxNotes = \LibreNMS\Plugins\WebSsh\Services\DeviceContext::forDevice((object) ['device_id' => 1, 'notes' => 'a'.str_repeat('ș', 600)]);
+    itOk(json_encode($ctxNotes) !== false && mb_check_encoding($ctxNotes['notes'], 'UTF-8'),
+        'v0.31.1 1.1: DeviceContext::forDevice() truncates multi-byte UTF-8 notes cleanly');
+
+    // ── 31. v0.31.1 1.7: Bulk Runner rejects > 25 devices (422) and returns skipped list ──
+    $tooManyIds = range(1, 30);
+    $rTooMany = callCtrl(fn () => $bulkCtrl->startJob(new Request($admin, [
+        'device_ids' => $tooManyIds, 'command' => 'show version', 'username' => 'ops', 'password' => 'pw',
+    ]), $resolver, $vault, $jumps));
+    itOk($rTooMany['status'] === 422 && str_contains((string) ($rTooMany['payload']['error'] ?? ''), 'You selected 30 devices. The limit is 25.'),
+        'v0.31.1 1.7: Bulk startJob() rejects >25 devices with 422 and exact message');
+
+    $GLOBALS['wssh_http_handler'] = static fn (): HttpClientResponse => new HttpClientResponse(202, ['job_id' => 'j-skip', 'status' => 'running', 'total' => 1, 'completed' => 0, 'results' => []]);
+    $GLOBALS['wssh_devices'][901] = new Device(901, 'disabled-sw', '10.9.9.1', 'ios', 1);
+    $GLOBALS['wssh_devices'][902] = new Device(902, 'ok-sw', '10.9.9.2', 'ios', 0);
+    $rWithSkip = callCtrl(fn () => $bulkCtrl->startJob(new Request($admin, [
+        'device_ids' => [901, 902, 999999], 'command' => 'show version', 'username' => 'ops', 'password' => 'pw',
+    ]), $resolver, $vault, $jumps));
+    $skippedList = $rWithSkip['payload']['skipped'] ?? [];
+    unset($GLOBALS['wssh_devices'][901], $GLOBALS['wssh_devices'][902]);
+    $GLOBALS['wssh_http_handler'] = $savedHandler;
+    itOk($rWithSkip['status'] === 202 && count($skippedList) === 2
+        && count(array_filter($skippedList, static fn ($s): bool => (int) $s['device_id'] === 901 && $s['reason'] === 'disabled')) === 1
+        && count(array_filter($skippedList, static fn ($s): bool => (int) $s['device_id'] === 999999 && $s['hostname'] === '')) === 1,
+        'v0.31.1 1.7: Bulk startJob() reports skipped disabled/missing devices without leaking invisible hostnames');
+
+    // ── 32. v0.31.1 1.8: HostKeyController::scan() pins personal jump host IP for both connection and scope ──
+    $GLOBALS['wssh_cfg']['webssh.allow_user_jump_hosts'] = true;
+    \LibreNMS\Plugins\WebSsh\Services\JumpHostStore::setDnsResolver(static fn (string $h): array => $h === 'bastion.example.test' ? ['10.20.30.99'] : []);
+    $savedUserJump = $jumps->store($admin, ['name' => 'MyBastion', 'host' => 'bastion.example.test', 'port' => 22]);
+    $capturedScanPayload = null;
+    $GLOBALS['wssh_http_handler'] = static function (string $m, string $u, array $body = []) use (&$capturedScanPayload): HttpClientResponse {
+        $capturedScanPayload = $body;
+
+        return new HttpClientResponse(200, ['ok' => true, 'fingerprint' => 'SHA256:abc', 'fingerprints' => ['SHA256:abc'], 'entry' => ['host' => '10.0.0.5']]);
+    };
+    $hkCtrl311 = new \LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshHostKeyController();
+    $rScanPinned = callCtrl(fn () => $hkCtrl311->scan(new Request($admin, [
+        'host' => '10.0.0.5', 'port' => 22, 'scope' => $savedUserJump['id'],
+        'jump_username' => 'juser', 'jump_password' => 'jpass',
+    ])));
+    \LibreNMS\Plugins\WebSsh\Services\JumpHostStore::setDnsResolver(null);
+    $GLOBALS['wssh_http_handler'] = $savedHandler;
+    itOk($rScanPinned['status'] === 200
+        && ($capturedScanPayload['scope'] ?? '') === '10.20.30.99:22'
+        && ($capturedScanPayload['jump']['host'] ?? '') === '10.20.30.99',
+        'v0.31.1 1.8: HostKeyController::scan() pins personal jump host IP for both connection and scope');
+
+    // ── 33. v0.31.1 1.10.7: CredentialBroker distinguishes 404 (not found) from unreachable / HTTP error ──
+    $GLOBALS['wssh_cfg']['webssh.credential_provider'] = 'vault';
+    $GLOBALS['wssh_cfg']['webssh.vault_addr'] = 'http://vault.test:8200';
+    $GLOBALS['wssh_cfg']['webssh.vault_token'] = 'secret-vault-token';
+    $broker311 = new \LibreNMS\Plugins\WebSsh\Services\CredentialBroker();
+    $GLOBALS['wssh_http_handler'] = static fn (): HttpClientResponse => new HttpClientResponse(404, ['errors' => []]);
+    $res404 = $broker311->resolve($normalDev, $admin);
+    $GLOBALS['wssh_http_handler'] = static fn (): HttpClientResponse => new HttpClientResponse(503, ['errors' => ['sealed-body-secret']]);
+    $GLOBALS['wssh_logs'] = [];
+    $threw503 = false;
+    try {
+        $broker311->resolve($normalDev, $admin);
+    } catch (\RuntimeException $e) {
+        $threw503 = str_contains($e->getMessage(), 'HTTP 503');
+    }
+    $logDump = json_encode($GLOBALS['wssh_logs']);
+    $GLOBALS['wssh_cfg']['webssh.credential_provider'] = 'none';
+    $GLOBALS['wssh_http_handler'] = $savedHandler;
+    itOk($res404 === null && $threw503 && ! str_contains((string) $logDump, 'sealed-body-secret') && ! str_contains((string) $logDump, 'secret-vault-token'),
+        'v0.31.1 1.10.7: CredentialBroker returns null on 404, throws on 503, and never logs response body or token');
+
+    // ── 34. v0.31.1 1.9: Quick Connect blocks sensitive devices reached via secondary IPv4 or IPv6 interface address ──
+    $savedDevs19 = $GLOBALS['wssh_devices'];
+    $GLOBALS['wssh_devices'][950] = new Device(
+        950, 'core-multi-ip', '10.60.0.1', 'ios', 0, '',
+        [(object) ['id' => 5, 'name' => 'Core-Prod']], [],
+        ['10.60.0.2', '10.60.1.254'],
+        ['2001:db8:cafe::1']
+    );
+    $GLOBALS['wssh_devices'][951] = new Device(
+        951, 'access-multi-ip', '10.61.0.1', 'ios', 0, '',
+        [], [],
+        ['10.61.0.2'],
+        ['2001:db8:beef::1']
+    );
+    $adhocStore->save(['enabled' => true, 'allowed_cidrs' => '10.0.0.0/8, 2001:db8::/32', 'allowed_ports' => '22', 'allowed_roles' => 'admin,operator', 'require_reason' => false]);
+    $rAltV4 = callCtrl(fn () => $wsCtrl->adhocTicket(new Request($admin, ['host' => '10.60.1.254', 'port' => 22]), $adhocStore, $jumps, $vault));
+    $rAltV6 = callCtrl(fn () => $wsCtrl->adhocTicket(new Request($admin, ['host' => '2001:0db8:cafe:0000:0000:0000:0000:0001', 'port' => 22]), $adhocStore, $jumps, $vault));
+    $rAltOk = callCtrl(fn () => $wsCtrl->adhocTicket(new Request($admin, ['host' => '10.61.0.2', 'port' => 22]), $adhocStore, $jumps, $vault));
+    $GLOBALS['wssh_device_query_throw'] = true;
+    $rAltErr = callCtrl(fn () => $wsCtrl->adhocTicket(new Request($admin, ['host' => '10.61.0.2', 'port' => 22]), $adhocStore, $jumps, $vault));
+    $GLOBALS['wssh_device_query_throw'] = false;
+    $GLOBALS['wssh_devices'] = $savedDevs19;
+    $adhocStore->save(['enabled' => true, 'allowed_cidrs' => '10.0.0.0/8', 'allowed_ports' => '22', 'allowed_roles' => 'admin,operator', 'require_reason' => false]);
+    itOk($rAltV4['status'] === 403 && ! empty($rAltV4['payload']['sensitive_device'])
+        && $rAltV6['status'] === 403 && ! empty($rAltV6['payload']['sensitive_device'])
+        && $rAltOk['status'] === 200
+        && $rAltErr['status'] === 503,
+        'v0.31.1 1.9: Quick Connect blocks secondary IPv4 and IPv6 addresses of sensitive devices, allows non-sensitive, and fails closed on DB error');
 
     // Cleanup temp directory.
     foreach (glob($tmpBase.'/*/*') ?: [] as $f) { @unlink($f); }

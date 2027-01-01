@@ -36,9 +36,9 @@ final class TicketSigner
             'typ' => 'ssh',
             'jti' => bin2hex(random_bytes(16)),
             'uid' => (int) $claims['uid'],
-            'user' => substr(trim($claims['user']), 0, 128),
+            'user' => TextLimit::bytes(trim($claims['user']), 128),
             'device_id' => (int) $claims['device_id'],
-            'hostname' => substr(trim($claims['hostname']), 0, 255),
+            'hostname' => TextLimit::bytes(trim($claims['hostname']), 255),
             'host' => trim($claims['host']),
             'port' => (int) $claims['port'],
             'legacy' => (bool) $claims['legacy'],
@@ -66,7 +66,7 @@ final class TicketSigner
         if (isset($claims['reason']) && is_string($claims['reason'])) {
             $r = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', $claims['reason']));
             if ($r !== '') {
-                $payload['reason'] = substr($r, 0, 120);
+                $payload['reason'] = TextLimit::bytes($r, 120);
             }
         }
 
@@ -79,7 +79,7 @@ final class TicketSigner
         if (isset($claims['init_command']) && is_string($claims['init_command'])) {
             $ic = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', $claims['init_command']));
             if ($ic !== '') {
-                $payload['init_command'] = substr($ic, 0, 128);
+                $payload['init_command'] = TextLimit::bytes($ic, 128);
             }
         }
         if (isset($claims['abilities']) && is_array($claims['abilities'])) {
@@ -91,19 +91,25 @@ final class TicketSigner
             ];
         }
         if (isset($claims['cmd_policy']) && is_array($claims['cmd_policy'])) {
-            $pol = ['role' => substr(trim((string) ($claims['cmd_policy']['role'] ?? '')), 0, 64)];
+            $pol = ['role' => TextLimit::bytes(trim((string) ($claims['cmd_policy']['role'] ?? '')), 64)];
             if (isset($claims['cmd_policy']['allow']) && is_string($claims['cmd_policy']['allow']) && $claims['cmd_policy']['allow'] !== '') {
-                $pol['allow'] = substr($claims['cmd_policy']['allow'], 0, 256);
+                if (strlen($claims['cmd_policy']['allow']) > 256) {
+                    throw new InvalidArgumentException('Command policy allow pattern exceeds 256 bytes.');
+                }
+                $pol['allow'] = $claims['cmd_policy']['allow'];
             }
             if (isset($claims['cmd_policy']['deny']) && is_string($claims['cmd_policy']['deny']) && $claims['cmd_policy']['deny'] !== '') {
-                $pol['deny'] = substr($claims['cmd_policy']['deny'], 0, 256);
+                if (strlen($claims['cmd_policy']['deny']) > 256) {
+                    throw new InvalidArgumentException('Command policy deny pattern exceeds 256 bytes.');
+                }
+                $pol['deny'] = $claims['cmd_policy']['deny'];
             }
             if (isset($pol['allow']) || isset($pol['deny'])) {
                 $payload['cmd_policy'] = $pol;
             }
         }
         if (isset($claims['cred_ref']) && is_string($claims['cred_ref']) && trim($claims['cred_ref']) !== '') {
-            $payload['cred_ref'] = substr(trim($claims['cred_ref']), 0, 128);
+            $payload['cred_ref'] = TextLimit::bytes(trim($claims['cred_ref']), 128);
         }
         if (! empty($claims['brokered'])) {
             $payload['brokered'] = true;
@@ -111,7 +117,7 @@ final class TicketSigner
         if (isset($claims['broker_username']) && is_string($claims['broker_username'])) {
             $bu = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', $claims['broker_username']));
             if ($bu !== '') {
-                $payload['broker_username'] = substr($bu, 0, 128);
+                $payload['broker_username'] = TextLimit::bytes($bu, 128);
             }
         }
         if (! empty($claims['break_glass'])) {
@@ -154,7 +160,7 @@ final class TicketSigner
             'mode' => 'watch',
             'jti' => bin2hex(random_bytes(16)),
             'uid' => $uid,
-            'user' => substr(trim($user), 0, 128),
+            'user' => TextLimit::bytes(trim($user), 128),
             'watch_session_id' => $watchSessionId,
             'iat' => $now,
             'exp' => $exp,
@@ -199,10 +205,10 @@ final class TicketSigner
             'mode' => 'share_invite',
             'jti' => bin2hex(random_bytes(12)),
             'owner_uid' => $ownerUid,
-            'owner_user' => substr(trim($ownerUser), 0, 128),
+            'owner_user' => TextLimit::bytes(trim($ownerUser), 128),
             'session_id' => $sessionId,
             'device_id' => $deviceId,
-            'hostname' => substr(trim($hostname), 0, 255),
+            'hostname' => TextLimit::bytes(trim($hostname), 255),
             'access' => $mode,
             'iat' => $now,
             'exp' => $exp,
@@ -250,7 +256,7 @@ final class TicketSigner
             'mode' => 'collab',
             'jti' => bin2hex(random_bytes(16)),
             'uid' => $uid,
-            'user' => substr(trim($user), 0, 128),
+            'user' => TextLimit::bytes(trim($user), 128),
             'collab_session_id' => $sessionId,
             'access' => $mode,
             'invite_iat' => $inviteIat > 0 ? $inviteIat : $now,
@@ -258,12 +264,18 @@ final class TicketSigner
             'exp' => $exp,
         ];
         if (is_array($cmdPolicy)) {
-            $pol = ['role' => substr(trim((string) ($cmdPolicy['role'] ?? '')), 0, 64)];
+            $pol = ['role' => TextLimit::bytes(trim((string) ($cmdPolicy['role'] ?? '')), 64)];
             if (isset($cmdPolicy['allow']) && $cmdPolicy['allow'] !== '') {
-                $pol['allow'] = substr($cmdPolicy['allow'], 0, 256);
+                if (strlen($cmdPolicy['allow']) > 256) {
+                    throw new InvalidArgumentException('Command policy allow pattern exceeds 256 bytes.');
+                }
+                $pol['allow'] = $cmdPolicy['allow'];
             }
             if (isset($cmdPolicy['deny']) && $cmdPolicy['deny'] !== '') {
-                $pol['deny'] = substr($cmdPolicy['deny'], 0, 256);
+                if (strlen($cmdPolicy['deny']) > 256) {
+                    throw new InvalidArgumentException('Command policy deny pattern exceeds 256 bytes.');
+                }
+                $pol['deny'] = $cmdPolicy['deny'];
             }
             if (isset($pol['allow']) || isset($pol['deny'])) {
                 $payload['cmd_policy'] = $pol;

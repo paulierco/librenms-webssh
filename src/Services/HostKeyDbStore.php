@@ -46,16 +46,16 @@ final class HostKeyDbStore
             }
             try {
                 WebSshHostKey::query()->updateOrCreate(
-                    ['lookup_key' => substr($key, 0, 320)],
+                    ['lookup_key' => TextLimit::bytes($key, 320)],
                     [
-                        'host' => substr((string) ($row['host'] ?? $key), 0, 255),
+                        'host' => TextLimit::bytes((string) ($row['host'] ?? $key), 255),
                         'port' => max(1, min(65535, (int) ($row['port'] ?? 22))),
-                        'scope' => substr((string) ($row['scope'] ?? ''), 0, 255),
-                        'fingerprint' => substr((string) ($row['fingerprint'] ?? ''), 0, 128),
-                        'previous_fingerprint' => isset($row['previous_fingerprint']) ? substr((string) $row['previous_fingerprint'], 0, 128) : null,
-                        'pending_fingerprint' => isset($row['pending_fingerprint']) ? substr((string) $row['pending_fingerprint'], 0, 128) : null,
-                        'status' => substr((string) ($row['status'] ?? 'verified'), 0, 24),
-                        'approved_by' => isset($row['approved_by']) ? substr((string) $row['approved_by'], 0, 128) : null,
+                        'scope' => TextLimit::bytes((string) ($row['scope'] ?? ''), 255),
+                        'fingerprint' => TextLimit::bytes((string) ($row['fingerprint'] ?? ''), 128),
+                        'previous_fingerprint' => isset($row['previous_fingerprint']) ? TextLimit::bytes((string) $row['previous_fingerprint'], 128) : null,
+                        'pending_fingerprint' => isset($row['pending_fingerprint']) ? TextLimit::bytes((string) $row['pending_fingerprint'], 128) : null,
+                        'status' => TextLimit::bytes((string) ($row['status'] ?? 'verified'), 24),
+                        'approved_by' => isset($row['approved_by']) ? TextLimit::bytes((string) $row['approved_by'], 128) : null,
                         'first_seen_at' => isset($row['first_seen']) ? date('Y-m-d H:i:s', strtotime((string) $row['first_seen']) ?: time()) : null,
                         'last_seen_at' => isset($row['last_seen']) ? date('Y-m-d H:i:s', strtotime((string) $row['last_seen']) ?: time()) : null,
                         'history_json' => is_array($row['history'] ?? null) ? $row['history'] : [],

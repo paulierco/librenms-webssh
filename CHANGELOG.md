@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.31.1
+
+> **Node.js 20 is no longer supported.** Upgrade to Node.js 22 or 24 before updating the proxy.
+
+- Fixed long text with non-English letters breaking tickets, snapshots, device notes, and wiping saved approvals.
+- Fixed approvals being reused when the storage folder is read-only or damaged; storage errors now fail closed with HTTP 503.
+- Fixed saved jump hosts being deleted during temporary DNS failures; DNS checks now run on save and on connect.
+- Fixed one-time code (MFA/OTP) prompts timing out after 15 seconds; the prompt now has its own 60-second timer, shows remaining seconds, and closes the session on expiry instead of sending empty answers.
+- Added 30-second WebSocket pings and TCP keepalive on target and jump sockets to drop dead connections.
+- Updated `ws` to `>=8.23.4` to fix four denial-of-service vulnerabilities, raised `engines.node` to `>=22`, added PHP 8.5 and Node 24 to CI, fixed PHP 8.5 `fputcsv()` deprecation, and added Dependabot.
+- Bulk Runner now rejects more than 25 selected devices with HTTP 422, reports skipped devices, and returns 422 for invalid snapshot labels or empty output.
+- Host key scans through a personal jump host now pin and scope by the jump host's IP address to match connections.
+- Quick Connect now checks all LibreNMS-known IPv4 and IPv6 addresses of sensitive devices before allowing a connection.
+- Fixed proxy startup through a symlink, returned HTTP 413 for oversized internal request bodies, removed unused `/internal/exec`, unified asset cache-busting versions, disconnected slow collaborators, capped finished bulk job memory at 64 MB, and distinguished credential provider reachability errors from missing credentials.
+
 ## v0.31.0
 
 > **Action needed:** the package is now called `paulierco/librenms-webssh`. Follow [Upgrade from 0.30 or earlier](docs/INSTALL.md#upgrade-from-030-or-earlier).

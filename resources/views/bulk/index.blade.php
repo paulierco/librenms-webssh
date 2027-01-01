@@ -141,7 +141,7 @@
     </div>
 </div>
 
-<script src="{{ route('webssh.asset', ['file' => 'webssh-common.js']) }}?v=0.30.1"></script>
+<script src="{{ route('webssh.asset', ['file' => 'webssh-common.js', 'v' => \LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion()]) }}"></script>
 <script>
 (function () {
     'use strict';
@@ -172,7 +172,19 @@
     const esc = WSSH.escHtml;
     function updateCount() {
         const checked = root.querySelectorAll('.wssh-bulk-cb:checked');
-        if (selCountEl) selCountEl.textContent = String(checked.length);
+        const count = checked.length;
+        if (selCountEl) selCountEl.textContent = String(count);
+        const runBtn = document.getElementById('wssh-bulk-run-btn');
+        if (runBtn) runBtn.disabled = count > maxDevices;
+        if (errEl) {
+            if (count > maxDevices) {
+                errEl.textContent = 'You selected ' + count + ' devices. The limit is ' + maxDevices + '.';
+                errEl.hidden = false;
+            } else if (errEl.textContent.startsWith('You selected ') && errEl.textContent.includes('The limit is ')) {
+                errEl.hidden = true;
+                errEl.textContent = '';
+            }
+        }
     }
 
     authSel?.addEventListener('change', () => {
@@ -212,15 +224,21 @@
             const resp = await fetch(groupBaseUrl + '/' + encodeURIComponent(gid), { headers: { 'Accept': 'application/json' } });
             if (resp.ok) {
                 const data = await resp.json();
-                for (const dev of (data.devices || [])) {
+                const list = data.devices || [];
+                let added = 0;
+                for (const dev of list) {
                     if (selected >= maxDevices) break;
                     const cb = ensureDeviceCheckbox(dev);
                     if (cb && !cb.checked) {
                         cb.checked = true;
                         selected += 1;
+                        added += 1;
                     }
                 }
                 updateCount();
+                if (statusEl && list.length > maxDevices) {
+                    statusEl.textContent = 'Selected ' + Math.min(added, maxDevices) + ' of ' + list.length + ' devices in this group.';
+                }
                 return;
             }
         } catch {}
@@ -400,6 +418,17 @@
             if (!resp.ok || !started.job_id) throw new Error(started.error || 'Failed to start bulk job');
             const myJobId = started.job_id;
             activeJobId = myJobId;
+            if (Array.isArray(started.skipped) && started.skipped.length > 0 && resultsEl) {
+                const skipBox = document.createElement('div');
+                skipBox.className = 'alert alert-warning';
+                skipBox.style.marginBottom = '10px';
+                const items = started.skipped.map((sk) => {
+                    const who = sk.hostname ? esc(sk.hostname) + ' (#' + Number(sk.device_id) + ')' : 'Device #' + Number(sk.device_id);
+                    return who + ': ' + esc(sk.reason || 'skipped');
+                });
+                skipBox.innerHTML = '<strong>Skipped ' + started.skipped.length + ' device(s):</strong> ' + items.join(', ');
+                resultsEl.appendChild(skipBox);
+            }
             if (cancelBtn) cancelBtn.hidden = false;
 
             let retryDelay = 1000;

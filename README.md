@@ -35,7 +35,7 @@ There are two parts: a LibreNMS plugin, and a small proxy service that runs on t
 ## Requirements
 
 - LibreNMS 26.x or newer, with PHP 8.2 or newer
-- Node.js 20 or newer (22 LTS recommended)
+- Node.js 22 or newer (24 LTS recommended)
 - Nginx or Apache, with HTTPS
 - Root access to the LibreNMS server
 
@@ -47,7 +47,7 @@ Add the plugin as the `librenms` user, from `/opt/librenms`:
 
 ```bash
 ./scripts/composer_wrapper.php config --global repositories.librenms-webssh '{"type":"vcs","url":"https://github.com/paulierco/librenms-webssh.git","no-api":true}'
-./lnms plugin:add paulierco/librenms-webssh 0.31.0
+./lnms plugin:add paulierco/librenms-webssh 0.31.1
 php artisan config:clear && php artisan view:clear && php artisan route:clear
 ```
 
@@ -70,7 +70,7 @@ See [SECURITY.md](SECURITY.md) for details and for how to report a vulnerability
 
 ## How it's built
 
-Much of the code was written with AI assistants (Claude and Gemini) and directed by the maintainer. Every change runs through automated tests on PHP 8.2 to 8.4 and Node.js 20 and 22. The full history, including the bugs found and fixed, is public.
+Much of the code was written with AI assistants (Claude and Gemini) and directed by the maintainer. Every change runs through automated tests on PHP 8.2 to 8.5 and Node.js 22 and 24. The full history, including the bugs found and fixed, is public.
 
 ## Documentation
 
