@@ -1,6 +1,6 @@
 # Configuration
 
-You only need `WEBSSH_SECRET` and `WEBSSH_ALLOWED_ORIGIN` to start. Everything on this page is optional.
+You only need `WEBSSH_SECRET` and `WEBSSH_ALLOWED_ORIGIN` to start. Everything on this page is optional. To learn how to use the pages, see the [user guide](USER_GUIDE.md).
 
 - [Where settings go](#where-settings-go)
 - [Who can use it](#who-can-use-it)
@@ -48,7 +48,7 @@ WEBSSH_ALLOWED_ROLES=admin,netops
 WEBSSH_ABILITY_ROLES='{"sftp":"admin","bulk":"admin"}'
 ```
 
-Use `"none"` to turn a feature off for everyone. If the JSON is invalid, all access is denied. **My Settings** shows the permissions that apply to you.
+Use `"none"` to turn a feature off for everyone. If the JSON is invalid, all access is denied. **Settings → Permissions** shows what applies to you.
 
 | Feature | Name | Default |
 |---|---|---|
@@ -105,7 +105,7 @@ A host key proves that you're talking to the right device. By default, WebSSH tr
 |---|---|---|---|
 | `WEBSSH_STRICT_HOSTKEY` | Proxy | `false` | Refuse new keys until an admin approves them |
 
-Admins approve, reject or scan keys under **Session History → Host Keys**.
+Admins approve, reject or scan keys on the **Host keys** page.
 
 ## Jump hosts
 
@@ -114,7 +114,7 @@ Use a jump host when LibreNMS can't reach a device directly.
 | Setting | File | Default | Purpose |
 |---|---|---|---|
 | `WEBSSH_JUMP_HOSTS` | LibreNMS | none | Jump hosts available to everyone |
-| `WEBSSH_ALLOW_USER_JUMP_HOSTS` | LibreNMS | `false` | Let users add their own in My Settings |
+| `WEBSSH_ALLOW_USER_JUMP_HOSTS` | LibreNMS | `false` | Let users add their own in Settings |
 | `WEBSSH_JUMP_ALLOWED_CIDRS` | LibreNMS | any | Networks allowed for users' own jump hosts |
 
 ```dotenv
@@ -125,7 +125,7 @@ With `auto_subnets`, the jump host is selected automatically for devices in thos
 
 ## SSH keys and stored credentials
 
-Users can save SSH private keys in My Settings. The keys are encrypted and are never sent back to the browser in readable form. Passwords and key passphrases are not saved.
+Users can save SSH private keys in **Settings → SSH keys**. The keys are encrypted and are never sent back to the browser in readable form. Passwords and key passphrases are not saved.
 
 | Setting | File | Default | Purpose |
 |---|---|---|---|
@@ -171,7 +171,7 @@ Recordings can contain confidential data. WebSSH removes common passwords and SN
 
 ### Hide secrets in recordings and snapshots
 
-Admins can turn this on or off from **Settings → Recordings** without restarting the proxy.
+Admins can turn this on or off from **Settings → Recording and privacy** without restarting the proxy.
 
 - **On by default.** Known passwords, SNMP communities and keys are replaced with `[REDACTED]` before they are saved in recordings and snapshots.
 - **The live terminal always shows everything.** This setting only affects saved files.
@@ -250,9 +250,11 @@ Admins are not affected unless you add an `admin` rule.
 
 Devices are tried one at a time until a login works, then the rest run together. If a login fails first, the job stops so that a wrong password doesn't lock your account.
 
+A job can have up to 25 devices, and keeps up to 256 KB of output per device.
+
 ## Quick Connect
 
-Quick Connect opens SSH sessions to addresses that are not in LibreNMS. It is off by default. Admins turn it on in **My Settings**, where they must also choose the allowed networks. The settings below, in the LibreNMS file, are only used until the form is saved for the first time.
+Quick Connect opens SSH sessions to addresses that are not in LibreNMS. It is off by default. Admins turn it on in **Settings → Quick Connect**, where they must also choose the allowed networks. The settings below, in the LibreNMS file, are only used until the form is saved for the first time.
 
 | Setting | Default | Purpose |
 |---|---|---|

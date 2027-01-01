@@ -12,7 +12,7 @@ If the first one doesn't show `"ok":true`, the proxy isn't running and the log w
 | Log message | What to do |
 |---|---|
 | `Failed to determine user credentials` or `status=217/USER` | The user `librenms-webssh` doesn't exist. Follow [Upgrade from 0.28 or earlier](INSTALL.md#upgrade-from-028-or-earlier). |
-| `Cannot find module` or `Cannot find package` | Run step 2 of [Upgrade](INSTALL.md#upgrade) again. |
+| `Cannot find module` or `Cannot find package` | Run step 3 of [Upgrade](INSTALL.md#upgrade) again. |
 | `EADDRINUSE` | Another program uses port 8765. Often it's an old copy of the proxy. |
 
 ## The SSH tab is missing
@@ -48,7 +48,7 @@ curl -i -N --http1.1 --max-time 5 \
 | Message | What to do |
 |---|---|
 | Legacy algorithms, or "no matching key exchange" | [Allow legacy algorithms](CONFIGURATION.md#older-devices) for that device type. |
-| Host key changed | Check that the device was really replaced or reset. An admin can then approve the key under **Session History → Host Keys**. |
+| Host key changed | Check that the device was really replaced or reset. An admin can then approve the key on the **Host keys** page. |
 | Unknown host key | [Strict host keys](CONFIGURATION.md#host-keys) are on. An admin must approve the key first. |
 | Host key database is unreadable | Run `sudo chown -R librenms-webssh:librenms-webssh /var/log/librenms-webssh`, then restart the proxy. |
 
@@ -56,8 +56,14 @@ curl -i -N --http1.1 --max-time 5 \
 
 - **"Untrusted SSH host key":** connect to the device once from its SSH tab, or have an admin approve the key.
 - **"Aborted remaining devices":** the login failed, so the job stopped to avoid locking your account.
-- **"Completed (unverified)":** the command was sent, but the device didn't report whether it succeeded. Read the output.
-- **"Incomplete":** the device prompt didn't return in time. Increase `WEBSSH_BULK_TIMEOUT` (30 seconds at most).
+- **"Timed out":** the device didn't finish in time. Increase `WEBSSH_BULK_TIMEOUT` (30 seconds at most). The command may still have run, so check the device before you retry.
+- **"Output cut off":** the output was larger than 256 KB. Use a more specific command, or open the device directly.
+
+## "The plugin is version X, but the proxy is version Y"
+
+The proxy is a separate program, so it has to be updated too. Run step 3 of [Upgrade](INSTALL.md#upgrade) with `sudo`, from your own administrator account.
+
+"Operation not permitted" or "Permission denied" during that step means that you ran the commands without `sudo`. Nothing was changed, so just run them again with `sudo`.
 
 ## Session history is empty
 
