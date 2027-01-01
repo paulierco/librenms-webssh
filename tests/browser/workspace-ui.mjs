@@ -626,11 +626,14 @@ async function main() {
         }
         await cdp.snap(shotName);
         await cdp.pressKey('Escape', 'Escape', 0);
+        await cdp.waitFor(`document.getElementById('wssh-ws-more-menu').hidden`, 1000);
+        await cdp.evalJs(`document.getElementById('wssh-ws-tabs-menu-btn').scrollIntoView({ block: 'center' });`);
         await cdp.evalJs(`document.getElementById('wssh-ws-tabs-menu-btn').click();`);
-        await cdp.waitFor(`!document.getElementById('wssh-ws-tabs-menu').hidden`, 1000);
+        await cdp.waitFor(`!document.getElementById('wssh-ws-tabs-menu').hidden`, 2000);
         const tb = await cdp.evalJs(`(() => { const r = document.getElementById('wssh-ws-tabs-menu').getBoundingClientRect(); return { vw: window.innerWidth, vh: window.innerHeight, left: r.left, right: r.right, top: r.top, bottom: r.bottom }; })()`);
         assert.ok(tb.left >= 0 && tb.right <= tb.vw && tb.top >= 0 && tb.bottom <= tb.vh, `Tabs menu out of bounds at ${w}x${h}: ${JSON.stringify(tb)}`);
         await cdp.pressKey('Escape', 'Escape', 0);
+        await cdp.waitFor(`document.getElementById('wssh-ws-tabs-menu').hidden`, 1000);
       });
     }
 
