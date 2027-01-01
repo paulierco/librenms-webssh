@@ -394,22 +394,22 @@
                                 <span>More</span> <i class="fa fa-caret-down"></i>
                             </button>
                             <div class="wssh-menu" id="wssh-ws-more-menu" role="menu" hidden>
-                                <button type="button" class="wssh-menu-item" role="menuitem" id="wssh-ws-sftp-btn" data-wssh-menu-close>
+                                <button type="button" class="wssh-menu-item" role="menuitem" id="wssh-ws-sftp-btn" data-wssh-menu-close data-wssh-menu-focus="self">
                                     <i class="fa fa-folder-open-o"></i> <span>Files</span>
                                 </button>
                                 @if(!isset($canShare) || !empty($canShare))
-                                    <button type="button" class="wssh-menu-item" role="menuitem" id="wssh-ws-share-btn" data-wssh-menu-close>
+                                    <button type="button" class="wssh-menu-item" role="menuitem" id="wssh-ws-share-btn" data-wssh-menu-close data-wssh-menu-focus="self">
                                         <i class="fa fa-share-alt"></i> <span>Share session</span>
                                     </button>
                                 @endif
                                 <div class="wssh-menu-sep" role="separator"></div>
-                                <button type="button" class="wssh-menu-item" role="menuitem" id="wssh-ws-diff-btn" data-wssh-menu-close>
+                                <button type="button" class="wssh-menu-item" role="menuitem" id="wssh-ws-diff-btn" data-wssh-menu-close data-wssh-menu-focus="self">
                                     <i class="fa fa-columns"></i> <span>Compare snapshots</span>
                                 </button>
-                                <button type="button" class="wssh-menu-item" role="menuitem" id="wssh-ws-saved-snaps-btn" data-wssh-menu-close>
+                                <button type="button" class="wssh-menu-item" role="menuitem" id="wssh-ws-saved-snaps-btn" data-wssh-menu-close data-wssh-menu-focus="self">
                                     <i class="fa fa-camera-retro"></i> <span>Saved snapshots</span>
                                 </button>
-                                <button type="button" class="wssh-menu-item" role="menuitem" id="wssh-ws-history-btn" data-wssh-menu-close>
+                                <button type="button" class="wssh-menu-item" role="menuitem" id="wssh-ws-history-btn" data-wssh-menu-close data-wssh-menu-focus="self">
                                     <i class="fa fa-history"></i> <span>Command history</span>
                                 </button>
                                 <button type="button" class="wssh-menu-item" role="menuitem" id="wssh-ws-bookmark-btn" data-wssh-menu-close>
@@ -440,10 +440,10 @@
                                     <i class="fa fa-download"></i> <span>Download log</span>
                                 </button>
                                 <div class="wssh-menu-sep" role="separator"></div>
-                                <a href="#" class="wssh-menu-item" role="menuitem" id="wssh-ws-open-device-link" data-wssh-menu-close hidden>
+                                <a href="#" class="wssh-menu-item" role="menuitem" id="wssh-ws-open-device-link" data-wssh-menu-close data-wssh-menu-focus="self" hidden>
                                     <i class="fa fa-desktop"></i> <span>Open device page</span>
                                 </a>
-                                <button type="button" class="wssh-menu-item" role="menuitem" id="wssh-ws-popout-btn" data-wssh-menu-close>
+                                <button type="button" class="wssh-menu-item" role="menuitem" id="wssh-ws-popout-btn" data-wssh-menu-close data-wssh-menu-focus="self">
                                     <i class="fa fa-external-link"></i> <span>Open in new window</span>
                                 </button>
                             </div>
@@ -1075,7 +1075,25 @@
             syncUi();
         });
 
+        term.attachCustomKeyEventHandler((e) => {
+            if (e.type !== 'keydown') return true;
+            if (WSUI.isAnyOverlayOpen()) return false;
+            const mod = e.ctrlKey || e.metaKey;
+            const key = String(e.key || '').toLowerCase();
+            if (mod && !e.shiftKey && !e.altKey && key === 'f') return false;
+            if (mod && e.shiftKey && !e.altKey && key === 'h') return false;
+            return true;
+        });
+
         term.onData((data) => {
+            // Always send automatic terminal replies (e.g. RouterOS ESC[6n -> ESC[row;colR)
+            // ONLY to the queried terminal, never to broadcast targets and never blocked by menus.
+            if (WSUI.isAutoTerminalReply(data)) {
+                if (session.state === 'connected' && session.ws && session.ws.readyState === WebSocket.OPEN) {
+                    session.ws.send(JSON.stringify({ type: 'input', data }));
+                }
+                return;
+            }
             if (WSUI.isAnyOverlayOpen()) {
                 return;
             }
@@ -1966,6 +1984,7 @@
     document.getElementById('wssh-ws-disconnect-all').addEventListener('click', () => {
         const count = sessions.filter(s => s.state === 'connected' || s.state === 'connecting').length;
         if (count === 0) return;
+        if (!window.confirm('Disconnect all ' + count + ' session' + (count === 1 ? '' : 's') + '?')) return;
         sessions.forEach(disconnectSession);
         syncUi();
         showToast('Disconnected ' + count + ' session' + (count === 1 ? '' : 's'));
@@ -2172,6 +2191,7 @@
         if (shareResultEl) shareResultEl.hidden = true;
         if (shareUrlInput) shareUrlInput.value = '';
         shareModal.hidden = false;
+        requestAnimationFrame(() => (shareRoBtn || document.getElementById('wssh-ws-share-close'))?.focus());
     });
     document.getElementById('wssh-ws-share-cancel')?.addEventListener('click', closeShareModal);
     document.getElementById('wssh-ws-share-close')?.addEventListener('click', closeShareModal);
@@ -2388,12 +2408,14 @@
         await loadSavedSnapshotsForOpenDevices();
         renderDiffModal();
         diffModal.hidden = false;
+        requestAnimationFrame(() => document.getElementById('wssh-ws-diff-left')?.focus());
     });
     document.getElementById('wssh-ws-saved-snaps-btn')?.addEventListener('click', async () => {
         if (sessions.length < 1 && snapshots.length < 1) { showToast('Open a device tab first.'); return; }
         await loadSavedSnapshotsForOpenDevices();
         renderDiffModal();
         diffModal.hidden = false;
+        requestAnimationFrame(() => document.getElementById('wssh-ws-diff-left')?.focus());
     });
     document.getElementById('wssh-ws-diff-export')?.addEventListener('click', () => {
         if (!lastDiffReport) return;
@@ -2522,7 +2544,10 @@
     }
     document.getElementById('wssh-ws-history-btn').addEventListener('click', () => {
         histBar.hidden = !histBar.hidden;
-        if (!histBar.hidden) { renderCommandHistory(); histFilter.focus(); }
+        if (!histBar.hidden) {
+            renderCommandHistory();
+            requestAnimationFrame(() => histFilter.focus());
+        }
     });
     document.getElementById('wssh-ws-history-close').addEventListener('click', () => { histBar.hidden = true; });
     histFilter.addEventListener('input', renderCommandHistory);
@@ -2657,7 +2682,21 @@
             const data = await res.json();
             return Array.isArray(data.devices) ? data.devices : [];
         },
-        onOpenDevice: (dev) => openDeviceTab(dev, true),
+        onOpenDevice: (dev) => {
+            const s = openDeviceTab(dev, true);
+            if (s && s.state !== 'connected' && s.state !== 'connecting') {
+                requestAnimationFrame(() => {
+                    const userEl = document.getElementById('wssh-ws-user');
+                    const passEl = document.getElementById('wssh-ws-pass');
+                    const authEl = document.getElementById('wssh-ws-auth');
+                    if (authEl && authEl.value === 'password' && userEl && userEl.value.trim() && passEl && !passEl.hidden) {
+                        passEl.focus();
+                    } else if (userEl) {
+                        userEl.focus();
+                    }
+                });
+            }
+        },
     });
 
     document.getElementById('wssh-ws-quick-open-btn')?.addEventListener('click', () => {
@@ -2694,23 +2733,38 @@
         }
         if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'h' && getActive()) {
             e.preventDefault();
+            e.stopPropagation();
             histBar.hidden = !histBar.hidden;
-            if (!histBar.hidden) { renderCommandHistory(); histFilter.focus(); }
+            if (!histBar.hidden) { renderCommandHistory(); requestAnimationFrame(() => histFilter.focus()); }
             return;
         }
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && getActive()) {
+        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f' && getActive()) {
             e.preventDefault();
+            e.stopPropagation();
             searchBar.hidden = false;
-            findInput.focus();
+            requestAnimationFrame(() => findInput.focus());
         }
     }, true);
+
+    // Block paste and IME text entry into terminals while an overlay menu or Quick open is open.
+    ['paste', 'beforeinput', 'compositionend'].forEach((evtName) => {
+        document.addEventListener(evtName, (e) => {
+            if (WSUI.isAnyOverlayOpen() && WSUI.isTerminalFocused(e.target)) {
+                e.preventDefault();
+                e.stopPropagation();
+            }
+        }, true);
+    });
 
     // SFTP bindings
     document.getElementById('wssh-ws-sftp-btn').addEventListener('click', () => {
         const s = getActive();
         if (!s || s.state !== 'connected') return;
         sftpDrawer.hidden = !sftpDrawer.hidden;
-        if (!sftpDrawer.hidden) requestSftpList(s, s.sftpPath || '.');
+        if (!sftpDrawer.hidden) {
+            requestSftpList(s, s.sftpPath || '.');
+            requestAnimationFrame(() => document.getElementById('wssh-ws-sftp-path')?.focus());
+        }
         requestAnimationFrame(fitVisiblePanes);
     });
     document.getElementById('wssh-ws-sftp-close').addEventListener('click', () => { sftpDrawer.hidden = true; requestAnimationFrame(fitVisiblePanes); });

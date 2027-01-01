@@ -81,3 +81,17 @@ jobs:
           npx eslint src test
           node ../scripts/lint-inline-js.mjs
           npm test
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install proxy dev dependencies
+        working-directory: proxy
+        run: npm ci
+      - name: Run real headless Chrome browser tests against real proxy and SSH servers
+        run: node tests/browser/workspace-ui.mjs

@@ -115,7 +115,7 @@
 
 /* ---- Menus & Quick Open modal (4.2, 4.3) ------------------------------------ */
 .wssh-menu-wrap { position:relative; display:inline-flex; }
-.wssh-menu { position:absolute; top:calc(100% + 4px); right:0; min-width:220px; max-width:calc(100vw - 24px); background:var(--wssh-card); color:var(--wssh-ink); border:1px solid var(--wssh-border); border-radius:var(--wssh-radius); box-shadow:0 12px 32px rgba(0,0,0,.22); padding:5px; z-index:100002; display:flex; flex-direction:column; gap:1px; }
+.wssh-menu { position:fixed; top:0; left:0; min-width:220px; max-width:calc(100vw - 16px); max-height:calc(100vh - 16px); overflow-y:auto; background:var(--wssh-card); color:var(--wssh-ink); border:1px solid var(--wssh-border); border-radius:var(--wssh-radius); box-shadow:0 12px 32px rgba(0,0,0,.22); padding:5px; z-index:100020; display:flex; flex-direction:column; gap:1px; }
 .wssh-menu[hidden] { display:none !important; }
 .wssh-menu-item { display:flex; align-items:center; gap:8px; width:100%; text-align:left; background:transparent; color:var(--wssh-ink); border:0; border-radius:var(--wssh-radius-sm); padding:6px 10px; font-size:12px; cursor:pointer; text-decoration:none; line-height:1.35; }
 .wssh-menu-item:hover, .wssh-menu-item:focus-visible { background:var(--wssh-hover); color:var(--wssh-ink); text-decoration:none; outline:none; }

@@ -2,11 +2,15 @@
 
 ## v0.34.0
 
-- Added one shared navigation bar across Workspace, Bulk Runner, History, Approvals, Host keys, and Settings, with the waiting approvals count for admins.
-- Simplified the Workspace toolbar: Playbooks, Snapshot, Find, More, and Disconnect stay visible while secondary actions move into the keyboard-accessible More menu, layout (1, 2, 4) and full screen sit next to the tabs, saved workspaces live in the left panel, and Disconnect all / Close all sit in the Tabs menu.
-- Moved Broadcast to the bottom bar labeled "Type in all visible terminals" and matched the strong border and "Receiving input" label strictly to the visible connected terminals that receive input.
-- Added Quick open (Ctrl+K when no terminal has focus, plus a visible button) to switch tabs, open saved workspaces, run actions, or search devices without sending keys to devices while open.
-- Limited database CSV exports to stop once the export limit plus a 1-hour clock-change margin is collected, keeping memory flat on large tables.
+- Added one shared menu across all WebSSH pages, with waiting approvals count for admins.
+- Simplified the Workspace toolbar so secondary actions sit in a keyboard-friendly More menu.
+- Moved layout choices and full screen beside the tabs, and Disconnect all / Close all into the tabs menu with confirmation.
+- Moved saved workspaces into the left panel.
+- Moved Broadcast to the bottom bar and highlighted only the visible terminals receiving input.
+- Added Quick open (Ctrl+K outside terminals) to jump to tabs, workspaces, actions, or devices.
+- Fixed Ctrl+F and Ctrl+Shift+H so they no longer send bytes to open terminals, while Ctrl+K still reaches the device.
+- Kept automatic terminal replies working while menus are open, only on the terminal that was queried.
+- Limited database CSV exports so memory stays flat on large history tables.
 
 ## v0.33.0
 
