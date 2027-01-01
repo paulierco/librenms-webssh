@@ -897,6 +897,186 @@ final class AuditLogReader
         return $fallback;
     }
 
+    /**
+     * Collect full deduplicated session details and chronological timeline from BOTH
+     * the database and all log files (streaming line-by-line, checking session ID as text
+     * before JSON decoding so memory stays flat even on 50,000+ record logs).
+     *
+     * Returns null if the session does not exist OR the viewer is not allowed to see it.
+     *
+     * @return array{session:array<string,mixed>,timeline:list<array<string,mixed>>,truncated:bool}|null
+     */
+    public function findSessionDetails(string $sessionId, ?object $viewer): ?array
+    {
+        if (! preg_match('/\A[a-f0-9-]{16,64}\z/i', $sessionId)) {
+            return null;
+        }
+
+        $maxTimeline = 200;
+        $seen = [];
+        $events = [];
+        $primary = null;
+        $startFallback = null;
+        $truncated = false;
+        $approvalIds = [];
+
+        $addEvent = static function (array $entry) use (&$seen, &$events, &$primary, &$startFallback, &$truncated, &$approvalIds, $sessionId, $maxTimeline): void {
+            $clean = AuditDbStore::stripSensitive($entry);
+            $evt = (string) ($clean['event'] ?? '');
+            $aid = isset($clean['approval_id']) && is_string($clean['approval_id']) ? trim($clean['approval_id']) : '';
+            $isSessionMatch = (string) ($clean['session_id'] ?? '') === $sessionId;
+            $isApprovalMatch = $aid !== '' && isset($approvalIds[$aid]) && str_starts_with($evt, 'approval_');
+            if (! $isSessionMatch && ! $isApprovalMatch) {
+                return;
+            }
+            $key = AuditDbStore::dedupKey($clean);
+            $bin = substr(hash('sha256', $key, true), 0, 16);
+            if (isset($seen[$bin])) {
+                return;
+            }
+            $seen[$bin] = true;
+
+            if ($isSessionMatch) {
+                if ($evt === '' || $evt === 'session_end') {
+                    $primary = $clean;
+                } elseif ($evt === 'session_start' && $startFallback === null) {
+                    $startFallback = $clean;
+                }
+                if ($aid !== '' && preg_match('/\A[a-f0-9]{16,64}\z/i', $aid) === 1) {
+                    $approvalIds[$aid] = true;
+                }
+            }
+
+            if (count($events) < $maxTimeline) {
+                $events[] = ['ts' => self::eventTimelineTimestamp($clean), 'key' => $key, 'entry' => $clean];
+            } else {
+                $truncated = true;
+            }
+        };
+
+        // 1. Database events first (if table is available and using default audit dir).
+        $dbEnabled = ($this->auditDir === null && AuditDbStore::isAvailable());
+        $dbApprovalIds = [];
+        if ($dbEnabled) {
+            foreach (AuditDbStore::findSessionTimeline($sessionId) as $dbEvt) {
+                $addEvent($dbEvt);
+            }
+            $dbApprovalIds = $approvalIds;
+        }
+
+        // 2. Stream all current and rotated log files line-by-line (plain text substring check before JSON decode).
+        $dummyBytes = 0;
+        $dummyRecs = 0;
+        $dummySkipped = false;
+        foreach ($this->listAuditFiles() as $file) {
+            $gen = str_ends_with($file, '.gz')
+                ? $this->streamGzFile($file, null, $dummyBytes, $dummyRecs, $dummySkipped, null)
+                : $this->streamPlainFileReverse($file, null, $dummyBytes, $dummyRecs, $dummySkipped, null);
+            foreach ($gen as $line) {
+                $hit = str_contains($line, $sessionId);
+                if (! $hit && $approvalIds !== []) {
+                    foreach (array_keys($approvalIds) as $aid) {
+                        if (str_contains($line, $aid)) {
+                            $hit = true;
+                            break;
+                        }
+                    }
+                }
+                if (! $hit) {
+                    continue;
+                }
+                $entry = json_decode($line, true);
+                if (is_array($entry)) {
+                    $addEvent($entry);
+                }
+            }
+        }
+
+        // 3. If file records revealed approval IDs not yet queried from DB (e.g. session events only in file,
+        //    approval events only in DB), fetch those linked approval events from DB too.
+        if ($dbEnabled && $approvalIds !== []) {
+            $missingAids = array_values(array_diff(array_keys($approvalIds), array_keys($dbApprovalIds)));
+            if ($missingAids !== []) {
+                foreach (AuditDbStore::findApprovalEvents($missingAids) as $appEvt) {
+                    $addEvent($appEvt);
+                }
+            }
+        }
+
+        $session = $primary ?? $startFallback;
+        if ($session === null) {
+            return null;
+        }
+        if (! AccessGuard::isAdmin($viewer) && ! AccessGuard::canViewSession($viewer, $session)) {
+            return null;
+        }
+
+        $session['has_cast'] = ! empty($session['has_cast']) && $this->recordingExists($sessionId, 'cast');
+        $session['has_transcript'] = ! empty($session['has_transcript']) && $this->recordingExists($sessionId, 'log');
+
+        // Ensure session_start and session_end are always present in the returned slice even if truncated at 200.
+        if ($truncated) {
+            $ensureEdges = [];
+            if ($startFallback !== null) {
+                $ensureEdges[] = ['ts' => self::eventTimelineTimestamp($startFallback), 'key' => AuditDbStore::dedupKey($startFallback), 'entry' => $startFallback];
+            }
+            if ($primary !== null) {
+                $ensureEdges[] = ['ts' => self::eventTimelineTimestamp($primary), 'key' => AuditDbStore::dedupKey($primary), 'entry' => $primary];
+            }
+            $presentKeys = [];
+            foreach ($events as $item) {
+                $presentKeys[$item['key']] = true;
+            }
+            foreach ($ensureEdges as $edge) {
+                if (! isset($presentKeys[$edge['key']])) {
+                    $events[] = $edge;
+                    $presentKeys[$edge['key']] = true;
+                }
+            }
+            usort($events, static fn (array $a, array $b): int => ($a['ts'] <=> $b['ts']) ?: strcmp($a['key'], $b['key']));
+            if (count($events) > $maxTimeline) {
+                // Trim middle events first so session_start and session_end stay in the 200-event window.
+                $edgeKeys = array_flip(array_map(static fn (array $e): string => $e['key'], $ensureEdges));
+                $kept = [];
+                foreach ($events as $item) {
+                    if (isset($edgeKeys[$item['key']])) {
+                        $kept[] = $item;
+                    }
+                }
+                foreach ($events as $item) {
+                    if (count($kept) >= $maxTimeline) {
+                        break;
+                    }
+                    if (! isset($edgeKeys[$item['key']])) {
+                        $kept[] = $item;
+                    }
+                }
+                $events = $kept;
+                usort($events, static fn (array $a, array $b): int => ($a['ts'] <=> $b['ts']) ?: strcmp($a['key'], $b['key']));
+            }
+        } else {
+            usort($events, static fn (array $a, array $b): int => ($a['ts'] <=> $b['ts']) ?: strcmp($a['key'], $b['key']));
+        }
+
+        return [
+            'session' => $session,
+            'timeline' => array_map(static fn (array $x): array => $x['entry'], $events),
+            'truncated' => $truncated,
+        ];
+    }
+
+    /** @param array<string, mixed> $entry */
+    private static function eventTimelineTimestamp(array $entry): int
+    {
+        $evt = (string) ($entry['event'] ?? '');
+        if ($evt === 'session_end' && ! empty($entry['ended_at'])) {
+            return strtotime((string) $entry['ended_at']) ?: 0;
+        }
+        $raw = (string) ($entry['at'] ?? $entry['started_at'] ?? $entry['ended_at'] ?? '');
+
+        return $raw !== '' ? (strtotime($raw) ?: 0) : 0;
+    }
+
     /** Check whether a session's transcript (.log) or recording (.cast) file exists on disk. */
     public function recordingExists(string $sessionId, string $ext): bool
     {
