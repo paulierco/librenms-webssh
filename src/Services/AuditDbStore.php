@@ -460,44 +460,88 @@ final class AuditDbStore
     }
 
     /**
-     * Yield compact index tuples (ts, key, id) for matching DB rows in keyset batches
-     * without assuming occurred_at order matches UTC started_at order (e.g. DST fall-back hour).
+     * Yield compact index tuples (ts, key, id) for matching DB rows newest-first (occurred_at DESC, id DESC)
+     * and stop early once $maxRows unique matching rows have been collected plus a 1-hour margin for
+     * clock changes (DST fall-back hour), matching fetchCandidates().
      *
      * @param array<string, mixed> $filters
      * @return \Generator<int, array{ts:int,key:string,id:int}>
      */
-    public static function iterateFilteredIndex(array $filters, ?object $viewer): \Generator
+    public static function iterateFilteredIndex(array $filters, ?object $viewer, int $maxRows = 50000, ?bool &$truncated = null): \Generator
     {
         if (! self::isAvailable()) {
             return;
         }
-        $lastId = 0;
+        $limit = max(1, $maxRows);
+        $cursor = null;
         $batchSize = 500;
+        $seen = [];
+        $minHeap = new \SplMinHeap();
+        $truncated = false;
         while (true) {
-            $q = WebSshAuditEvent::query()->orderBy('id');
+            $q = WebSshAuditEvent::query()->orderByDesc('occurred_at')->orderByDesc('id');
             self::applySqlFilters($q, $filters, $viewer);
-            if ($lastId > 0) {
-                $q->where('id', '>', $lastId);
+            if ($cursor !== null) {
+                $q->where(static function ($sub) use ($cursor): void {
+                    $sub->where('occurred_at', '<', $cursor['occurred_at'])
+                        ->orWhere(static function ($tie) use ($cursor): void {
+                            $tie->where('occurred_at', '=', $cursor['occurred_at'])
+                                ->where('id', '<', $cursor['id']);
+                        });
+                });
             }
             $rawModels = $q->limit($batchSize)->get();
             $models = is_array($rawModels) ? $rawModels : $rawModels->all();
             if ($models === []) {
                 break;
             }
-            $prevLastId = $lastId;
+            $prevCursor = $cursor;
             foreach ($models as $model) {
                 $id = isset($model->id) ? (int) $model->id : 0;
                 if ($id <= 0) {
                     continue;
                 }
-                $lastId = $id;
+                if (isset($model->occurred_at)) {
+                    $cursor = ['occurred_at' => (string) $model->occurred_at, 'id' => $id];
+                }
                 $entry = is_array($model->payload) ? $model->payload : $model->toArray();
+                $key = self::dedupKey($entry);
+                $bin = substr(hash('sha256', $key, true), 0, 16);
+                if (isset($seen[$bin])) {
+                    continue;
+                }
+                if (! AuditLogReader::matchesFilters($entry, $filters, $viewer)) {
+                    continue;
+                }
+                $seen[$bin] = true;
                 $tsRaw = (string) ($entry['started_at'] ?? $entry['at'] ?? '');
                 $ts = $tsRaw !== '' ? (strtotime($tsRaw) ?: 0) : 0;
-                yield ['ts' => $ts, 'key' => self::dedupKey($entry), 'id' => $id];
+
+                if ($minHeap->count() < $limit) {
+                    $minHeap->insert($ts);
+                    yield ['ts' => $ts, 'key' => $key, 'id' => $id];
+                } else {
+                    $truncated = true;
+                    $worstTs = (int) $minHeap->top();
+                    if ($ts >= $worstTs - 3600) {
+                        if ($ts > $worstTs) {
+                            $minHeap->extract();
+                            $minHeap->insert($ts);
+                        }
+                        yield ['ts' => $ts, 'key' => $key, 'id' => $id];
+                    }
+                }
             }
-            if (count($models) < $batchSize || $lastId === $prevLastId) {
+            if (count($models) < $batchSize || $cursor === $prevCursor) {
                 break;
+            }
+            if ($minHeap->count() >= $limit) {
+                $worstTs = (int) $minHeap->top();
+                $dbCursorTs = strtotime($cursor['occurred_at']) ?: 0;
+                if ($dbCursorTs < $worstTs - 3600) {
+                    $truncated = true;
+                    break;
+                }
             }
         }
     }
