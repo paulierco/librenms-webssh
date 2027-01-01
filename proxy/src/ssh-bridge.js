@@ -482,13 +482,18 @@ export function attachSshBridge(ws, ticket, options) {
   let status = 'disconnected';
   let bytesIn = 0;
   let bytesOut = 0;
+  let currentCols = 120;
+  let currentRows = 32;
+  let killedBy = '';
+  let killedByUid = 0;
   let idleTimer = null;
   let maxSessionTimer = null;
   let backpressureTimer = null;
   let pendingKiFinish = null;
   let pendingKiTimer = null;
   let kiAutoAnswered = false;
-  let transcript = { write() {}, close() {}, recorded: false, hasCast: false };
+  let transcript = { write() {}, resize() {}, close() {}, recorded: false, hasCast: false, truncated: false, castTruncated: false };
+  const activeSftpTransfers = new Set();
   const compiledCmdPolicy = compileCommandPolicy(ticket.cmd_policy);
   if (compiledCmdPolicy && compiledCmdPolicy.invalid) {
     sendJson(ws, { type: 'error', message: `Session refused (fail-closed): ${compiledCmdPolicy.error || 'invalid command policy'}` });
@@ -528,7 +533,7 @@ export function attachSshBridge(ws, ticket, options) {
   };
 
   const notifyWatchers = () => {
-    const users = Array.from(new Set(watchers.values())).filter(Boolean);
+    const users = Array.from(new Set(Array.from(watchers.values()).map((w) => w.user))).filter(Boolean);
     sendJson(ws, { type: 'watchers', count: watchers.size, users });
   };
 
@@ -562,6 +567,7 @@ export function attachSshBridge(ws, ticket, options) {
     recentOutput = (recentOutput + str).slice(-16384);
     for (const w of Array.from(watchers.keys())) {
       if (w.readyState !== 1) continue;
+      const watcherEntry = watchers.get(w);
       if (w.bufferedAmount <= MAX_WATCHER_BUFFERED) {
         watcherDropCounts.set(w, 0);
         sendJson(w, { type: 'output', data: str });
@@ -571,6 +577,7 @@ export function attachSshBridge(ws, ticket, options) {
         if (drops >= 20 || w.bufferedAmount > MAX_WATCHER_BUFFERED * 8) {
           watchers.delete(w);
           watcherDropCounts.delete(w);
+          watcherEntry?.end?.('slow_watcher');
           try {
             sendJson(w, { type: 'error', message: 'Disconnected: watcher connection too slow.' });
             w.close(1008, 'slow_watcher');
@@ -718,6 +725,10 @@ export function attachSshBridge(ws, ticket, options) {
     try { curStream?.end(); } catch {}
     try { curSsh?.end(); curSsh?.destroy?.(); } catch {}
     try { curJump?.end(); curJump?.destroy?.(); } catch {}
+    for (const transfer of Array.from(activeSftpTransfers)) {
+      try { transfer.interrupt(); } catch {}
+    }
+    activeSftpTransfers.clear();
     let txFlushPromise = Promise.resolve();
     try {
       const maybeP = transcript.close();
@@ -725,7 +736,8 @@ export function attachSshBridge(ws, ticket, options) {
     } catch {}
     cleanupPromise = txFlushPromise;
     try {
-      for (const w of watchers.keys()) {
+      for (const [w, wInfo] of Array.from(watchers.entries())) {
+        try { wInfo?.end?.('session_ended'); } catch {}
         sendJson(w, { type: 'closed', message: 'Watched SSH session ended.' });
         try { w.close(); } catch {}
       }
@@ -763,8 +775,13 @@ export function attachSshBridge(ws, ticket, options) {
       reason: reasonLabel,
       cred_ref: ticket.cred_ref || null,
       break_glass: Boolean(ticket.break_glass),
+      approval_id: ticket.approval_id || null,
+      approver: ticket.approver || null,
       auth_method: authMethod,
+      ssh_authenticated: Boolean(sessionReady),
       status,
+      killed_by: status === 'admin_killed' && killedBy ? killedBy : null,
+      killed_by_uid: status === 'admin_killed' && killedByUid ? killedByUid : null,
       started_at: startedAt,
       ended_at: new Date(endedMs).toISOString(),
       duration_s: Math.max(0, Math.round((endedMs - startedMs) / 1000)),
@@ -772,6 +789,8 @@ export function attachSshBridge(ws, ticket, options) {
       bytes_out: bytesOut,
       has_transcript: transcript.recorded,
       has_cast: Boolean(transcript.hasCast),
+      transcript_truncated: Boolean(transcript.truncated),
+      cast_truncated: Boolean(transcript.castTruncated),
     });
     return cleanupPromise;
   };
@@ -791,13 +810,19 @@ export function attachSshBridge(ws, ticket, options) {
       reason: reasonLabel,
       cred_ref: ticket.cred_ref || null,
       break_glass: Boolean(ticket.break_glass),
+      approval_id: ticket.approval_id || null,
+      approver: ticket.approver || null,
       auth_method: authMethod,
       status,
+      cols: currentCols,
+      rows: currentRows,
       started_at: startedAt,
       duration_s: Math.max(0, Math.round((Date.now() - startedMs) / 1000)),
     }),
-    kill: (message) => {
+    kill: (message, meta = {}) => {
       status = 'admin_killed';
+      if (meta && typeof meta.killedBy === 'string' && meta.killedBy) killedBy = meta.killedBy;
+      if (meta && Number(meta.killedByUid) > 0) killedByUid = Number(meta.killedByUid);
       sendJson(ws, { type: 'closed', message: message || 'Disconnected by administrator.' });
       return cleanup();
     },
@@ -806,8 +831,42 @@ export function attachSshBridge(ws, ticket, options) {
       sendJson(ws, { type: 'closed', message: message || 'Proxy shutting down.' });
       return cleanup();
     },
-    addWatcher: (watcherWs, watcherUser = 'admin') => {
-      watchers.set(watcherWs, String(watcherUser || 'admin'));
+    addWatcher: (watcherWs, watcherUser = 'admin', watcherUid = 0) => {
+      const wUser = String(watcherUser || 'admin');
+      const wUid = Number(watcherUid || 0);
+      let watchEnded = false;
+      const endWatch = (reason = 'watcher_closed') => {
+        if (watchEnded) return;
+        watchEnded = true;
+        options.audit?.record({
+          event: 'watch_end',
+          session_id: sessionId,
+          uid: ticket.uid,
+          user: ticket.user,
+          watcher_uid: wUid,
+          watcher_user: wUser,
+          device_id: ticket.device_id,
+          hostname: ticket.hostname,
+          host: ticket.host,
+          port: ticket.port,
+          reason,
+          at: new Date().toISOString(),
+        });
+      };
+      watchers.set(watcherWs, { user: wUser, uid: wUid, end: endWatch });
+      options.audit?.record({
+        event: 'watch_start',
+        session_id: sessionId,
+        uid: ticket.uid,
+        user: ticket.user,
+        watcher_uid: wUid,
+        watcher_user: wUser,
+        device_id: ticket.device_id,
+        hostname: ticket.hostname,
+        host: ticket.host,
+        port: ticket.port,
+        at: new Date().toISOString(),
+      });
       notifyWatchers();
       sendJson(watcherWs, {
         type: 'watching',
@@ -816,12 +875,15 @@ export function attachSshBridge(ws, ticket, options) {
         host: ticket.host,
         port: ticket.port,
         user: ticket.user,
+        cols: currentCols,
+        rows: currentRows,
       });
       if (recentOutput) {
         sendJson(watcherWs, { type: 'output', data: recentOutput });
       }
       const remove = () => {
         if (watchers.delete(watcherWs)) {
+          endWatch('watcher_closed');
           notifyWatchers();
         }
       };
@@ -980,6 +1042,8 @@ export function attachSshBridge(ws, ticket, options) {
 
       const cols = clampDim(msg.cols, 120, 20, 400);
       const rows = clampDim(msg.rows, 32, 5, 160);
+      currentCols = cols;
+      currentRows = rows;
 
       const trustNewHostKey = Boolean(msg.trustNewHostKey) && Boolean(ticket.allow_trust_new_hostkey);
       let hostKeyVerificationError = null;
@@ -1104,6 +1168,8 @@ export function attachSshBridge(ws, ticket, options) {
           reason: reasonLabel,
           cred_ref: ticket.cred_ref || null,
           break_glass: Boolean(ticket.break_glass),
+          approval_id: ticket.approval_id || null,
+          approver: ticket.approver || null,
           auth_method: authMethod,
           started_at: startedAt,
           at: new Date().toISOString(),
@@ -1513,6 +1579,8 @@ export function attachSshBridge(ws, ticket, options) {
         port: ticket.port,
         owner: ticket.user,
         access: entry.access,
+        cols: currentCols,
+        rows: currentRows,
       });
       if (recentOutput) {
         sendJson(pending.ws, { type: 'output', data: recentOutput });
@@ -1660,6 +1728,17 @@ export function attachSshBridge(ws, ticket, options) {
       const cols = clampDim(msg.cols, 120, 20, 400);
       const rows = clampDim(msg.rows, 32, 5, 160);
       stream.setWindow(rows, cols, 0, 0);
+      if (cols !== currentCols || rows !== currentRows) {
+        currentCols = cols;
+        currentRows = rows;
+        transcript.resize?.(cols, rows);
+        for (const w of watchers.keys()) {
+          if (w.readyState === 1) sendJson(w, { type: 'resize', cols, rows });
+        }
+        for (const cw of collaborators.keys()) {
+          if (cw.readyState === 1) sendJson(cw, { type: 'resize', cols, rows });
+        }
+      }
       resetIdle();
     } else if (msg.type === 'ping') {
       sendJson(ws, { type: 'pong' });
@@ -1701,41 +1780,59 @@ export function attachSshBridge(ws, ticket, options) {
       });
     } else if (msg.type === 'sftp_download' && typeof msg.path === 'string') {
       const filePath = msg.path.trim();
+      const chunks = [];
+      let total = 0;
+      let aborted = false;
+      const finishDownload = (ok, size, errText = null) => {
+        if (aborted) return false;
+        aborted = true;
+        activeSftpTransfers.delete(dlTracker);
+        options.audit?.record({
+          event: 'sftp_download',
+          session_id: sessionId,
+          uid: ticket.uid,
+          user: ticket.user,
+          ssh_user: sshUser || null,
+          device_id: ticket.device_id,
+          hostname: ticket.hostname,
+          host: ticket.host,
+          port: ticket.port,
+          path: filePath,
+          size,
+          ok,
+          ...(errText ? { error: errText } : {}),
+          at: new Date().toISOString(),
+        });
+        return true;
+      };
+      const dlTracker = {
+        interrupt: () => {
+          finishDownload(false, total, 'interrupted');
+        },
+      };
+      activeSftpTransfers.add(dlTracker);
       ensureSftp((err, sftp) => {
-        if (closed) return;
+        if (closed || aborted) {
+          activeSftpTransfers.delete(dlTracker);
+          return;
+        }
         if (err) {
+          finishDownload(false, 0, String(err.message || 'sftp_unavailable').slice(0, 200));
           sendJson(ws, { type: 'sftp_error', message: `SFTP unavailable: ${err.message}` });
           return;
         }
         sftp.stat(filePath, (stErr, stats) => {
-          if (closed) return;
+          if (closed || aborted) return;
           if (stErr) {
+            finishDownload(false, 0, String(stErr.message || 'stat_error').slice(0, 200));
             sendJson(ws, { type: 'sftp_error', message: `Cannot stat ${filePath}: ${stErr.message}` });
             return;
           }
           if (stats.size > MAX_SFTP_BYTES) {
-            options.audit?.record({
-              event: 'sftp_download',
-              session_id: sessionId,
-              uid: ticket.uid,
-              user: ticket.user,
-              ssh_user: sshUser || null,
-              device_id: ticket.device_id,
-              hostname: ticket.hostname,
-              host: ticket.host,
-              port: ticket.port,
-              path: filePath,
-              size: Number(stats.size || 0),
-              ok: false,
-              error: 'exceeds_limit',
-              at: new Date().toISOString(),
-            });
+            finishDownload(false, Number(stats.size || 0), 'exceeds_limit');
             sendJson(ws, { type: 'sftp_error', message: 'File exceeds 10 MB SFTP download limit.' });
             return;
           }
-          const chunks = [];
-          let total = 0;
-          let aborted = false;
           const rs = sftp.createReadStream(filePath);
           rs.on('data', (chunk) => {
             if (aborted || closed) {
@@ -1744,24 +1841,8 @@ export function attachSshBridge(ws, ticket, options) {
             }
             total += chunk.length;
             if (total > MAX_SFTP_BYTES) {
-              aborted = true;
               try { rs.destroy(); } catch {}
-              options.audit?.record({
-                event: 'sftp_download',
-                session_id: sessionId,
-                uid: ticket.uid,
-                user: ticket.user,
-                ssh_user: sshUser || null,
-                device_id: ticket.device_id,
-                hostname: ticket.hostname,
-                host: ticket.host,
-                port: ticket.port,
-                path: filePath,
-                size: total,
-                ok: false,
-                error: 'exceeds_limit',
-                at: new Date().toISOString(),
-              });
+              finishDownload(false, total, 'exceeds_limit');
               sendJson(ws, { type: 'sftp_error', message: 'File exceeded 10 MB SFTP download limit during transfer.' });
               return;
             }
@@ -1769,44 +1850,14 @@ export function attachSshBridge(ws, ticket, options) {
           });
           rs.on('error', (rErr) => {
             if (aborted || closed) return;
-            aborted = true;
-            options.audit?.record({
-              event: 'sftp_download',
-              session_id: sessionId,
-              uid: ticket.uid,
-              user: ticket.user,
-              ssh_user: sshUser || null,
-              device_id: ticket.device_id,
-              hostname: ticket.hostname,
-              host: ticket.host,
-              port: ticket.port,
-              path: filePath,
-              size: total,
-              ok: false,
-              error: String(rErr.message || 'read_error').slice(0, 200),
-              at: new Date().toISOString(),
-            });
+            finishDownload(false, total, String(rErr.message || 'read_error').slice(0, 200));
             sendJson(ws, { type: 'sftp_error', message: `Download failed: ${rErr.message}` });
           });
           rs.on('end', () => {
             if (aborted || closed) return;
             const filename = filePath.split('/').filter(Boolean).pop() || 'download.bin';
             const dataBuf = Buffer.concat(chunks);
-            options.audit?.record({
-              event: 'sftp_download',
-              session_id: sessionId,
-              uid: ticket.uid,
-              user: ticket.user,
-              ssh_user: sshUser || null,
-              device_id: ticket.device_id,
-              hostname: ticket.hostname,
-              host: ticket.host,
-              port: ticket.port,
-              path: filePath,
-              size: dataBuf.length,
-              ok: true,
-              at: new Date().toISOString(),
-            });
+            finishDownload(true, dataBuf.length);
             sendJson(ws, {
               type: 'sftp_file',
               path: filePath,
@@ -1846,57 +1897,73 @@ export function attachSshBridge(ws, ticket, options) {
         sendJson(ws, { type: 'sftp_error', message: 'File exceeds 10 MB SFTP upload limit.' });
         return;
       }
+      let uploadDone = false;
+      let uploadBytesSent = 0;
+      const finishUpload = (ok, size, errText = null) => {
+        if (uploadDone) return false;
+        uploadDone = true;
+        activeSftpTransfers.delete(ulTracker);
+        options.audit?.record({
+          event: 'sftp_upload',
+          session_id: sessionId,
+          uid: ticket.uid,
+          user: ticket.user,
+          ssh_user: sshUser || null,
+          device_id: ticket.device_id,
+          hostname: ticket.hostname,
+          host: ticket.host,
+          port: ticket.port,
+          path: filePath,
+          size,
+          ok,
+          ...(errText ? { error: errText } : {}),
+          at: new Date().toISOString(),
+        });
+        return true;
+      };
+      const ulTracker = {
+        interrupt: () => {
+          finishUpload(false, uploadBytesSent, 'interrupted');
+        },
+      };
+      activeSftpTransfers.add(ulTracker);
       ensureSftp((err, sftp) => {
-        if (closed) return;
+        if (closed || uploadDone) {
+          activeSftpTransfers.delete(ulTracker);
+          return;
+        }
         if (err) {
+          finishUpload(false, 0, String(err.message || 'sftp_unavailable').slice(0, 200));
           sendJson(ws, { type: 'sftp_error', message: `SFTP unavailable: ${err.message}` });
           return;
         }
-        let uploadDone = false;
         const wsStream = sftp.createWriteStream(filePath);
         wsStream.on('error', (wErr) => {
           if (uploadDone || closed) return;
-          uploadDone = true;
-          options.audit?.record({
-            event: 'sftp_upload',
-            session_id: sessionId,
-            uid: ticket.uid,
-            user: ticket.user,
-            ssh_user: sshUser || null,
-            device_id: ticket.device_id,
-            hostname: ticket.hostname,
-            host: ticket.host,
-            port: ticket.port,
-            path: filePath,
-            size: buf.length,
-            ok: false,
-            error: String(wErr.message || 'write_error').slice(0, 200),
-            at: new Date().toISOString(),
-          });
+          finishUpload(false, uploadBytesSent || buf.length, String(wErr.message || 'write_error').slice(0, 200));
           sendJson(ws, { type: 'sftp_error', message: `Upload failed: ${wErr.message}` });
         });
         wsStream.on('close', () => {
           if (uploadDone || closed) return;
-          uploadDone = true;
-          options.audit?.record({
-            event: 'sftp_upload',
-            session_id: sessionId,
-            uid: ticket.uid,
-            user: ticket.user,
-            ssh_user: sshUser || null,
-            device_id: ticket.device_id,
-            hostname: ticket.hostname,
-            host: ticket.host,
-            port: ticket.port,
-            path: filePath,
-            size: buf.length,
-            ok: true,
-            at: new Date().toISOString(),
-          });
+          finishUpload(true, buf.length);
           sendJson(ws, { type: 'sftp_uploaded', path: filePath, size: buf.length });
           resetIdle();
         });
-        wsStream.end(buf);
+        const CHUNK = 32 * 1024;
+        let offset = 0;
+        const pumpUpload = () => {
+          while (!uploadDone && !closed && offset < buf.length) {
+            const slice = buf.subarray(offset, Math.min(buf.length, offset + CHUNK));
+            offset += slice.length;
+            uploadBytesSent = offset;
+            if (!wsStream.write(slice)) {
+              wsStream.once('drain', pumpUpload);
+              return;
+            }
+          }
+          if (!uploadDone && !closed) wsStream.end();
+        };
+        pumpUpload();
       });
       }
     }

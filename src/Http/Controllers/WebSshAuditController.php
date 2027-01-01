@@ -29,34 +29,80 @@ final class WebSshAuditController
             403
         );
 
-        $filter = trim((string) $request->query('q', ''));
-        $eventFilter = strtolower(trim((string) $request->query('event', 'sessions')));
-        if (! in_array($eventFilter, AuditLogReader::EVENT_FILTERS, true)) {
-            $eventFilter = 'sessions';
-        }
-        $rows = $reader->recent(null, 150, $request->user(), $eventFilter);
-        if ($filter !== '') {
-            $needle = strtolower($filter);
-            $rows = array_values(array_filter($rows, static function (array $row) use ($needle): bool {
-                return str_contains(strtolower((string) ($row['hostname'] ?? '')), $needle)
-                    || str_contains(strtolower((string) ($row['host'] ?? '')), $needle)
-                    || str_contains(strtolower((string) ($row['user'] ?? '')), $needle)
-                    || str_contains(strtolower((string) ($row['ssh_user'] ?? '')), $needle)
-                    || str_contains(strtolower((string) ($row['reason'] ?? '')), $needle)
-                    || str_contains(strtolower((string) ($row['command'] ?? '')), $needle)
-                    || str_contains(strtolower((string) ($row['path'] ?? '')), $needle)
-                    || str_contains(strtolower((string) ($row['event'] ?? '')), $needle);
-            }));
+        $filters = $this->readHistoryFilters($request);
+        $result = $reader->queryFiltered($filters, $request->user());
+        $retentionDays = max(0, (int) config('webssh.audit_retention_days', 0));
+        $cutoffTs = $retentionDays > 0 ? (time() - $retentionDays * 86400) : 0;
+        $rows = [];
+        foreach ($result['rows'] as $row) {
+            $sid = (string) ($row['session_id'] ?? '');
+            $hadCast = ! empty($row['has_cast']) && $sid !== '';
+            $hadLog = ! empty($row['has_transcript']) && $sid !== '';
+            if ($hadCast || $hadLog) {
+                $castOk = $hadCast && $reader->recordingExists($sid, 'cast');
+                $logOk = $hadLog && $reader->recordingExists($sid, 'log');
+                $row['has_cast'] = $castOk;
+                $row['has_transcript'] = $logOk;
+                $rowTs = strtotime((string) ($row['ended_at'] ?? $row['started_at'] ?? $row['at'] ?? '')) ?: 0;
+                if (! $castOk && ! $logOk && $retentionDays > 0 && $rowTs > 0 && $rowTs < $cutoffTs) {
+                    $row['recording_deleted_days'] = $retentionDays;
+                }
+            }
+            $rows[] = $row;
         }
 
         return view('webssh::audit.index', [
             'rows' => $rows,
-            'search' => $filter,
-            'eventFilter' => $eventFilter,
+            'search' => $filters['q'],
+            'eventFilter' => $filters['event'],
+            'userFilter' => $filters['user'],
+            'deviceFilter' => $filters['device'],
+            'fromFilter' => $filters['from'],
+            'toFilter' => $filters['to'],
+            'problemsOnly' => $filters['problems'],
+            'hasOlder' => $result['has_older'],
+            'hasNewer' => $result['has_newer'],
+            'nextCursor' => $result['next_cursor'],
+            'prevCursor' => $result['prev_cursor'],
+            'truncated' => $result['truncated'],
+            'source' => $result['source'],
+            'retentionDays' => $retentionDays,
             'isAdmin' => AccessGuard::isAdmin($request->user()),
             'canWatch' => WebSshPolicy::allows($request->user(), 'watch'),
             'canKill' => WebSshPolicy::allows($request->user(), 'kill'),
         ]);
+    }
+
+    /** @return array{q:string,event:string,user:string,device:string,from:string,to:string,problems:bool,limit:int,cursor:?string,dir:string} */
+    private function readHistoryFilters(Request $request): array
+    {
+        $eventFilter = strtolower(trim((string) $request->query('event', 'sessions')));
+        if (! in_array($eventFilter, AuditLogReader::EVENT_FILTERS, true)) {
+            $eventFilter = 'sessions';
+        }
+        $from = trim((string) $request->query('from', ''));
+        if (preg_match('/\A\d{4}-\d{2}-\d{2}\z/', $from) !== 1) {
+            $from = '';
+        }
+        $to = trim((string) $request->query('to', ''));
+        if (preg_match('/\A\d{4}-\d{2}-\d{2}\z/', $to) !== 1) {
+            $to = '';
+        }
+        $cursor = trim((string) $request->query('cursor', ''));
+        $dir = strtolower(trim((string) $request->query('dir', 'older'))) === 'newer' ? 'newer' : 'older';
+
+        return [
+            'q' => trim((string) $request->query('q', '')),
+            'event' => $eventFilter,
+            'user' => trim((string) $request->query('user', '')),
+            'device' => trim((string) $request->query('device', '')),
+            'from' => $from,
+            'to' => $to,
+            'problems' => filter_var($request->query('problems', ''), FILTER_VALIDATE_BOOLEAN),
+            'limit' => 50,
+            'cursor' => $cursor !== '' ? $cursor : null,
+            'dir' => $dir,
+        ];
     }
 
     public function transcript(string $session, Request $request, AuditLogReader $reader): Response
@@ -213,7 +259,10 @@ final class WebSshAuditController
         try {
             $resp = Http::timeout(3)
                 ->withHeaders(['X-WebSSH-Secret' => $internalToken])
-                ->post($proxyUrl.'/internal/sessions/'.urlencode($session).'/kill');
+                ->post($proxyUrl.'/internal/sessions/'.urlencode($session).'/kill', [
+                    'killed_by' => (string) ($user?->username ?? 'admin'),
+                    'killed_by_uid' => (int) ($user?->user_id ?? $user?->id ?? 0),
+                ]);
 
             return response()->json(['ok' => $resp->ok()], $resp->ok() ? 200 : 404);
         } catch (Throwable) {
@@ -310,7 +359,7 @@ final class WebSshAuditController
         return $device !== null && Gate::allows('view', $device);
     }
 
-    public function exportCsv(Request $request, AuditLogReader $reader): Response
+    public function exportCsv(Request $request, AuditLogReader $reader): mixed
     {
         abort_unless(
             WebSshServiceProvider::isEnabled()
@@ -319,56 +368,71 @@ final class WebSshAuditController
             403
         );
 
-        $filter = trim((string) $request->query('q', ''));
-        $eventFilter = strtolower(trim((string) $request->query('event', 'sessions')));
-        if (! in_array($eventFilter, AuditLogReader::EVENT_FILTERS, true)) {
-            $eventFilter = 'sessions';
-        }
-        $rows = $reader->recent(null, 500, $request->user(), $eventFilter);
-        if ($filter !== '') {
-            $needle = strtolower($filter);
-            $rows = array_values(array_filter($rows, static function (array $row) use ($needle): bool {
-                return str_contains(strtolower((string) ($row['hostname'] ?? '')), $needle)
-                    || str_contains(strtolower((string) ($row['host'] ?? '')), $needle)
-                    || str_contains(strtolower((string) ($row['user'] ?? '')), $needle)
-                    || str_contains(strtolower((string) ($row['ssh_user'] ?? '')), $needle)
-                    || str_contains(strtolower((string) ($row['reason'] ?? '')), $needle)
-                    || str_contains(strtolower((string) ($row['command'] ?? '')), $needle)
-                    || str_contains(strtolower((string) ($row['path'] ?? '')), $needle)
-                    || str_contains(strtolower((string) ($row['event'] ?? '')), $needle);
-            }));
+        $filters = $this->readHistoryFilters($request);
+        $user = $request->user();
+        $maxRows = 50000;
+        $headers = [
+            'Content-Type' => 'text/csv; charset=utf-8',
+            'Content-Disposition' => 'attachment; filename="librenms-webssh-audit-'.gmdate('Y-m-d').'.csv"',
+        ];
+        $writeCsv = static function ($out) use ($reader, $filters, $user, $maxRows): bool {
+            fputcsv($out, ['Event', 'Timestamp (UTC)', 'Ended (UTC)', 'LibreNMS User', 'SSH User', 'Device', 'Target', 'Jump Host', 'Reason / Command / Path', 'Auth', 'Duration (s)', 'Status / OK', 'Session ID', 'Approval ID', 'Approver', 'Killed By'], ',', '"', '');
+            $res = $reader->streamFiltered($filters, $user, static function (array $r) use ($out): void {
+                $evt = (string) ($r['event'] ?? 'session_end');
+                $detail = (string) ($r['reason'] ?? $r['command'] ?? $r['path'] ?? '');
+                $statusVal = isset($r['status']) ? (string) $r['status'] : (isset($r['ok']) ? ($r['ok'] ? 'ok' : 'failed') : '');
+                $actor = (string) ($r['user'] ?? '');
+                if ($actor === '' && (! empty($r['owner_user']) || ! empty($r['collab_user']))) {
+                    $actor = trim(((string) ($r['owner_user'] ?? '')).' -> '.((string) ($r['collab_user'] ?? '')));
+                }
+                fputcsv($out, array_map([self::class, 'csvSafe'], [
+                    $evt,
+                    (string) ($r['started_at'] ?? $r['at'] ?? ''),
+                    (string) ($r['ended_at'] ?? ''),
+                    $actor,
+                    (string) ($r['ssh_user'] ?? ''),
+                    (string) ($r['hostname'] ?? ''),
+                    ((string) ($r['host'] ?? '')).':'.((string) ($r['port'] ?? 22)),
+                    (string) ($r['jump_host'] ?? ''),
+                    $detail,
+                    (string) ($r['auth_method'] ?? ''),
+                    (string) ($r['duration_s'] ?? 0),
+                    $statusVal,
+                    (string) ($r['session_id'] ?? ''),
+                    (string) ($r['approval_id'] ?? ''),
+                    (string) ($r['approver'] ?? $r['approver_user'] ?? ''),
+                    (string) ($r['killed_by'] ?? ''),
+                ]), ',', '"', '');
+            }, $maxRows);
+            if ($res['truncated']) {
+                fputcsv($out, ['# Export truncated at 50000 rows or file read limit. Narrow your date/filter criteria to see older records.'], ',', '"', '');
+            }
+
+            return $res['truncated'];
+        };
+
+        $respFactory = response();
+        if (is_object($respFactory) && method_exists($respFactory, 'stream')) {
+            return $respFactory->stream(static function () use ($writeCsv): void {
+                $fh = fopen('php://output', 'w');
+                if ($fh === false) {
+                    return;
+                }
+                $writeCsv($fh);
+                fclose($fh);
+            }, 200, $headers);
         }
 
         $fh = fopen('php://temp', 'r+');
-        fputcsv($fh, ['Event', 'Timestamp (UTC)', 'Ended (UTC)', 'LibreNMS User', 'SSH User', 'Device', 'Target', 'Jump Host', 'Reason / Command / Path', 'Auth', 'Duration (s)', 'Status / OK', 'Session ID'], ',', '"', '');
-        foreach ($rows as $r) {
-            $evt = (string) ($r['event'] ?? 'session_end');
-            $detail = (string) ($r['reason'] ?? $r['command'] ?? $r['path'] ?? '');
-            $statusVal = isset($r['status']) ? (string) $r['status'] : (isset($r['ok']) ? ($r['ok'] ? 'ok' : 'failed') : '');
-            fputcsv($fh, array_map([self::class, 'csvSafe'], [
-                $evt,
-                (string) ($r['started_at'] ?? $r['at'] ?? ''),
-                (string) ($r['ended_at'] ?? ''),
-                (string) ($r['user'] ?? ''),
-                (string) ($r['ssh_user'] ?? ''),
-                (string) ($r['hostname'] ?? ''),
-                ((string) ($r['host'] ?? '')).':'.((string) ($r['port'] ?? 22)),
-                (string) ($r['jump_host'] ?? ''),
-                $detail,
-                (string) ($r['auth_method'] ?? ''),
-                (string) ($r['duration_s'] ?? 0),
-                $statusVal,
-                (string) ($r['session_id'] ?? ''),
-            ]), ',', '"', '');
-        }
+        $truncated = $writeCsv($fh);
         rewind($fh);
         $csv = (string) stream_get_contents($fh);
         fclose($fh);
+        if ($truncated) {
+            $headers['X-WebSSH-CSV-Truncated'] = '1';
+        }
 
-        return response($csv, 200, [
-            'Content-Type' => 'text/csv; charset=utf-8',
-            'Content-Disposition' => 'attachment; filename="librenms-webssh-audit-'.gmdate('Y-m-d').'.csv"',
-        ]);
+        return response($csv, 200, $headers);
     }
 
     /** Neutralize spreadsheet formula injection (CSV injection) on untrusted audit fields. */

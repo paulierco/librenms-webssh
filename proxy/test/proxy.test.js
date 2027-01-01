@@ -4627,3 +4627,256 @@ test('v0.31.1 1.10.6: bulk job manager enforces total output byte cap without de
   assert.ok(mgr.get(jRun.job_id) !== null, 'running job must never be pruned');
   await waitForCondition(() => mgr.get(jRun.job_id)?.status === 'done', 2000, 20, 'jRun done');
 });
+
+test('v0.32.0 2.5: AuditLogger assigns a UUID event_id to every record', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-evtid-'));
+  try {
+    const logger = new AuditLogger({ auditDir: tmpDir, recordTranscripts: false });
+    logger.record({ event: 'session_end', uid: 1, user: 'alice', hostname: 'sw1', at: new Date().toISOString() });
+    logger.record({ event: 'session_end', uid: 1, user: 'alice', hostname: 'sw1', at: new Date().toISOString() });
+    const rows = fs.readFileSync(path.join(tmpDir, 'audit.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+    assert.equal(rows.length, 2);
+    assert.match(String(rows[0].event_id || ''), /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+    assert.match(String(rows[1].event_id || ''), /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+    assert.notEqual(rows[0].event_id, rows[1].event_id);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v0.32.0 2.2 & 2.4: createTranscript writes asciicast resize events (flushing pending buffer, skipping duplicates) and exposes castTruncated', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-castsz-'));
+  try {
+    const logger = new AuditLogger({ auditDir: tmpDir, recordTranscripts: true, redactSecrets: true, maxTranscriptBytes: 400 });
+    const tr = logger.createTranscript('11111111-1111-1111-1111-111111111111', {
+      user: 'alice', hostname: 'sw1', host: '10.0.0.1', port: 22, cols: 120, rows: 32, started_at: new Date().toISOString(),
+    });
+    assert.equal(typeof tr.resize, 'function', 'transcript.resize must exist');
+    tr.write('snmp-server community s3cr3t RO'); // unterminated pending line
+    tr.resize(120, 32); // unchanged — must be skipped
+    tr.resize(200, 50);
+    tr.resize(200, 50); // duplicate — must be skipped
+    tr.write('after-resize\n');
+    await tr.close();
+    const castLines = fs.readFileSync(path.join(tmpDir, 'transcripts', '11111111-1111-1111-1111-111111111111.cast'), 'utf8')
+      .trim().split('\n').map(JSON.parse);
+    const resizeEvts = castLines.slice(1).filter((e) => e[1] === 'r');
+    assert.equal(resizeEvts.length, 1, `expected exactly 1 resize event, got ${JSON.stringify(resizeEvts)}`);
+    assert.equal(resizeEvts[0][2], '200x50');
+    const firstOutIdx = castLines.findIndex((e, i) => i > 0 && e[1] === 'o' && String(e[2]).includes('[REDACTED]'));
+    const resizeIdx = castLines.findIndex((e, i) => i > 0 && e[1] === 'r');
+    assert.ok(firstOutIdx > 0 && firstOutIdx < resizeIdx, 'pending line must be flushed and redacted BEFORE resize event');
+    assert.ok(!JSON.stringify(castLines).includes('s3cr3t'), 'secret must remain redacted when flushed by resize');
+
+    // Truncation test
+    const tr2 = logger.createTranscript('22222222-2222-2222-2222-222222222222', {
+      user: 'alice', hostname: 'sw1', host: '10.0.0.1', port: 22, cols: 80, rows: 24, started_at: new Date().toISOString(),
+    });
+    tr2.write('X'.repeat(600) + '\n');
+    await tr2.close();
+    assert.equal(tr2.castTruncated, true, 'castTruncated must be true when .cast hits maxTranscriptBytes');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v0.32.0 2.1: bulk cancel records bulk_cancel with user, marks waiting as cancelled, and does NOT abort running command', async () => {
+  const auditEvents = [];
+  let releaseRunning;
+  const mgr = createBulkJobManager({
+    execFn: (p) => new Promise((resolve) => {
+      if (p.device_id === 1) {
+        releaseRunning = () => resolve({ ok: true, status: 'ok', exit_code: 0, stdout: 'finished', stderr: '', duration_ms: 10 });
+      } else {
+        resolve({ ok: true, status: 'ok', exit_code: 0, stdout: 'later', stderr: '', duration_ms: 1 });
+      }
+    }),
+    audit: { record: (e) => auditEvents.push(e) },
+    maxConcurrent: 2,
+  });
+  const job = mgr.start({
+    uid: 7,
+    actor: 'alice',
+    command: 'show ver',
+    targets: [
+      { device_id: 1, hostname: 'sw1', host: '10.0.0.1', port: 22 },
+      { device_id: 2, hostname: 'sw2', host: '10.0.0.2', port: 22 },
+      { device_id: 3, hostname: 'sw3', host: '10.0.0.3', port: 22 },
+    ],
+  });
+  await waitForCondition(() => typeof releaseRunning === 'function', 2000, 15, 'canary running');
+  const cancelledSnap = mgr.cancel(job.job_id, { user: 'carol', uid: 99 });
+  assert.equal(cancelledSnap.status, 'cancelled');
+  const cancelEvt = auditEvents.find((e) => e.event === 'bulk_cancel');
+  assert.ok(cancelEvt, 'bulk_cancel audit event must be recorded');
+  assert.equal(cancelEvt.user, 'carol');
+  assert.equal(cancelEvt.uid, 99);
+  const cancelledRows = cancelledSnap.results.filter((r) => r.status === 'cancelled');
+  assert.equal(cancelledRows.length, 2, 'waiting devices must appear as cancelled');
+  // Now finish the already-running device — it must still complete with ok:true!
+  releaseRunning();
+  await waitForCondition(() => mgr.get(job.job_id)?.results?.some((r) => r.device_id === 1), 2000, 15, 'running device still finishes');
+  const finalSnap = mgr.get(job.job_id);
+  const dev1 = finalSnap.results.find((r) => r.device_id === 1);
+  assert.equal(dev1.ok, true);
+  assert.equal(dev1.status, 'ok');
+  assert.equal(finalSnap.results.length, 3);
+});
+
+test('v0.32.0 2.1 & 2.2: watch/collab events & size sync, admin kill metadata, approval claims, SFTP interrupted, hostkey events, and /internal/audit', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-v320-'));
+  const { privateKey: hk } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  let slowReadHold = null;
+  const sshServer = new SshServer({ hostKeys: [hk] }, (client) => {
+    client.on('error', () => {});
+    client.on('authentication', (ctx) => ctx.accept());
+    client.on('ready', () => {
+      client.on('session', (accept) => {
+        const s = accept();
+        s.on('pty', (a) => a());
+        s.on('shell', (a) => { const ch = a(); ch.write('sw# '); });
+        s.on('sftp', (acceptSftp) => {
+          const sftp = acceptSftp();
+          let hc = 0;
+          sftp.on('OPEN', (reqid) => { const h = Buffer.alloc(4); h.writeUInt32BE(++hc, 0); sftp.handle(reqid, h); });
+          sftp.on('STAT', (reqid) => sftp.attrs(reqid, { mode: 0o100644, uid: 0, gid: 0, size: 65536, atime: 0, mtime: 0 }));
+          sftp.on('READ', (reqid, h, offset) => {
+            if (offset === 0) sftp.data(reqid, Buffer.alloc(1024, 0x41));
+            else slowReadHold = () => sftp.status(reqid, 1);
+          });
+          sftp.on('CLOSE', (reqid) => sftp.status(reqid, 0));
+        });
+      });
+    });
+  });
+  await new Promise((r) => sshServer.listen(0, '127.0.0.1', r));
+  const sshPort = sshServer.address().port;
+
+  const { httpServer, hostKeys } = createProxyServer({ secret: SECRET, auditDir: tmpDir, recordTranscripts: true });
+  await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
+  const proxyPort = httpServer.address().port;
+  t.after(() => {
+    slowReadHold?.();
+    httpServer.close();
+    sshServer.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  // /internal/audit rejects unauthorized, strips secrets, stores approval event
+  const unauth = await fetch(`http://127.0.0.1:${proxyPort}/internal/audit`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ event: 'approval_requested' }),
+  });
+  assert.equal(unauth.status, 403);
+  const okAud = await fetch(`http://127.0.0.1:${proxyPort}/internal/audit`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-WebSSH-Internal-Token': SECRET },
+    body: JSON.stringify({
+      event: 'approval_requested', uid: 2, user: 'bob', device_id: 10, hostname: 'sw1',
+      approval_id: '0123456789abcdef', reason: 'CHG-123', password: 'NEVER', otp: '123456', input: 'secret',
+    }),
+  });
+  assert.equal(okAud.status, 201);
+
+  // Hostkey seed, scan, reject audit events
+  const seedFp = 'SHA256:' + 'A'.repeat(43);
+  await fetch(`http://127.0.0.1:${proxyPort}/internal/hostkeys/seed`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-WebSSH-Internal-Token': SECRET },
+    body: JSON.stringify({ host: '10.1.2.3', port: 22, fingerprints: [seedFp], approved_by: 'seeder' }),
+  });
+  await fetch(`http://127.0.0.1:${proxyPort}/internal/hostkeys/scan`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-WebSSH-Internal-Token': SECRET },
+    body: JSON.stringify({ host: '127.0.0.1', port: sshPort, approved_by: 'scanner' }),
+  });
+  // Queue a pending key and reject it
+  hostKeys.verify('10.1.2.3', 22, Buffer.from('fake-new-key-for-reject'), false, '', true);
+  await fetch(`http://127.0.0.1:${proxyPort}/internal/hostkeys/reject`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-WebSSH-Internal-Token': SECRET },
+    body: JSON.stringify({ key: '10.1.2.3:22', rejected_by: 'rejecter' }),
+  });
+
+  // Owner session with approval_id + approver
+  const now = Math.floor(Date.now() / 1000);
+  const tok = signTicket({
+    typ: 'ssh', jti: 'jti-v320-owner-01', uid: 2, user: 'bob', device_id: 10, hostname: 'sw1',
+    host: '127.0.0.1', port: sshPort, legacy: false, approval_id: '0123456789abcdef', approver: 'netadmin',
+    iat: now, exp: now + 30,
+  }, SECRET);
+  const ws = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(tok)}`);
+  let sid = '';
+  await new Promise((resolve) => {
+    ws.on('message', (raw) => {
+      const m = JSON.parse(raw.toString('utf8'));
+      if (m.type === 'ready') ws.send(JSON.stringify({ type: 'auth', username: 'sshbob', password: 'pw', cols: 110, rows: 35 }));
+      if (m.type === 'connected') { sid = m.session_id; resolve(); }
+    });
+  });
+
+  // Attach watcher -> check cols/rows in watching & resize forwarding
+  const wTok = signTicket({
+    typ: 'watch', mode: 'watch', jti: 'jti-v320-watch-01', uid: 1, user: 'watcher_admin',
+    watch_session_id: sid, iat: now, exp: now + 30,
+  }, SECRET);
+  const wWs = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(wTok)}`);
+  const watchMsgs = [];
+  await new Promise((resolve) => {
+    wWs.on('message', (raw) => {
+      const m = JSON.parse(raw.toString('utf8'));
+      watchMsgs.push(m);
+      if (m.type === 'watching') resolve();
+    });
+  });
+  assert.equal(watchMsgs[0].cols, 110);
+  assert.equal(watchMsgs[0].rows, 35);
+  ws.send(JSON.stringify({ type: 'resize', cols: 160, rows: 48 }));
+  await waitForCondition(() => watchMsgs.some((m) => m.type === 'resize' && m.cols === 160 && m.rows === 48), 2000, 15, 'watcher received resize');
+  wWs.close();
+  await waitForCondition(() => {
+    const f = path.join(tmpDir, 'audit.jsonl');
+    return fs.existsSync(f) && fs.readFileSync(f, 'utf8').includes('"watch_end"');
+  }, 2000, 15, 'watch_end recorded');
+
+  // Start an SFTP download that stalls, then admin kill with killed_by/killed_by_uid
+  ws.send(JSON.stringify({ type: 'sftp_download', path: '/tmp/stalled.bin' }));
+  await waitForCondition(() => typeof slowReadHold === 'function', 2000, 15, 'sftp read stalled');
+  await fetch(`http://127.0.0.1:${proxyPort}/internal/sessions/${sid}/kill`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-WebSSH-Internal-Token': SECRET },
+    body: JSON.stringify({ killed_by: 'superadmin', killed_by_uid: 42 }),
+  });
+  await waitForCondition(() => {
+    const rows = fs.readFileSync(path.join(tmpDir, 'audit.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+    return rows.some((r) => r.event === 'session_end' && r.session_id === sid);
+  }, 2000, 15, 'session_end recorded');
+
+  const rows = fs.readFileSync(path.join(tmpDir, 'audit.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  const startEvt = rows.find((r) => r.event === 'session_start' && r.session_id === sid);
+  const endEvt = rows.find((r) => r.event === 'session_end' && r.session_id === sid);
+  const appEvt = rows.find((r) => r.event === 'approval_requested');
+  const sftpEvts = rows.filter((r) => r.event === 'sftp_download' && r.session_id === sid);
+  assert.equal(appEvt.password, undefined);
+  assert.equal(appEvt.otp, undefined);
+  assert.equal(appEvt.input, undefined);
+  assert.equal(startEvt.approval_id, '0123456789abcdef');
+  assert.equal(startEvt.approver, 'netadmin');
+  assert.equal(endEvt.approval_id, '0123456789abcdef');
+  assert.equal(endEvt.approver, 'netadmin');
+  assert.equal(endEvt.status, 'admin_killed');
+  assert.equal(endEvt.killed_by, 'superadmin');
+  assert.equal(endEvt.killed_by_uid, 42);
+  assert.equal(endEvt.ssh_authenticated, true);
+  assert.equal(endEvt.cast_truncated, false);
+  assert.equal(sftpEvts.length, 1, 'exactly one sftp_download record on interrupt');
+  assert.equal(sftpEvts[0].ok, false);
+  assert.equal(sftpEvts[0].error, 'interrupted');
+  assert.equal(sftpEvts[0].size, 1024);
+  assert.ok(rows.some((r) => r.event === 'watch_start' && r.watcher_user === 'watcher_admin' && r.watcher_uid === 1));
+  assert.ok(rows.some((r) => r.event === 'watch_end' && r.watcher_user === 'watcher_admin' && r.watcher_uid === 1));
+  assert.ok(rows.some((r) => r.event === 'hostkey_seeded' && r.user === 'seeder' && r.host === '10.1.2.3'));
+  assert.ok(rows.some((r) => r.event === 'hostkey_scanned' && r.user === 'scanner' && r.port === sshPort));
+  assert.ok(rows.some((r) => r.event === 'hostkey_rejected' && r.user === 'rejecter' && r.host === '10.1.2.3'));
+});

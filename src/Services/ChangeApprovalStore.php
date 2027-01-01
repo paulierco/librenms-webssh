@@ -202,6 +202,17 @@ final class ChangeApprovalStore
             ];
             $all[] = $req;
             $this->saveUnsafe($all);
+            AuditDbStore::recordEvent([
+                'event' => 'approval_requested',
+                'approval_id' => $id,
+                'uid' => $requesterUid,
+                'user' => $req['requester_user'],
+                'device_id' => $deviceId,
+                'hostname' => $req['hostname'],
+                'reason' => $cleanReason,
+                'status' => 'pending',
+                'at' => gmdate('c', $now),
+            ]);
 
             return $req;
         });
@@ -243,6 +254,19 @@ final class ChangeApprovalStore
                     $item['approver_user'] = TextLimit::bytes($approverUser, 128);
                     $item['decided_at'] = $now;
                     $this->saveUnsafe($all);
+                    AuditDbStore::recordEvent([
+                        'event' => $approve ? 'approval_approved' : 'approval_denied',
+                        'approval_id' => (string) ($item['id'] ?? $id),
+                        'uid' => (int) ($item['requester_uid'] ?? 0),
+                        'user' => (string) ($item['requester_user'] ?? ''),
+                        'approver_uid' => $approverUid,
+                        'approver_user' => (string) $item['approver_user'],
+                        'device_id' => (int) ($item['device_id'] ?? 0),
+                        'hostname' => (string) ($item['hostname'] ?? ''),
+                        'reason' => (string) ($item['reason'] ?? ''),
+                        'status' => (string) $item['status'],
+                        'at' => gmdate('c', $now),
+                    ]);
 
                     return ['ok' => true, 'request' => $item];
                 }
@@ -316,6 +340,19 @@ final class ChangeApprovalStore
                         $item['used_at'] = $now;
                         $this->saveUnsafe($all);
                     }
+                    AuditDbStore::recordEvent([
+                        'event' => 'approval_used',
+                        'approval_id' => (string) ($item['id'] ?? $approvalId),
+                        'uid' => (int) ($item['requester_uid'] ?? 0),
+                        'user' => (string) ($item['requester_user'] ?? ''),
+                        'approver_uid' => (int) ($item['approver_uid'] ?? 0),
+                        'approver_user' => (string) ($item['approver_user'] ?? ''),
+                        'device_id' => (int) ($item['device_id'] ?? 0),
+                        'hostname' => (string) ($item['hostname'] ?? ''),
+                        'reason' => (string) ($item['reason'] ?? ''),
+                        'status' => $oneShot ? 'used' : 'approved',
+                        'at' => gmdate('c', $now),
+                    ]);
 
                     return 'ok';
                 }

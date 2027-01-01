@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.32.0
+
+- Recorded previously missing audit events: interrupted SFTP uploads/downloads (`error: "interrupted"`), `watch_start`/`watch_end`, `killed_by`/`killed_by_uid` on admin disconnects, `hostkey_rejected`/`hostkey_scanned`/`hostkey_seeded`, `bulk_cancel`, and permanent `approval_requested`/`approval_approved`/`approval_denied`/`approval_used` events (with `approval_id` and `approver` on tickets and sessions).
+- Added asciicast v2 resize events (`"r"`), forwarded live terminal size and resize updates to watchers and collaborators, and added `scaleTermToFit` on replay, watch, and join views.
+- Moved Session History filtering (`q`, `event`, `user`, `device`, `from`/`to`, `problems`) into `AuditDbStore` and `AuditLogReader` with 50-row cursor pagination, rotated `.1`/`.gz` log search, streamed CSV exports (up to 50,000 rows), and strict uid-first non-admin isolation so reused usernames never see deleted users' rows.
+- Added readable labels for `bulk_start`, collaboration owner and guest names, `connect_timeout`, `ki_timeout`, `login_timeout`, `ws_error` ("Connection lost"), `proxy_shutdown` ("Proxy restarted"), `cast_truncated` ("Recording cut at the size limit"), and failed logins ("Login failed").
+- Added UUID `event_id` deduplication (with optional migration and backward-compatible `event_hash` fallback), `WEBSSH_AUDIT_DB_RETENTION_DAYS`, `php artisan webssh:prune-audit`, and notices for recordings deleted by retention.
+- Added "Skip pauses" (on by default, capping gaps at 2s) and text search with "Next" in Session Replay.
+- Cancelling a bulk job now leaves running commands alone, shows waiting devices as `cancelled`, and displays "Cancelled. Commands that had already started may still finish."
+
 ## v0.31.1
 
 > **Node.js 20 is no longer supported.** Upgrade to Node.js 22 or 24 before updating the proxy.

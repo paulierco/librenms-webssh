@@ -23,10 +23,11 @@ export const SERVER_TO_CLIENT = {
   collaborators: { shared: false, views: ['workspace'], fields: ['users'] },
   collab_request: { shared: false, views: ['workspace'], fields: ['req_id', 'user', 'access'] },
   collab_waiting: { shared: false, views: ['share/join'], fields: ['hostname', 'owner', 'access', 'message'] },
-  collab_joined: { shared: false, views: ['share/join'], fields: ['collab_id', 'session_id', 'hostname', 'host', 'port', 'owner', 'access'] },
+  collab_joined: { shared: false, views: ['share/join'], fields: ['collab_id', 'session_id', 'hostname', 'host', 'port', 'owner', 'access', 'cols', 'rows'] },
   diag: { shared: false, views: ['workspace'], fields: ['step', 'label', 'status', 'ms', 'detail', 'hint'] },
   pong: { shared: false, views: ['workspace'], fields: [] },
-  watching: { shared: false, views: ['audit'], fields: ['session_id', 'hostname', 'host', 'port', 'user'] },
+  watching: { shared: false, views: ['audit'], fields: ['session_id', 'hostname', 'host', 'port', 'user', 'cols', 'rows'] },
+  resize: { shared: false, views: ['audit', 'share/join'], fields: ['cols', 'rows'] },
 };
 
 export const CLIENT_TO_SERVER = {

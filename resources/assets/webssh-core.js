@@ -68,8 +68,29 @@
     }
 
     /**
+     * Resize an xterm instance to the session's (cols, rows) and scale fontSize to fit its container.
+     */
+    function scaleTermToFit(term, container, cols, rows) {
+        if (!term || !container) return;
+        const c = Math.max(20, Math.min(400, Number(cols) || 120));
+        const r = Math.max(5, Math.min(160, Number(rows) || 32));
+        try { term.resize(c, r); } catch (_) {}
+        const w = container.clientWidth || 0;
+        const h = container.clientHeight || 0;
+        if (w <= 0 || h <= 0) return;
+        // Rough monospace glyph ratios (~0.62 width, ~1.28 line height).
+        const maxFontW = w / (c * 0.62);
+        const maxFontH = h / (r * 1.28);
+        const nextSize = Math.max(7, Math.min(14, Math.floor(Math.min(maxFontW, maxFontH) * 10) / 10));
+        try {
+            term.options.fontSize = nextSize;
+            term.refresh(0, Math.max(0, term.rows - 1));
+        } catch (_) {}
+    }
+
+    /**
      * Open a read-only live watch WebSocket stream attached to an xterm instance.
-     * Automatically guards stale socket callbacks.
+     * Automatically guards stale socket callbacks and follows session resize events.
      */
     function attachWatchStream(opts) {
         const C = root.WebSshCommon;
@@ -79,7 +100,11 @@
             if (typeof opts.isCurrent === 'function' && !opts.isCurrent(sock)) return;
             let m;
             try { m = JSON.parse(ev.data); } catch (_) { return; }
-            if (m.type === 'output' && typeof m.data === 'string' && opts.term) {
+            if (m.type === 'watching' && opts.term && opts.container && m.cols && m.rows) {
+                scaleTermToFit(opts.term, opts.container, m.cols, m.rows);
+            } else if (m.type === 'resize' && opts.term && opts.container && m.cols && m.rows) {
+                scaleTermToFit(opts.term, opts.container, m.cols, m.rows);
+            } else if (m.type === 'output' && typeof m.data === 'string' && opts.term) {
                 opts.term.write(m.data, function () {
                     try { opts.term.scrollToBottom(); } catch (_) {}
                 });
@@ -100,6 +125,7 @@
         readFileAsBase64: readFileAsBase64,
         joinRemotePath: joinRemotePath,
         dispatchWsMessage: dispatchWsMessage,
+        scaleTermToFit: scaleTermToFit,
         attachWatchStream: attachWatchStream,
     };
 })(window);

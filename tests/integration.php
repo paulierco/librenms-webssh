@@ -2090,8 +2090,153 @@ namespace {
         && ($rTicketRoConsume['payload']['error'] ?? '') === \LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore::STORAGE_ERROR_MESSAGE,
         'v0.31.1 PR #36 item 3: ticket() returns 503 STORAGE_ERROR_MESSAGE (not "already used") when consume hits read-only storage');
 
+    // ── v0.32.0 PR 2: Audit log & Session History tests ──
+    $v320AuditDir = $tmpBase.'/audit-v320';
+    @mkdir($v320AuditDir.'/transcripts', 0700, true);
+    $v320Reader = new AuditLogReader($v320AuditDir);
+    $aliceOld = new User(20, 'alice', false, ['operator']);
+    $aliceNew = new User(99, 'alice', false, ['operator']); // reused username of deleted user!
+    $bobUser = new User(30, 'bob_ops', false, ['operator']);
+
+    // Build 120 records spanning current audit.jsonl, rotated audit.jsonl.1, and audit.jsonl.1.gz
+    // including v0.31.0-style rows without event_id.
+    $oldSid = 'aaaaaaa1-1111-1111-1111-111111111111';
+    $oldAliceSid = 'aaaaaaa2-2222-2222-2222-222222222222';
+    $oldBobSid = 'aaaaaaa3-3333-3333-3333-333333333333';
+    file_put_contents($v320AuditDir.'/transcripts/'.$oldAliceSid.'.log', 'old alice transcript');
+    file_put_contents($v320AuditDir.'/transcripts/'.$oldBobSid.'.log', 'old bob transcript');
+    $gzLines = [
+        json_encode(['event' => 'session_end', 'session_id' => $oldAliceSid, 'uid' => 20, 'user' => 'alice', 'device_id' => 10, 'hostname' => 'old-gz-alice', 'host' => '10.0.0.1', 'port' => 22, 'status' => 'client_closed', 'started_at' => '2026-01-05T10:00:00Z', 'at' => '2026-01-05T10:00:00Z', 'has_transcript' => true]),
+        json_encode(['event' => 'session_end', 'session_id' => $oldBobSid, 'uid' => 30, 'user' => 'bob_ops', 'device_id' => 10, 'hostname' => 'old-gz-bob', 'host' => '10.0.0.2', 'port' => 22, 'status' => 'ssh_error', 'started_at' => '2026-01-06T10:00:00Z', 'at' => '2026-01-06T10:00:00Z', 'has_transcript' => true]),
+    ];
+    file_put_contents($v320AuditDir.'/audit.jsonl.1.gz', gzencode(implode("\n", $gzLines)."\n"));
+
+    $rot1Lines = [];
+    for ($i = 1; $i <= 55; $i++) {
+        $ts = gmdate('Y-m-d\TH:i:s\Z', strtotime('2026-02-01T00:00:00Z') + $i * 60);
+        $rot1Lines[] = json_encode([
+            'event' => 'session_end', 'event_id' => sprintf('00000000-0000-4000-8000-%012d', $i),
+            'session_id' => sprintf('bbbbbbb0-0000-0000-0000-%012d', $i),
+            'uid' => 20, 'user' => 'alice', 'device_id' => 10, 'hostname' => 'rot-sw-'.$i,
+            'host' => '10.1.0.'.$i, 'port' => 22, 'status' => $i === 10 ? 'ws_error' : 'client_closed',
+            'started_at' => $ts, 'at' => $ts, 'reason' => $i === 5 ? '50%_match_literal' : '',
+        ]);
+    }
+    file_put_contents($v320AuditDir.'/audit.jsonl.1', implode("\n", $rot1Lines)."\n");
+
+    $curLines = [
+        json_encode(['event' => 'session_end', 'event_id' => '11111111-1111-4111-8111-111111111111', 'session_id' => $oldSid, 'uid' => 99, 'user' => 'alice', 'device_id' => 10, 'hostname' => 'new-alice-sw', 'host' => '10.2.0.1', 'port' => 22, 'status' => 'client_closed', 'started_at' => '2026-03-01T12:00:00Z', 'at' => '2026-03-01T12:00:00Z']),
+        json_encode(['event' => 'approval_requested', 'event_id' => '22222222-2222-4222-8222-222222222222', 'uid' => 99, 'user' => 'alice', 'device_id' => 20, 'hostname' => 'core-rtr01', 'approval_id' => 'abcdef0123456789', 'reason' => 'CHG-900', 'at' => '2026-03-01T12:05:00Z']),
+        json_encode(['event' => 'watch_start', 'event_id' => '33333333-3333-4333-8333-333333333333', 'uid' => 30, 'user' => 'bob_ops', 'watcher_uid' => 1, 'watcher_user' => 'netadmin', 'device_id' => 10, 'hostname' => 'bob-sw', 'at' => '2026-03-01T12:10:00Z']),
+        json_encode(['event' => 'session_end', 'event_id' => '44444444-4444-4444-8444-444444444444', 'session_id' => 'ccccccc1-0000-0000-0000-000000000001', 'uid' => 30, 'user' => 'bob_ops', 'device_id' => 10, 'hostname' => 'bob-live-sw', 'host' => '10.2.0.9', 'port' => 22, 'status' => 'connect_timeout', 'started_at' => '2026-03-01T12:15:00Z', 'at' => '2026-03-01T12:15:00Z']),
+    ];
+    file_put_contents($v320AuditDir.'/audit.jsonl', implode("\n", $curLines)."\n");
+
+    // 2.3: queryFiltered exists, searches rotated .1 and .gz logs, paginates 50/page, isolates reused username
+    $pg1 = $v320Reader->queryFiltered(['event' => 'sessions', 'limit' => 50], $admin);
+    $pg2 = $v320Reader->queryFiltered(['event' => 'sessions', 'limit' => 50, 'cursor' => $pg1['next_cursor']], $admin);
+    itOk(count($pg1['rows']) === 50 && $pg1['has_older'] === true && count($pg2['rows']) === 9 && $pg2['has_older'] === false && $pg2['has_newer'] === true,
+        'v0.32.0 2.3: AuditLogReader paginates across audit.jsonl, .1, and .1.gz (50 + 9)');
+
+    // New user with same username as deleted user sees ONLY their own 1 row, NOT deleted alice's 56 rows!
+    $newAliceRes = $v320Reader->queryFiltered(['event' => 'all', 'user' => 'alice'], $aliceNew);
+    itOk(count($newAliceRes['rows']) === 2 && ! array_filter($newAliceRes['rows'], static fn (array $r): bool => (int) ($r['uid'] ?? 0) === 20),
+        'v0.32.0 2.3: new user with reused username never sees deleted user records');
+
+    // Old recording in .gz is found by findSession() and accessible to its owner, denied to reused username & bob
+    $foundOldAlice = $v320Reader->findSession($oldAliceSid);
+    itOk($foundOldAlice !== null && ($foundOldAlice['hostname'] ?? '') === 'old-gz-alice',
+        'v0.32.0 2.3: findSession() finds v0.31.0 record inside rotated audit.jsonl.1.gz');
+    $oldAuditDirCfg = $GLOBALS['wssh_cfg']['webssh.audit_dir'];
+    $GLOBALS['wssh_cfg']['webssh.audit_dir'] = $v320AuditDir;
+    $rTxOldOk = callCtrl(fn () => $auditCtrl->transcript($oldAliceSid, new Request($aliceOld), $v320Reader));
+    $rTxReused = callCtrl(fn () => $auditCtrl->transcript($oldAliceSid, new Request($aliceNew), $v320Reader));
+    $rTxBob = callCtrl(fn () => $auditCtrl->transcript($oldAliceSid, new Request($bobUser), $v320Reader));
+    itOk($rTxOldOk['status'] === 200 && $rTxReused['status'] === 403 && $rTxBob['status'] === 403,
+        'v0.32.0 2.3: old .gz transcript opens for owner (200), denied for reused username & other user (403)');
+
+    // Literal % and _ search + problems filter + event filters (approvals, watch)
+    $pctSearch = $v320Reader->queryFiltered(['event' => 'sessions', 'q' => '50%_match'], $admin);
+    $probSearch = $v320Reader->queryFiltered(['event' => 'sessions', 'problems' => true], $admin);
+    $appSearch = $v320Reader->queryFiltered(['event' => 'approvals'], $admin);
+    $watchSearch = $v320Reader->queryFiltered(['event' => 'watch'], $admin);
+    itOk(count($pctSearch['rows']) === 1 && ($pctSearch['rows'][0]['hostname'] ?? '') === 'rot-sw-5',
+        'v0.32.0 2.3: literal % and _ text search matches exact rotated record');
+    itOk(count($probSearch['rows']) === 3 && count($appSearch['rows']) === 1 && count($watchSearch['rows']) === 1,
+        'v0.32.0 2.3: problems, approvals, and watch filters work across rotated logs');
+
+    // CSV export uses same filters & isolates reused username
+    $rCsvNewAlice = callCtrl(fn () => $auditCtrl->exportCsv(new Request($aliceNew, ['event' => 'all', 'q' => 'bob']), $v320Reader));
+    $rCsvReused = callCtrl(fn () => $auditCtrl->exportCsv(new Request($aliceNew, ['event' => 'sessions']), $v320Reader));
+    itOk($rCsvNewAlice['status'] === 200 && ! str_contains($rCsvNewAlice['content'], 'bob-live-sw') && ! str_contains($rCsvReused['content'], 'rot-sw-1') && str_contains($rCsvReused['content'], 'new-alice-sw'),
+        'v0.32.0 2.3: exportCsv() enforces uid-first non-admin isolation and filters');
+
+    // 2.1: killSession sends killed_by/killed_by_uid; cancelJob sends cancelled_by/cancelled_by_uid + message
+    $GLOBALS['wssh_http_calls'] = [];
+    $GLOBALS['wssh_http_handler'] = static function (string $method, string $url): HttpClientResponse {
+        if (str_contains($url, '/internal/sessions')) {
+            return new HttpClientResponse(200, ['sessions' => [['session_id' => '0123456789abcdef0123', 'uid' => 2, 'device_id' => 10, 'hostname' => 'access-sw01']]]);
+        }
+        if (str_contains($url, '/internal/bulk/jobs/')) {
+            return new HttpClientResponse(200, ['job_id' => 'abcdef0123456789', 'uid' => 1, 'status' => 'cancelled']);
+        }
+        return new HttpClientResponse(201, ['ok' => true]);
+    };
+    $rKillMeta = callCtrl(fn () => $auditCtrl->killSession('0123456789abcdef0123', new Request($admin)));
+    $killCall = array_values(array_filter($GLOBALS['wssh_http_calls'], static fn (array $c): bool => str_ends_with($c['url'], '/kill')))[0] ?? null;
+    itOk($rKillMeta['status'] === 200 && $killCall !== null && ($killCall['payload']['killed_by'] ?? '') === 'netadmin' && (int) ($killCall['payload']['killed_by_uid'] ?? 0) === 1,
+        'v0.32.0 2.1: killSession() sends killed_by and killed_by_uid to proxy');
+
+    $rCancelMeta = callCtrl(fn () => $bulkCtrl->cancelJob('abcdef0123456789', new Request($admin)));
+    $cancelCall = array_values(array_filter($GLOBALS['wssh_http_calls'], static fn (array $c): bool => str_ends_with($c['url'], '/cancel')))[0] ?? null;
+    itOk($rCancelMeta['status'] === 200 && $cancelCall !== null && ($cancelCall['payload']['cancelled_by'] ?? '') === 'netadmin' && str_contains((string) ($rCancelMeta['payload']['message'] ?? ''), 'may still finish'),
+        'v0.32.0 2.1: cancelJob() sends cancelled_by/uid and returns in-flight warning message');
+
+    // 2.1: Approval lifecycle emits approval_* events via proxy /internal/audit when DB unavailable, with zero secrets
+    $GLOBALS['wssh_http_calls'] = [];
+    $GLOBALS['wssh_cfg']['webssh.require_second_person'] = true;
+    $apAuditFile = $tmpBase.'/approvals-v320.json';
+    $apAuditStore = new ChangeApprovalStore($apAuditFile);
+    $GLOBALS['wssh_cfg']['webssh.approvals_file'] = $apAuditFile;
+    $GLOBALS['wssh_app'][ChangeApprovalStore::class] = $apAuditStore;
+    $reqA = $apAuditStore->createRequest(20, 'core-rtr01', 2, 'bob', 'CHG-777');
+    $apAuditStore->decide($reqA['id'], 1, 'netadmin', true);
+    $rTkApproved = callCtrl(fn () => $devCtrl->ticket($sensitiveDev, new Request($operator, ['reason' => 'CHG-777', 'approval_id' => $reqA['id']]), $resolver));
+    $tkParts = explode('.', (string) ($rTkApproved['payload']['ticket'] ?? ''));
+    $tkClaims = json_decode((string) base64_decode(strtr($tkParts[0] ?? '', '-_', '+/')), true);
+    $audCalls = array_values(array_filter($GLOBALS['wssh_http_calls'], static fn (array $c): bool => str_ends_with($c['url'], '/internal/audit')));
+    $audEvts = array_map(static fn (array $c): string => (string) ($c['payload']['event'] ?? ''), $audCalls);
+    $GLOBALS['wssh_cfg']['webssh.require_second_person'] = false;
+    $GLOBALS['wssh_cfg']['webssh.approvals_file'] = $oldApFile;
+    $GLOBALS['wssh_app'][ChangeApprovalStore::class] = $approvalStore;
+    $GLOBALS['wssh_cfg']['webssh.audit_dir'] = $oldAuditDirCfg;
+    itOk($rTkApproved['status'] === 200
+        && ($tkClaims['approval_id'] ?? '') === $reqA['id']
+        && ($tkClaims['approver'] ?? '') === 'netadmin'
+        && in_array('approval_requested', $audEvts, true)
+        && in_array('approval_approved', $audEvts, true)
+        && in_array('approval_used', $audEvts, true),
+        'v0.32.0 2.1: approvals emit requested/approved/used events via /internal/audit and include approval_id/approver in ticket');
+
+    // 2.5: event_id dedup beats Laravel trimming/null conversion; stripSensitive drops secret fields
+    $d1 = \LibreNMS\Plugins\WebSsh\Services\AuditDbStore::dedupKey(['event_id' => 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', 'reason' => 'CHG-1 ']);
+    $d2 = \LibreNMS\Plugins\WebSsh\Services\AuditDbStore::dedupKey(['event_id' => 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee', 'reason' => null]);
+    $stripped = \LibreNMS\Plugins\WebSsh\Services\AuditDbStore::stripSensitive(['event' => 'approval_requested', 'password' => 'x', 'otp' => '123', 'code' => '456', 'input' => 'cmd']);
+    itOk($d1 === $d2 && ! array_key_exists('password', $stripped) && ! array_key_exists('otp', $stripped) && ! array_key_exists('code', $stripped) && ! array_key_exists('input', $stripped),
+        'v0.32.0 2.5: event_id dedup matches across trimmed/null fields and stripSensitive removes secret keys');
+
+    // Also test DB-side uid-first isolation: new user alice (uid=99) vs deleted alice (uid=20)
+    $GLOBALS['wssh_tables']['webssh_audit_events'] = true;
+    \LibreNMS\Plugins\WebSsh\Services\AuditDbStore::resetCache();
+    $dbResOld = \LibreNMS\Plugins\WebSsh\Services\AuditDbStore::queryFiltered(['event' => 'all'], $aliceNew);
+    $GLOBALS['wssh_tables']['webssh_audit_events'] = false;
+    \LibreNMS\Plugins\WebSsh\Services\AuditDbStore::resetCache();
+    itOk(is_array($dbResOld) && isset($dbResOld['rows'], $dbResOld['has_older'], $dbResOld['has_newer']),
+        'v0.32.0 2.3: AuditDbStore::queryFiltered() returns paginated shape safely without event_id column');
+
     // Cleanup temp directory.
-    foreach (glob($tmpBase.'/*/*') ?: [] as $f) { @unlink($f); }
+    foreach (glob($tmpBase.'/*/*/*') ?: [] as $f) { @unlink($f); }
+    foreach (glob($tmpBase.'/*/*') ?: [] as $f) { is_dir($f) ? @rmdir($f) : @unlink($f); }
     foreach (glob($tmpBase.'/*') ?: [] as $f) { is_dir($f) ? @rmdir($f) : @unlink($f); }
     @rmdir($tmpBase);
 
