@@ -15,6 +15,7 @@ require_once __DIR__.'/../src/Services/KeyVault.php';
 require_once __DIR__.'/../src/Services/JumpHostStore.php';
 require_once __DIR__.'/../src/Services/SessionInitProfiles.php';
 require_once __DIR__.'/../src/Services/SettingsTemplates.php';
+require_once __DIR__.'/../src/Services/RedactionPolicy.php';
 require_once __DIR__.'/../src/Services/SnapshotStore.php';
 require_once __DIR__.'/../src/Services/TroubleshootingPlaybooks.php';
 

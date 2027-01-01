@@ -258,26 +258,18 @@ final class AuditLogReader
 
             // K-way streaming merge: always emit the globally newest (ts DESC, key DESC) row across all sources.
             while ($streams !== []) {
-                $bestIdx = -1;
-                $bestCur = null;
+                $bestIdx = array_key_first($streams);
+                $bestCur = $streams[$bestIdx]['cur'];
                 foreach ($streams as $idx => $st) {
+                    if ($idx === $bestIdx) {
+                        continue;
+                    }
                     $cand = $st['cur'];
-                    if ($cand === null) {
-                        continue;
-                    }
-                    if ($bestCur === null) {
-                        $bestIdx = $idx;
-                        $bestCur = $cand;
-                        continue;
-                    }
                     $cmp = ($cand['ts'] <=> $bestCur['ts']) ?: strcmp($cand['key'], $bestCur['key']);
                     if ($cmp > 0) {
                         $bestIdx = $idx;
                         $bestCur = $cand;
                     }
-                }
-                if ($bestIdx < 0 || $bestCur === null) {
-                    break;
                 }
                 if (! $emit($bestCur)) {
                     $truncated = true;

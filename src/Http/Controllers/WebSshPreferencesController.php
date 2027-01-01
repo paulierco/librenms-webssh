@@ -10,8 +10,10 @@ use Illuminate\Http\Response;
 use InvalidArgumentException;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\AdhocPolicyStore;
+use LibreNMS\Plugins\WebSsh\Services\AuditDbStore;
 use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
 use LibreNMS\Plugins\WebSsh\Services\KeyVault;
+use LibreNMS\Plugins\WebSsh\Services\RedactionPolicy;
 use LibreNMS\Plugins\WebSsh\Services\SettingsTemplates;
 use LibreNMS\Plugins\WebSsh\Services\UserPreferences;
 use LibreNMS\Plugins\WebSsh\Services\WebSshPolicy;
@@ -50,6 +52,7 @@ final class WebSshPreferencesController
             'allowUserJumps' => $allowUserJumps,
             'templates' => $templates->listTemplates(),
             'adhocPolicy' => app(AdhocPolicyStore::class)->get(),
+            'redactionPolicy' => app(RedactionPolicy::class)->get(),
             'permissionMatrix' => WebSshPolicy::matrixForUser($user),
             'abilityPolicyStatus' => WebSshPolicy::inspectAbilityRoles(),
             'commandPolicy' => WebSshPolicy::commandPolicyFor($user),
@@ -98,6 +101,45 @@ final class WebSshPreferencesController
             ]));
         } catch (InvalidArgumentException $e) {
             return response()->json(['error' => $e->getMessage()], 422);
+        }
+
+        return response()->json(['ok' => true, 'policy' => $saved]);
+    }
+
+    /** Admin-only endpoint to toggle "Hide secrets in recordings and snapshots". */
+    public function saveRedactionPolicy(Request $request, RedactionPolicy $store): JsonResponse
+    {
+        $user = $request->user();
+        abort_unless(
+            WebSshServiceProvider::isEnabled() && AccessGuard::isAdmin($user),
+            403
+        );
+
+        $raw = $request->input('redact_secrets');
+        $newVal = is_bool($raw) ? $raw : filter_var($raw, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+        if ($newVal === null) {
+            return response()->json(['error' => 'Invalid value for redact_secrets.'], 422);
+        }
+
+        $oldState = $store->get();
+        $oldVal = $oldState['redact_secrets'];
+
+        try {
+            $saved = $store->save($newVal, $user);
+        } catch (RuntimeException $e) {
+            return response()->json(['error' => $e->getMessage()], 503);
+        }
+
+        if ($oldVal !== $newVal || ! empty($oldState['storage_error'])) {
+            AuditDbStore::recordEvent([
+                'event' => 'setting_changed',
+                'setting' => 'redact_secrets',
+                'old_value' => $oldVal,
+                'new_value' => $newVal,
+                'uid' => (int) ($user->user_id ?? $user->id ?? 0),
+                'user' => (string) ($user->username ?? 'admin'),
+                'hostname' => 'WebSSH Settings',
+            ]);
         }
 
         return response()->json(['ok' => true, 'policy' => $saved]);

@@ -110,6 +110,8 @@ return [
 
     // Redact common network device secrets (SNMP communities, enable secrets, PSKs, etc.) in transcripts & snapshots.
     'redact_secrets' => (bool) env('WEBSSH_REDACT_SECRETS', true),
+    // Optional path for admin-controlled "Hide secrets in recordings and snapshots" setting JSON.
+    'redaction_policy_file' => (string) env('WEBSSH_REDACTION_POLICY_FILE', ''),
     // Share diagnostic snapshots across all device viewers (false = private to author + admins by default).
     'shared_snapshots' => (bool) env('WEBSSH_SHARED_SNAPSHOTS', false),
 

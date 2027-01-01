@@ -162,11 +162,23 @@ Recordings can contain confidential data. WebSSH removes common passwords and SN
 |---|---|---|---|
 | `WEBSSH_RECORD_TRANSCRIPTS` | Proxy | `true` | Record screen output |
 | `WEBSSH_AUDIT_RETENTION_DAYS` | Proxy | `0` (keep forever) | Delete recordings after this many days |
-| `WEBSSH_REDACT_SECRETS` | Both | `true` | Remove common secrets from recordings and snapshots |
+| `WEBSSH_REDACT_SECRETS` | Both | `true` | Remove common secrets from recordings and snapshots (fallback when the admin switch has never been saved) |
+| `WEBSSH_REDACTION_POLICY_FILE` | LibreNMS | `storage/app/webssh-redaction-policy.json` | Where the admin "Hide secrets in recordings and snapshots" setting is stored |
 | `WEBSSH_AUDIT_DIR` | Both | `/var/log/librenms-webssh` | Where logs, recordings and host keys are stored |
 | `WEBSSH_AUDIT_ENABLED` | LibreNMS | `true` | Show Session History in LibreNMS |
 | `WEBSSH_EVENTLOG_ENABLED` | LibreNMS | `true` | Add connections to the device's LibreNMS event log |
 | `WEBSSH_SHARED_SNAPSHOTS` | LibreNMS | `false` | Let everyone who can view a device see its saved snapshots |
+
+### Hide secrets in recordings and snapshots
+
+Admins can turn this on or off from **Settings → Recordings** without restarting the proxy.
+
+- **On by default.** Known passwords, SNMP communities and keys are replaced with `[REDACTED]` before they are saved in recordings and snapshots.
+- **The live terminal always shows everything.** This setting only affects saved files.
+- **Existing recordings do not change.** Changing the switch applies only to new sessions and new snapshots. Sessions that are already open keep the setting they started with.
+- **Order of priority:** the saved setting in Settings wins. If nothing has been saved yet, `WEBSSH_REDACT_SECRETS` is used. If the saved file cannot be read or is damaged, secrets stay hidden and an error is logged.
+- **Audit trail:** every change is recorded in Session History with who changed it, when, and the old and new values. Recordings saved while hiding is off are marked as **Not redacted**.
+- **Warnings:** while it is off, admins see a warning on the Settings page and at the top of Session History.
 
 ### Keep history in the database
 

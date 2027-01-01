@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\Http;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\AuditDbStore;
 use LibreNMS\Plugins\WebSsh\Services\AuditLogReader;
+use LibreNMS\Plugins\WebSsh\Services\RedactionPolicy;
 use LibreNMS\Plugins\WebSsh\Services\TicketSigner;
 use LibreNMS\Plugins\WebSsh\Services\WebSshPolicy;
 use LibreNMS\Plugins\WebSsh\WebSshServiceProvider;
@@ -68,6 +69,7 @@ final class WebSshAuditController
             'warnings' => $result['warnings'],
             'source' => $result['source'],
             'retentionDays' => $retentionDays,
+            'redactionPolicy' => app(RedactionPolicy::class)->get(),
             'isAdmin' => AccessGuard::isAdmin($request->user()),
             'canWatch' => WebSshPolicy::allows($request->user(), 'watch'),
             'canKill' => WebSshPolicy::allows($request->user(), 'kill'),

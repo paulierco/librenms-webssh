@@ -70,6 +70,10 @@ final class TicketSigner
             }
         }
 
+        if (array_key_exists('redact', $claims)) {
+            $payload['redact'] = is_bool($claims['redact']) ? $claims['redact'] : true;
+        }
+
         if (! empty($claims['allow_trust_new_hostkey'])) {
             $payload['allow_trust_new_hostkey'] = true;
         }

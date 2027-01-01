@@ -2234,6 +2234,122 @@ namespace {
     itOk(is_array($dbResOld) && isset($dbResOld['rows'], $dbResOld['has_older'], $dbResOld['has_newer']),
         'v0.32.0 2.3: AuditDbStore::queryFiltered() returns paginated shape safely without event_id column');
 
+    // ── PR 3 (v0.33.0): Admin switch for "Hide secrets in recordings and snapshots" ──
+    $redFile = $tmpBase.'/redaction-policy.json';
+    $oldRedFile = $GLOBALS['wssh_cfg']['webssh.redaction_policy_file'] ?? null;
+    $oldRedEnv = $GLOBALS['wssh_cfg']['webssh.redact_secrets'] ?? null;
+    $GLOBALS['wssh_cfg']['webssh.redaction_policy_file'] = $redFile;
+    unset($GLOBALS['wssh_cfg']['webssh.redact_secrets']);
+    $redPolicy = new \LibreNMS\Plugins\WebSsh\Services\RedactionPolicy($redFile);
+    $GLOBALS['wssh_app'][\LibreNMS\Plugins\WebSsh\Services\RedactionPolicy::class] = $redPolicy;
+
+    // Priority 3: missing file & unset env -> default ON (true)
+    itOk($redPolicy->shouldRedact() === true && $redPolicy->get()['storage_error'] === false,
+        'v0.33.0: RedactionPolicy defaults to true when file missing and env unset');
+
+    // Priority 2: missing file & env false -> false
+    $GLOBALS['wssh_cfg']['webssh.redact_secrets'] = false;
+    itOk($redPolicy->shouldRedact() === false,
+        'v0.33.0: RedactionPolicy falls back to WEBSSH_REDACT_SECRETS=false when file missing');
+
+    // Priority 1: saved file overrides env
+    $redPolicy->save(true, $admin);
+    itOk($redPolicy->shouldRedact() === true,
+        'v0.33.0: RedactionPolicy saved true overrides WEBSSH_REDACT_SECRETS=false');
+    $GLOBALS['wssh_cfg']['webssh.redact_secrets'] = true;
+    $redPolicy->save(false, $admin);
+    itOk($redPolicy->shouldRedact() === false,
+        'v0.33.0: RedactionPolicy saved false overrides WEBSSH_REDACT_SECRETS=true');
+
+    // Corrupt / invalid schema file -> fail closed to true and log error
+    $GLOBALS['wssh_logs'] = [];
+    file_put_contents($redFile, '{not valid json');
+    $corruptState = $redPolicy->get();
+    itOk($corruptState['redact_secrets'] === true && $corruptState['storage_error'] === true && count($GLOBALS['wssh_logs']) > 0,
+        'v0.33.0: RedactionPolicy fails closed to true and logs error on corrupt JSON');
+
+    $GLOBALS['wssh_logs'] = [];
+    file_put_contents($redFile, json_encode(['redact_secrets' => 'false']));
+    $badSchemaState = $redPolicy->get();
+    itOk($badSchemaState['redact_secrets'] === true && $badSchemaState['storage_error'] === true && count($GLOBALS['wssh_logs']) > 0,
+        'v0.33.0: RedactionPolicy fails closed to true on non-boolean schema');
+
+    // Unwritable target fails closed (throws RuntimeException)
+    $blockerFile = $tmpBase.'/blocker-file';
+    file_put_contents($blockerFile, 'x');
+    $unwritable = new \LibreNMS\Plugins\WebSsh\Services\RedactionPolicy($blockerFile.'/policy.json');
+    $writeFailed = false;
+    try {
+        $unwritable->save(false, $admin);
+    } catch (\RuntimeException) {
+        $writeFailed = true;
+    }
+    itOk($writeFailed, 'v0.33.0: RedactionPolicy::save() throws when target cannot be written');
+
+    // Non-admin gets HTTP 403 on saveRedactionPolicy()
+    @unlink($redFile);
+    $rRedNonAdmin = callCtrl(fn () => $prefCtrl->saveRedactionPolicy(new Request($operator, ['redact_secrets' => false]), $redPolicy));
+    itOk($rRedNonAdmin['status'] === 403 && ! is_file($redFile),
+        'v0.33.0: saveRedactionPolicy() rejects non-admin with 403');
+
+    // Admin save persists, records who/when, and emits setting_changed via AuditDbStore::recordEvent()
+    $GLOBALS['wssh_http_calls'] = [];
+    $GLOBALS['wssh_http_handler'] = static fn (string $m, string $u): HttpClientResponse => new HttpClientResponse(200, ['ok' => true]);
+    $rRedSaveOff = callCtrl(fn () => $prefCtrl->saveRedactionPolicy(new Request($admin, ['redact_secrets' => false]), $redPolicy));
+    $scCalls = array_values(array_filter($GLOBALS['wssh_http_calls'], static fn (array $c): bool => str_ends_with($c['url'], '/internal/audit') && ($c['payload']['event'] ?? '') === 'setting_changed'));
+    $savedMeta = $redPolicy->get();
+    itOk($rRedSaveOff['status'] === 200
+        && $savedMeta['redact_secrets'] === false
+        && $savedMeta['updated_by'] === 'netadmin'
+        && ! empty($savedMeta['updated_at'])
+        && count($scCalls) === 1
+        && ($scCalls[0]['payload']['old_value'] ?? null) === true
+        && ($scCalls[0]['payload']['new_value'] ?? null) === false
+        && ($scCalls[0]['payload']['user'] ?? '') === 'netadmin',
+        'v0.33.0: admin saveRedactionPolicy() persists setting, records actor/timestamp, and emits setting_changed');
+
+    // Device ticket() and Quick Connect adhocTicket() include redact=false when off
+    $rDevOff = callCtrl(fn () => $devCtrl->ticket($normalDev, new Request($operator), $resolver));
+    $devClaimsOff = \LibreNMS\Plugins\WebSsh\Services\TicketSigner::verify((string) ($rDevOff['payload']['ticket'] ?? ''), $GLOBALS['wssh_cfg']['webssh.secret']);
+    $rAdhocOff = callCtrl(fn () => $wsCtrl->adhocTicket(new Request($admin, ['host' => '10.10.1.50', 'port' => 22]), $adhocStore, $jumps, $vault));
+    $adhocClaimsOff = \LibreNMS\Plugins\WebSsh\Services\TicketSigner::verify((string) ($rAdhocOff['payload']['ticket'] ?? ''), $GLOBALS['wssh_cfg']['webssh.secret']);
+    itOk(array_key_exists('redact', $devClaimsOff) && $devClaimsOff['redact'] === false
+        && array_key_exists('redact', $adhocClaimsOff) && $adhocClaimsOff['redact'] === false,
+        'v0.33.0: device ticket() and adhocTicket() both carry redact=false when switch is off');
+
+    // SnapshotStore follows RedactionPolicy (off -> keeps secret; on -> redacts secret)
+    $snapRedStore = new \LibreNMS\Plugins\WebSsh\Services\SnapshotStore($tmpBase.'/snaps-v330');
+    $snapSecret = 'S3cr3tSnapComm77';
+    $snapOff = $snapRedStore->save(['device_id' => 10, 'hostname' => 'sw1', 'label' => 'off', 'text' => "snmp-server community {$snapSecret} RO\n"]);
+    $redPolicy->save(true, $admin);
+    $snapOn = $snapRedStore->save(['device_id' => 10, 'hostname' => 'sw1', 'label' => 'on', 'text' => "snmp-server community {$snapSecret} RO\n"]);
+    $rDevOn = callCtrl(fn () => $devCtrl->ticket($normalDev, new Request($operator), $resolver));
+    $devClaimsOn = \LibreNMS\Plugins\WebSsh\Services\TicketSigner::verify((string) ($rDevOn['payload']['ticket'] ?? ''), $GLOBALS['wssh_cfg']['webssh.secret']);
+    itOk(str_contains($snapOff['text'], $snapSecret)
+        && ! str_contains($snapOn['text'], $snapSecret)
+        && str_contains($snapOn['text'], '[REDACTED]')
+        && ($devClaimsOn['redact'] ?? null) === true,
+        'v0.33.0: SnapshotStore and tickets follow RedactionPolicy changes live');
+
+    // TicketSigner::issue omits redact when not provided and fails closed on non-bool
+    $tkOmit = \LibreNMS\Plugins\WebSsh\Services\TicketSigner::issue(['uid' => 1, 'user' => 'a', 'device_id' => 1, 'hostname' => 'h', 'host' => '10.0.0.1', 'port' => 22, 'legacy' => false], $GLOBALS['wssh_cfg']['webssh.secret']);
+    $tkOmitClaims = \LibreNMS\Plugins\WebSsh\Services\TicketSigner::verify($tkOmit['ticket'], $GLOBALS['wssh_cfg']['webssh.secret']);
+    $tkNonBool = \LibreNMS\Plugins\WebSsh\Services\TicketSigner::issue(['uid' => 1, 'user' => 'a', 'device_id' => 1, 'hostname' => 'h', 'host' => '10.0.0.1', 'port' => 22, 'legacy' => false, 'redact' => 'false'], $GLOBALS['wssh_cfg']['webssh.secret']);
+    $tkNonBoolClaims = \LibreNMS\Plugins\WebSsh\Services\TicketSigner::verify($tkNonBool['ticket'], $GLOBALS['wssh_cfg']['webssh.secret']);
+    itOk(! array_key_exists('redact', $tkOmitClaims) && ($tkNonBoolClaims['redact'] ?? null) === true,
+        'v0.33.0: TicketSigner omits redact when unset and fails closed to true on non-boolean');
+
+    if ($oldRedFile === null) {
+        unset($GLOBALS['wssh_cfg']['webssh.redaction_policy_file']);
+    } else {
+        $GLOBALS['wssh_cfg']['webssh.redaction_policy_file'] = $oldRedFile;
+    }
+    if ($oldRedEnv === null) {
+        unset($GLOBALS['wssh_cfg']['webssh.redact_secrets']);
+    } else {
+        $GLOBALS['wssh_cfg']['webssh.redact_secrets'] = $oldRedEnv;
+    }
+
     // Cleanup temp directory.
     foreach (glob($tmpBase.'/*/*/*') ?: [] as $f) { @unlink($f); }
     foreach (glob($tmpBase.'/*/*') ?: [] as $f) { is_dir($f) ? @rmdir($f) : @unlink($f); }

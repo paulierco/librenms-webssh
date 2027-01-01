@@ -302,6 +302,10 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
   const approver = typeof payload.approver === 'string'
     ? payload.approver.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 128)
     : '';
+  // Optional claim: undefined -> null (proxy uses env setting); non-boolean -> true (fail closed).
+  const redact = payload.redact === undefined
+    ? null
+    : (typeof payload.redact === 'boolean' ? payload.redact : true);
 
   return {
     typ: 'ssh',
@@ -326,6 +330,7 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
     break_glass: Boolean(payload.break_glass),
     approval_id: approvalId,
     approver,
+    redact,
     exp,
   };
 }
