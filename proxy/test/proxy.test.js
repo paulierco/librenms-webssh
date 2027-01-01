@@ -4376,7 +4376,7 @@ test('v0.31.1 1.5 (PR #36 item 1): WebSocket ping survives slow upload and downl
     secret: SECRET,
     auditDir: tmpDir,
     recordTranscripts: false,
-    wsPingIntervalMs: 120,
+    wsPingIntervalMs: 500,
   });
   await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
   const proxyPort = httpServer.address().port;
@@ -4434,7 +4434,7 @@ test('v0.31.1 1.5 (PR #36 item 1): WebSocket ping survives slow upload and downl
     return relay;
   };
   const upRelay = await makeRelay(1024, 256 * 1024, 20);
-  const dnRelay = await makeRelay(256 * 1024, 32 * 1024, 20);
+  const dnRelay = await makeRelay(256 * 1024, 8 * 1024, 20);
   const upRelayPort = upRelay.address().port;
   const dnRelayPort = dnRelay.address().port;
   t.after(() => {
@@ -4447,14 +4447,14 @@ test('v0.31.1 1.5 (PR #36 item 1): WebSocket ping survives slow upload and downl
 
   const now = Math.floor(Date.now() / 1000);
 
-  // 1) Slow upload (> 5 ping intervals of 120ms => > 600ms) finishes cleanly even with autoPong: false.
+  // 1) Slow upload (> 5 ping intervals of 500ms => > 2500ms) finishes cleanly even with autoPong: false.
   const tokUp = signTicket({
     typ: 'ssh', jti: 'jti-ping-up-311-001', uid: 1, user: 'uploader',
     device_id: 1, hostname: 'sw1', host: '127.0.0.1', port: sshPort, legacy: false,
     iat: now, exp: now + 30,
   }, SECRET);
   const wsUp = new WebSocket(`ws://127.0.0.1:${upRelayPort}/plugin/webssh/ws?ticket=${encodeURIComponent(tokUp)}`, { autoPong: false });
-  const uploadPayload = Buffer.alloc(32 * 1024, 0x42);
+  const uploadPayload = Buffer.alloc(128 * 1024, 0x42);
   const upStart = Date.now();
   const uploadResult = await new Promise((resolve) => {
     wsUp.on('close', (code) => resolve({ ok: false, code }));
@@ -4469,10 +4469,10 @@ test('v0.31.1 1.5 (PR #36 item 1): WebSocket ping survives slow upload and downl
   });
   wsUp.close();
   assert.equal(uploadResult.ok, true, `slow upload must finish cleanly, got ${JSON.stringify(uploadResult)}`);
-  assert.ok(uploadResult.elapsed > 600, `slow upload finished too fast (${uploadResult.elapsed}ms) to exceed 5 ping intervals`);
+  assert.ok(uploadResult.elapsed > 2500, `slow upload finished too fast (${uploadResult.elapsed}ms) to exceed 5 ping intervals of 500ms`);
   assert.equal(uploadedSize, uploadPayload.length);
 
-  // 2) Slow download (> 5 ping intervals of 120ms => > 600ms) finishes cleanly via throttled relay.
+  // 2) Slow download (> 5 ping intervals of 500ms => > 2500ms) finishes cleanly via throttled relay.
   // Sends 4 x 256 KB files sequentially so total transfer spans >5 intervals while each individual
   // frame fits within 3*interval (on Linux loopback tcp_wmem+tcp_rmem ~10 MB absorbs a single SFTP
   // frame in-kernel so ws.bufferedAmount stays 0 and ping frames wait behind that frame).
@@ -4507,7 +4507,7 @@ test('v0.31.1 1.5 (PR #36 item 1): WebSocket ping survives slow upload and downl
   });
   wsDn.close();
   assert.equal(downloadResult.ok, true, `slow download must finish cleanly, got ${JSON.stringify(downloadResult)}`);
-  assert.ok(downloadResult.elapsed > 600, `slow download finished too fast (${downloadResult.elapsed}ms) to exceed 5 ping intervals`);
+  assert.ok(downloadResult.elapsed > 2500, `slow download finished too fast (${downloadResult.elapsed}ms) to exceed 5 ping intervals of 500ms`);
   assert.equal(downloadResult.len, downloadBytes.length);
 
   // 3) Completely silent client is terminated after 3 missed checks and session_end is recorded.
@@ -4518,7 +4518,7 @@ test('v0.31.1 1.5 (PR #36 item 1): WebSocket ping survives slow upload and downl
   }, SECRET);
   const wsDead = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(tokDead)}`, { autoPong: false });
   const deadClosed = await new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(false), 1500);
+    const timer = setTimeout(() => resolve(false), 5000);
     wsDead.once('close', () => { clearTimeout(timer); resolve(true); });
     wsDead.on('message', (raw) => {
       const m = JSON.parse(raw.toString('utf8'));
