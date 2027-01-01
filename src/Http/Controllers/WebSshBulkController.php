@@ -476,9 +476,18 @@ final class WebSshBulkController
             if (! AccessGuard::isAdmin($user) && (int) ($check->json('uid') ?? -1) !== $uid) {
                 return response()->json(['error' => 'Forbidden.'], 403);
             }
-            $resp = Http::timeout(4)->withHeaders(['X-WebSSH-Internal-Token' => $tok])->post($proxyUrl.'/internal/bulk/jobs/'.urlencode($jobId).'/cancel');
+            $resp = Http::timeout(4)
+                ->withHeaders(['X-WebSSH-Internal-Token' => $tok])
+                ->post($proxyUrl.'/internal/bulk/jobs/'.urlencode($jobId).'/cancel', [
+                    'cancelled_by' => (string) ($user?->username ?? 'user'),
+                    'cancelled_by_uid' => $uid,
+                ]);
+            $body = is_array($resp->json()) ? $resp->json() : [];
+            if ($resp->ok()) {
+                $body['message'] = 'Cancelled. Commands that had already started may still finish.';
+            }
 
-            return response()->json($resp->json(), $resp->status());
+            return response()->json($body, $resp->status());
         } catch (Throwable) {
             return response()->json(['error' => 'Proxy unreachable.'], 502);
         }

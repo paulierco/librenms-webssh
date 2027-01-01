@@ -296,6 +296,12 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
   const brokerUser = typeof payload.broker_username === 'string'
     ? payload.broker_username.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 128)
     : '';
+  const approvalId = typeof payload.approval_id === 'string' && /^[a-f0-9]{16,64}$/i.test(payload.approval_id.trim())
+    ? payload.approval_id.trim()
+    : '';
+  const approver = typeof payload.approver === 'string'
+    ? payload.approver.replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 128)
+    : '';
 
   return {
     typ: 'ssh',
@@ -318,6 +324,8 @@ export function verifyTicket(token, secret, replayGuard, nowSec = Math.floor(Dat
     brokered: Boolean(payload.brokered || payload.cred_ref),
     broker_username: brokerUser,
     break_glass: Boolean(payload.break_glass),
+    approval_id: approvalId,
+    approver,
     exp,
   };
 }

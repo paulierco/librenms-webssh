@@ -315,6 +315,8 @@
                 : '<span class="label label-success">OK</span>';
         } else if (r.status === 'incomplete') {
             badge = '<span class="label label-warning" title="Command timed out before the device prompt returned; output may be partial">Incomplete</span>';
+        } else if (r.status === 'cancelled') {
+            badge = '<span class="label label-default" title="Cancelled before command started">Cancelled</span>';
         } else {
             badge = '<span class="label label-danger">' + (r.status === 'disconnected' ? 'Disconnected' : (r.status === 'signal' ? 'Terminated' : 'Failed')) + '</span>';
         }
@@ -383,10 +385,14 @@
         if (!activeJobId) return;
         cancelBtn.disabled = true;
         try {
-            await fetch(jobsBaseUrl + '/' + encodeURIComponent(activeJobId) + '/cancel', {
+            const resp = await fetch(jobsBaseUrl + '/' + encodeURIComponent(activeJobId) + '/cancel', {
                 method: 'POST',
                 headers: { 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
             });
+            const body = await resp.json().catch(() => ({}));
+            if (statusEl) {
+                statusEl.textContent = body.message || 'Cancelled. Commands that had already started may still finish.';
+            }
         } catch (_) {}
     });
 
@@ -489,8 +495,14 @@
                             errEl.textContent = job.aborted_reason;
                             errEl.hidden = false;
                         }
-                        const label = job.status === 'cancelled' ? 'Cancelled' : (job.status === 'aborted' ? 'Aborted' : 'Done');
-                        if (statusEl) statusEl.textContent = label + ': ' + okCount + '/' + lastResults.length + ' succeeded.';
+                        const label = job.status === 'cancelled'
+                            ? 'Cancelled. Commands that had already started may still finish.'
+                            : (job.status === 'aborted' ? 'Aborted' : 'Done');
+                        if (statusEl) {
+                            statusEl.textContent = job.status === 'cancelled'
+                                ? label + ' (' + okCount + '/' + lastResults.length + ' succeeded.)'
+                                : (label + ': ' + okCount + '/' + lastResults.length + ' succeeded.');
+                        }
                     }
                 } catch (_) {
                     if (myJobId !== activeJobId) return;

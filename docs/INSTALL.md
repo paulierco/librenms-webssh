@@ -15,7 +15,7 @@ As the `librenms` user, from `/opt/librenms`:
 
 ```bash
 ./scripts/composer_wrapper.php config --global repositories.librenms-webssh '{"type":"vcs","url":"https://github.com/paulierco/librenms-webssh.git","no-api":true}'
-./lnms plugin:add paulierco/librenms-webssh 0.31.1
+./lnms plugin:add paulierco/librenms-webssh 0.32.0
 ```
 
 The plugin is normally enabled right away. To check, open **Overview → Plugins → Plugin Admin** in LibreNMS and make sure **webssh** is enabled.
@@ -181,11 +181,21 @@ If it says `no such user`, stop and follow [Upgrade from 0.28 or earlier](#upgra
 **1.** As `librenms`, from `/opt/librenms`:
 
 ```bash
-./lnms plugin:add paulierco/librenms-webssh 0.31.1
+./lnms plugin:add paulierco/librenms-webssh 0.32.0
 php artisan config:clear && php artisan view:clear && php artisan route:clear
 ```
 
-**2.** As root or with `sudo`:
+**2.** Database migration:
+
+LibreNMS runs `lnms migrate --force` automatically during its daily update, which creates the audit table and adds the new `event_id` column and index. You can also run it right away as `librenms` from `/opt/librenms`:
+
+```bash
+php artisan migrate --force
+```
+
+Session History works with or without this table and always reads from both the database and the log files. To store new sessions in the database (and import older ones), see [Keep history in the database](CONFIGURATION.md#keep-history-in-the-database). To delete old database rows, set `WEBSSH_AUDIT_DB_RETENTION_DAYS` (default `0`, keep forever) and run `php artisan webssh:prune-audit --dry-run` before scheduling it.
+
+**3.** As root or with `sudo`:
 
 ```bash
 sudo rsync -a --delete /opt/librenms/vendor/paulierco/librenms-webssh/proxy/ /opt/librenms-webssh-proxy/
@@ -197,7 +207,7 @@ sudo systemctl daemon-reload
 sudo systemctl restart librenms-webssh-proxy
 ```
 
-**3.** Check that the new version is running:
+**4.** Check that the new version is running:
 
 ```bash
 sleep 3; curl -s http://127.0.0.1:8765/healthz
@@ -215,7 +225,7 @@ Coming from 0.28 or earlier? Read [the next section](#upgrade-from-028-or-earlie
 
 ```bash
 ./lnms plugin:remove community/librenms-webssh
-./lnms plugin:add paulierco/librenms-webssh 0.31.1
+./lnms plugin:add paulierco/librenms-webssh 0.32.0
 php artisan config:clear && php artisan view:clear && php artisan route:clear
 ```
 

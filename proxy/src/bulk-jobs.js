@@ -251,9 +251,17 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
             const canary = await runTarget(targetEntries[nextIdx]);
             nextIdx += 1;
             if (job.cancelled || shuttingDown || !canary) {
-              job.status = 'cancelled';
-              job.finished_at = new Date().toISOString();
-              job.finishedMs = Date.now();
+              if (!job.cancelled) {
+                job.status = 'cancelled';
+                job.finished_at = new Date().toISOString();
+                job.finishedMs = Date.now();
+              } else {
+                const remainingWait = targetEntries.some((te) => te.state === 'running');
+                if (!remainingWait) {
+                  job.finished_at = job.finished_at || new Date().toISOString();
+                  job.finishedMs = job.finishedMs || Date.now();
+                }
+              }
               return;
             }
             if (canary.auth_state === 'failed' || canary.auth_failed) {
@@ -340,14 +348,54 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
     return job ? snapshot(job) : null;
   }
 
-  function cancel(jobId) {
+  function cancel(jobId, actor = {}) {
     const job = jobs.get(String(jobId || ''));
     if (!job) return null;
     if (job.status === 'running') {
+      const nowIso = new Date().toISOString();
+      const actorUser = String(actor.user || job.actor || 'user').replace(/[\x00-\x1f\x7f]/g, '').slice(0, 128);
+      const actorUid = Number(actor.uid ?? job.uid ?? 0);
       job.cancelled = true;
       job.status = 'cancelled';
-      job.finished_at = new Date().toISOString();
+      job.finished_at = nowIso;
       job.finishedMs = Date.now();
+      let cancelledWaiting = 0;
+      for (const entry of job.targetEntries || []) {
+        if (entry.audited || entry.state !== 'waiting') continue;
+        const t = entry.target;
+        entry.state = 'done';
+        entry.audited = true;
+        cancelledWaiting += 1;
+        job.results.push({
+          device_id: Number(t.device_id || 0),
+          hostname: String(t.hostname || t.host || ''),
+          host: `${t.host}:${Number(t.port || 22)}`,
+          os: String(t.os || ''),
+          ok: false,
+          authenticated: false,
+          auth_failed: false,
+          auth_state: 'not_attempted',
+          status: 'cancelled',
+          exit_code: null,
+          stdout: '',
+          stderr: 'Cancelled before command started.',
+          skipped: true,
+          truncated: false,
+          duration_ms: 0,
+          exec_mode: job.mode,
+        });
+        job.completed += 1;
+      }
+      audit?.record({
+        event: 'bulk_cancel',
+        job_id: job.job_id,
+        uid: actorUid,
+        user: actorUser,
+        command: job.command,
+        reason: job.reason,
+        cancelled_count: cancelledWaiting,
+        at: nowIso,
+      });
     }
     return snapshot(job);
   }

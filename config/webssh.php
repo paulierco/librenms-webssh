@@ -91,6 +91,10 @@ return [
     // Directory where librenms-webssh-proxy writes audit.jsonl and optional session transcripts.
     'audit_dir' => rtrim((string) env('WEBSSH_AUDIT_DIR', '/var/log/librenms-webssh'), '/'),
     'audit_enabled' => (bool) env('WEBSSH_AUDIT_ENABLED', true),
+    // Recording (.log/.cast) retention days (mirrors proxy WEBSSH_AUDIT_RETENTION_DAYS for UI notices).
+    'audit_retention_days' => max(0, (int) env('WEBSSH_AUDIT_RETENTION_DAYS', 0)),
+    // Database audit row retention days for `php artisan webssh:prune-audit` (0 = keep forever).
+    'audit_db_retention_days' => max(0, (int) env('WEBSSH_AUDIT_DB_RETENTION_DAYS', 0)),
 
     // Allow users to store encrypted SSH private keys in LibreNMS users_prefs (AES-256-GCM).
     // Keys are never returned to the browser in plaintext; passphrases are never stored.

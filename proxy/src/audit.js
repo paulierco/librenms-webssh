@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -522,6 +523,8 @@ export class AuditLogger {
     const doRedact = this.redactSecrets;
     const MAX_LINE_BUF = 64 * 1024;
     let rawLineBuf = '';
+    let lastCols = Number(meta.cols || 120);
+    let lastRows = Number(meta.rows || 32);
     const redactState = {
       inRouterOsSnmpCommunity: false,
       inRouterOsSnmpPrint: false,
@@ -595,6 +598,27 @@ export class AuditLogger {
     return {
       recorded: true,
       hasCast: Boolean(castStream),
+      get truncated() { return truncated; },
+      get castTruncated() { return castTruncated; },
+      resize(cols, rows) {
+        const nextCols = Math.max(20, Math.min(400, Math.round(Number(cols) || 0)));
+        const nextRows = Math.max(5, Math.min(160, Math.round(Number(rows) || 0)));
+        if (nextCols === lastCols && nextRows === lastRows) return;
+        lastCols = nextCols;
+        lastRows = nextRows;
+        flushPending();
+        if (castStream && !castTruncated) {
+          const elapsed = Math.max(0, (Date.now() - startedMs) / 1000);
+          const line = JSON.stringify([Number(elapsed.toFixed(4)), 'r', `${nextCols}x${nextRows}`]) + '\n';
+          const bytes = Buffer.byteLength(line);
+          if (castWritten + bytes > maxBytes) {
+            castTruncated = true;
+          } else {
+            castWritten += bytes;
+            castStream.write(line);
+          }
+        }
+      },
       write(chunk) {
         const str = String(chunk ?? '');
         if (!str) return;
@@ -633,7 +657,10 @@ export class AuditLogger {
 
   record(entry) {
     if (!this.enabled) return;
-    const line = JSON.stringify(entry) + '\n';
+    const payload = (entry && typeof entry === 'object' && !entry.event_id)
+      ? { event_id: crypto.randomUUID(), ...entry }
+      : entry;
+    const line = JSON.stringify(payload) + '\n';
     try {
       fs.appendFileSync(path.join(this.auditDir, 'audit.jsonl'), line, { mode: 0o640 });
     } catch (err) {

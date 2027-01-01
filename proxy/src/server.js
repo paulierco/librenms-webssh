@@ -20,7 +20,7 @@ function validInternalSecret(req, token) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-function readJsonBody(req, res, maxBytes, onBody) {
+function readJsonBody(req, res, maxBytes, onBody, allowEmpty = false) {
   const chunks = [];
   let total = 0;
   let tooLarge = false;
@@ -41,9 +41,14 @@ function readJsonBody(req, res, maxBytes, onBody) {
   });
   req.on('end', () => {
     if (tooLarge) return;
+    const raw = Buffer.concat(chunks).toString('utf8').trim();
+    if (raw === '' && allowEmpty) {
+      onBody({});
+      return;
+    }
     let body;
     try {
-      body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      body = JSON.parse(raw);
     } catch {
       res.writeHead(400, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: 'Invalid JSON' }));
@@ -51,6 +56,27 @@ function readJsonBody(req, res, maxBytes, onBody) {
     }
     onBody(body);
   });
+}
+
+const ALLOWED_INTERNAL_AUDIT_EVENTS = new Set([
+  'approval_requested',
+  'approval_approved',
+  'approval_denied',
+  'approval_used',
+]);
+
+const SENSITIVE_AUDIT_KEYS = new Set([
+  'password', 'passphrase', 'private_key', 'privateKey', 'sealedKey', 'sealedPassword',
+  'otp', 'code', 'secret', 'token', 'input', 'data', 'responses', 'authorization',
+]);
+
+function stripSensitiveAuditFields(obj) {
+  const out = {};
+  for (const [k, v] of Object.entries(obj || {})) {
+    if (SENSITIVE_AUDIT_KEYS.has(k) || SENSITIVE_AUDIT_KEYS.has(k.toLowerCase())) continue;
+    out[k] = v;
+  }
+  return out;
 }
 
 export function createProxyServer(options = {}) {
@@ -156,15 +182,48 @@ export function createProxyServer(options = {}) {
         res.end(JSON.stringify({ error: 'Forbidden' }));
         return;
       }
-      const target = activeSessions.get(killMatch[1]);
-      if (!target) {
-        res.writeHead(404, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'Session not found' }));
+      readJsonBody(req, res, 16 * 1024, (body) => {
+        const target = activeSessions.get(killMatch[1]);
+        if (!target) {
+          res.writeHead(404, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Session not found' }));
+          return;
+        }
+        const killedBy = typeof body?.killed_by === 'string' ? body.killed_by.replace(/[\x00-\x1f\x7f]/g, '').slice(0, 128) : '';
+        const killedByUid = Number(body?.killed_by_uid || 0);
+        target.kill('Disconnected by administrator.', { killedBy, killedByUid });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+      }, true);
+      return;
+    }
+
+    if (reqUrl.pathname === '/internal/audit' && req.method === 'POST') {
+      if (!validInternalSecret(req, internalToken)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Forbidden' }));
         return;
       }
-      target.kill('Disconnected by administrator.');
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ ok: true }));
+      readJsonBody(req, res, 32 * 1024, (body) => {
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Invalid audit payload' }));
+          return;
+        }
+        const evt = String(body.event || '').trim();
+        if (!ALLOWED_INTERNAL_AUDIT_EVENTS.has(evt)) {
+          res.writeHead(422, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'Unsupported audit event type' }));
+          return;
+        }
+        const clean = stripSensitiveAuditFields(body);
+        clean.event = evt;
+        if (!clean.event_id) clean.event_id = crypto.randomUUID();
+        if (!clean.at) clean.at = new Date().toISOString();
+        audit.record(clean);
+        res.writeHead(201, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, event_id: clean.event_id }));
+      });
       return;
     }
 
@@ -194,9 +253,15 @@ export function createProxyServer(options = {}) {
         res.end(JSON.stringify({ error: 'Forbidden' }));
         return;
       }
-      const job = bulkJobs.cancel(bulkJobCancelMatch[1]);
-      res.writeHead(job ? 200 : 404, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(job || { error: 'Job not found' }));
+      readJsonBody(req, res, 16 * 1024, (body) => {
+        const actor = {
+          user: typeof body?.cancelled_by === 'string' ? body.cancelled_by : '',
+          uid: body?.cancelled_by_uid !== undefined ? Number(body.cancelled_by_uid) : undefined,
+        };
+        const job = bulkJobs.cancel(bulkJobCancelMatch[1], actor);
+        res.writeHead(job ? 200 : 404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(job || { error: 'Job not found' }));
+      }, true);
       return;
     }
 
@@ -254,6 +319,16 @@ export function createProxyServer(options = {}) {
           }
           if (refuseRejectedKeys(res, host, port, fps, scope)) return;
           const entry = hostKeys.seedFingerprints(host, port, fps, scope, String(body.approved_by || 'admin'));
+          audit.record({
+            event: 'hostkey_scanned',
+            host,
+            port,
+            scope: scope || 'target',
+            fingerprint: fps[0] || '',
+            fingerprints: fps,
+            user: String(body.approved_by || 'admin'),
+            at: new Date().toISOString(),
+          });
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ ok: true, fingerprint: fps[0], fingerprints: fps, entry }));
         } catch (err) {
@@ -293,10 +368,33 @@ export function createProxyServer(options = {}) {
           if (entry) audit.record({ event: 'hostkey_replaced', host: entry.host, port: entry.port, new_fingerprint: entry.fingerprint, user: entry.approved_by, at: new Date().toISOString() });
         } else if (reqUrl.pathname.endsWith('/reject')) {
           entry = hostKeys.rejectPending(String(body.key || ''), String(body.rejected_by || 'admin'));
+          if (entry) {
+            audit.record({
+              event: 'hostkey_rejected',
+              host: entry.host,
+              port: entry.port,
+              scope: entry.scope || 'target',
+              fingerprint: entry.pending_fingerprint || entry.last_rejected_fingerprint || entry.fingerprint || '',
+              user: String(body.rejected_by || 'admin'),
+              at: new Date().toISOString(),
+            });
+          }
         } else if (reqUrl.pathname.endsWith('/seed') && body.host && (body.fingerprint || Array.isArray(body.fingerprints))) {
           const fps = Array.isArray(body.fingerprints) && body.fingerprints.length ? body.fingerprints : [body.fingerprint];
           if (refuseRejectedKeys(res, String(body.host), Number(body.port || 22), fps, String(body.scope || ''))) return;
           entry = hostKeys.seedFingerprints(String(body.host), Number(body.port || 22), fps, String(body.scope || ''), String(body.approved_by || 'admin'));
+          if (entry) {
+            audit.record({
+              event: 'hostkey_seeded',
+              host: entry.host,
+              port: entry.port,
+              scope: entry.scope || 'target',
+              fingerprint: entry.fingerprint || fps[0] || '',
+              fingerprints: fps,
+              user: String(body.approved_by || 'admin'),
+              at: new Date().toISOString(),
+            });
+          }
         }
         res.writeHead(entry ? 200 : 404, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(entry ? { ok: true, entry } : { error: 'Host key entry not found' }));
@@ -444,7 +542,7 @@ export function createProxyServer(options = {}) {
           ws.close();
           return;
         }
-        target.addWatcher(ws, ticket.user);
+        target.addWatcher(ws, ticket.user, ticket.uid);
         return;
       }
       if (activeSessions.size >= maxTotalSessions) {

@@ -28,6 +28,7 @@
 <script src="{{ route('webssh.asset', ['file' => 'xterm.min.js', 'v' => \LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion()]) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'xterm-addon-fit.min.js', 'v' => \LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion()]) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'webssh-common.js', 'v' => \LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion()]) }}"></script>
+<script src="{{ route('webssh.asset', ['file' => 'webssh-core.js', 'v' => \LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion()]) }}"></script>
 <script>
 (function () {
     'use strict';
@@ -51,9 +52,19 @@
     });
     const fitAddon = new window.FitAddon.FitAddon();
     term.loadAddon(fitAddon);
-    term.open(document.getElementById('wssh-collab-term'));
+    const termContainer = document.getElementById('wssh-collab-term');
+    term.open(termContainer);
     fitAddon.fit();
-    window.addEventListener('resize', () => fitAddon.fit());
+    let sessionCols = 0;
+    let sessionRows = 0;
+    const applyFit = () => {
+        if (sessionCols > 0 && sessionRows > 0 && window.WebSshCore && window.WebSshCore.scaleTermToFit) {
+            window.WebSshCore.scaleTermToFit(term, termContainer, sessionCols, sessionRows);
+        } else {
+            fitAddon.fit();
+        }
+    };
+    window.addEventListener('resize', applyFit);
 
     let ws = null;
     let pingTimer = null;
@@ -105,10 +116,19 @@
                     statusEl.textContent = 'Joined (' + (msg.access === 'rw' ? 'Read-Write' : 'Read-Only') + ')';
                     statusEl.className = 'label label-success';
                     term.reset();
+                    if (msg.cols && msg.rows) {
+                        sessionCols = Number(msg.cols);
+                        sessionRows = Number(msg.rows);
+                        applyFit();
+                    }
                     term.focus();
                     pingTimer = setInterval(() => {
                         if (ws === sock && sock.readyState === WebSocket.OPEN) sock.send(JSON.stringify({ type: 'ping' }));
                     }, 25000);
+                } else if (msg.type === 'resize' && msg.cols && msg.rows) {
+                    sessionCols = Number(msg.cols);
+                    sessionRows = Number(msg.rows);
+                    applyFit();
                 } else if (msg.type === 'output' && typeof msg.data === 'string') {
                     term.write(msg.data);
                 } else if (msg.type === 'error' || msg.type === 'closed') {
