@@ -1388,20 +1388,27 @@
             jumpBadgeTitle: '',
             watchersText: '',
             lastUsername: '',
+            rbUserDirty: false,
             otpPending: null,
+            otpSubmitted: false,
             forceCard: false,
             hostkeyBannerVisible: false,
             approvalVisible: false,
             everConnected: false,
         };
 
+        rbUser.addEventListener('input', () => { s.rbUserDirty = true; });
         const submitReconnect = () => {
+            const typedUser = rbUser.value.trim();
+            const typedPass = rbPass.value;
+            if (authMode.value === 'password' && !typedPass) { rbPass.focus(); return; }
+            if (typedUser !== s.lastUsername) s.rbUserDirty = true;
             if (activeSession !== s) selectSession(s);
-            if (userInput) userInput.value = rbUser.value.trim();
+            if (userInput) userInput.value = typedUser;
+            rbUser.value = typedUser;
             const pwEl = document.getElementById('wssh-pass');
             if (authMode.value === 'password') {
-                if (!rbPass.value) { rbPass.focus(); return; }
-                if (pwEl) pwEl.value = rbPass.value;
+                if (pwEl) pwEl.value = typedPass;
                 rbPass.value = '';
             }
             s.forceCard = false;
@@ -1415,10 +1422,12 @@
             if (ev.key === 'Enter') { ev.preventDefault(); submitReconnect(); }
         });
         rbMore.addEventListener('click', () => {
+            const typedUser = rbUser.value.trim();
+            if (typedUser !== s.lastUsername) s.rbUserDirty = true;
             s.forceCard = true;
-            if (userInput && rbUser.value.trim()) userInput.value = rbUser.value.trim();
             if (activeSession !== s) selectSession(s);
             else syncActiveUi();
+            if (userInput && typedUser) userInput.value = typedUser;
             if (authMode.value === 'password') document.getElementById('wssh-pass')?.focus();
         });
         idleHint.addEventListener('click', () => selectSession(s));
@@ -1574,7 +1583,9 @@
                 return;
             }
             const answers = inputs.map((el) => el.value);
+            s.otpSubmitted = true;
             hideOtpPrompt(s);
+            if (activeSession !== s) selectSession(s);
             s.ws.send(JSON.stringify({ type: 'kbd_interactive_response', responses: answers }));
             syncActiveUi();
         };
@@ -1766,7 +1777,7 @@
             item.reconnectBar.hidden = !showRb;
             if (showRb) {
                 item.rbMsg.textContent = item.disconnectReason || 'Session closed.';
-                if (item.lastUsername) item.rbUser.value = item.lastUsername;
+                if (item.lastUsername && !item.rbUserDirty) item.rbUser.value = item.lastUsername;
                 item.rbPass.hidden = !isPwMode;
                 item.rbKeyNote.hidden = isPwMode;
             }
@@ -2367,11 +2378,17 @@
                         if (count > 0) flashToast(s.watchersText);
                     }
                 } else if (msg.type === 'connected') {
+                    const wasOtp = s.otpSubmitted;
+                    s.otpSubmitted = false;
+                    s.rbUserDirty = false;
                     hideOtpPrompt(s);
                     s.forceCard = false;
                     s.hostkeyBannerVisible = false;
                     s.approvalVisible = false;
                     clearConnectSecrets();
+                    if (wasOtp && activeSession !== s) {
+                        selectSession(s);
+                    }
                     const jumpOptText = jumpId && jumpSelect ? (jumpSelect.options[jumpSelect.selectedIndex]?.textContent || '').trim() : '';
                     const shortJump = jumpOptText ? jumpOptText.replace(/\s*\([^)]*\)\s*$/, '') : (data.jump ? data.jump.host : '');
                     const via = data.jump ? (' via ' + data.jump.host + ':' + data.jump.port) : '';
