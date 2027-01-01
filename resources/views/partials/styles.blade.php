@@ -154,6 +154,17 @@
 .wssh-signin-overlay { position:absolute; inset:0; z-index:12; display:flex; align-items:flex-start; justify-content:center; padding:18px; background:rgba(15,20,28,.96); overflow-y:auto; }
 .wssh-signin-overlay[hidden] { display:none !important; }
 .wssh-signin-card { width:min(400px, 100%); margin:auto; background:var(--wssh-card); color:var(--wssh-ink); border:1px solid var(--wssh-border); border-radius:10px; padding:22px 24px; box-shadow:0 20px 50px rgba(0,0,0,.45); }
+.wssh-signin-card .alert { max-width:100%; overflow-wrap:anywhere; word-break:break-word; }
+.wssh-signin-card #wssh-hostkey-msg { display:block; max-width:100%; overflow-wrap:anywhere; word-break:break-word; }
+.wssh-pane-otp { position:absolute; inset:0; z-index:11; display:flex; align-items:center; justify-content:center; padding:16px; background:rgba(15,20,28,.92); overflow-y:auto; }
+.wssh-pane-otp[hidden] { display:none !important; }
+.wssh-pane-otp-card { width:min(360px, 100%); background:var(--wssh-card); color:var(--wssh-ink); border:1px solid var(--wssh-accent); border-radius:10px; padding:16px 18px; box-shadow:0 16px 40px rgba(0,0,0,.4); }
+.wssh-pane-idle-hint { position:absolute; inset:0; z-index:5; display:flex; align-items:center; justify-content:center; padding:14px; background:rgba(15,20,28,.88); color:#dce4f0; font-size:13px; text-align:center; cursor:pointer; border:0; width:100%; }
+.wssh-pane-idle-hint[hidden] { display:none !important; }
+.wssh-reconnect-bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:7px 10px; background:#231e24; border-bottom:1px solid #5a343b; color:#f3d2d6; font-size:12px; flex-shrink:0; }
+.wssh-reconnect-bar[hidden] { display:none !important; }
+.wssh-reconnect-bar .wssh-rb-controls { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+.wssh-reconnect-bar .form-control { height:26px; font-size:12px; padding:2px 8px; background:#151921; color:#dce4f0; border:1px solid #5a343b; border-radius:4px; }
 .wssh-signin-title { margin:0 0 14px; font-size:16px; font-weight:700; color:var(--wssh-ink); word-break:break-word; }
 .wssh-auth-seg { display:grid; grid-template-columns:repeat(3, 1fr); border:1px solid var(--wssh-border); border-radius:var(--wssh-radius-sm); overflow:hidden; margin-bottom:14px; }
 .wssh-auth-seg button { border:0; border-right:1px solid var(--wssh-border); background:var(--wssh-card); color:var(--wssh-muted); padding:7px 8px; font-size:12px; font-weight:600; cursor:pointer; }
@@ -189,9 +200,13 @@
 .wssh-hist-details-head h4 { margin:0; font-size:15px; font-weight:700; word-break:break-word; }
 .wssh-hist-details-sub { font-size:12px; color:var(--wssh-muted); margin-bottom:12px; word-break:break-word; }
 .wssh-hist-actions { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:14px; }
+.wssh-hd-meta { display:grid; grid-template-columns:92px minmax(0, 1fr); gap:4px 8px; margin:0 0 12px; padding:8px 10px; background:var(--wssh-stripe); border:1px solid var(--wssh-border); border-radius:var(--wssh-radius-sm); font-size:12px; }
+.wssh-hd-meta dt { color:var(--wssh-muted); font-weight:600; margin:0; }
+.wssh-hd-meta dd { margin:0; word-break:break-word; color:var(--wssh-ink); }
 .wssh-tl-title { font-size:12px; font-weight:700; margin:0 0 8px; }
 .wssh-tl { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:7px; }
 .wssh-tl-row { display:grid; grid-template-columns:54px minmax(0, 1fr); gap:8px; font-size:12px; line-height:1.4; }
+.wssh-tl.has-date .wssh-tl-row { grid-template-columns:96px minmax(0, 1fr); }
 .wssh-tl-time { color:var(--wssh-muted); font-variant-numeric:tabular-nums; font-size:11px; }
 .wssh-tl-msg { word-break:break-word; }
 .wssh-tl-msg.is-err { color:var(--wssh-err); font-weight:600; }

@@ -1014,7 +1014,49 @@ final class AuditLogReader
         $session['has_cast'] = ! empty($session['has_cast']) && $this->recordingExists($sessionId, 'cast');
         $session['has_transcript'] = ! empty($session['has_transcript']) && $this->recordingExists($sessionId, 'log');
 
-        usort($events, static fn (array $a, array $b): int => ($a['ts'] <=> $b['ts']) ?: strcmp($a['key'], $b['key']));
+        // Ensure session_start and session_end are always present in the returned slice even if truncated at 200.
+        if ($truncated) {
+            $ensureEdges = [];
+            if ($startFallback !== null) {
+                $ensureEdges[] = ['ts' => self::eventTimelineTimestamp($startFallback), 'key' => AuditDbStore::dedupKey($startFallback), 'entry' => $startFallback];
+            }
+            if ($primary !== null) {
+                $ensureEdges[] = ['ts' => self::eventTimelineTimestamp($primary), 'key' => AuditDbStore::dedupKey($primary), 'entry' => $primary];
+            }
+            $presentKeys = [];
+            foreach ($events as $item) {
+                $presentKeys[$item['key']] = true;
+            }
+            foreach ($ensureEdges as $edge) {
+                if (! isset($presentKeys[$edge['key']])) {
+                    $events[] = $edge;
+                    $presentKeys[$edge['key']] = true;
+                }
+            }
+            usort($events, static fn (array $a, array $b): int => ($a['ts'] <=> $b['ts']) ?: strcmp($a['key'], $b['key']));
+            if (count($events) > $maxTimeline) {
+                // Trim middle events first so session_start and session_end stay in the 200-event window.
+                $edgeKeys = array_flip(array_map(static fn (array $e): string => $e['key'], $ensureEdges));
+                $kept = [];
+                foreach ($events as $item) {
+                    if (isset($edgeKeys[$item['key']])) {
+                        $kept[] = $item;
+                    }
+                }
+                foreach ($events as $item) {
+                    if (count($kept) >= $maxTimeline) {
+                        break;
+                    }
+                    if (! isset($edgeKeys[$item['key']])) {
+                        $kept[] = $item;
+                    }
+                }
+                $events = $kept;
+                usort($events, static fn (array $a, array $b): int => ($a['ts'] <=> $b['ts']) ?: strcmp($a['key'], $b['key']));
+            }
+        } else {
+            usort($events, static fn (array $a, array $b): int => ($a['ts'] <=> $b['ts']) ?: strcmp($a['key'], $b['key']));
+        }
 
         return [
             'session' => $session,

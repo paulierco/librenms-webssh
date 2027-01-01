@@ -799,19 +799,57 @@ final class AuditDbStore
                 ->where('session_id', $sessionId)
                 ->orderBy('occurred_at')
                 ->orderBy('id')
-                ->limit(200)
+                ->limit(201)
                 ->get();
             $models = is_array($rawModels) ? $rawModels : $rawModels->all();
             $events = [];
             $approvalIds = [];
+            $hasStart = false;
+            $hasEnd = false;
             foreach ($models as $m) {
                 $entry = is_array($m->payload) ? $m->payload : $m->toArray();
-                $events[] = self::stripSensitive($entry);
-                $aid = isset($entry['approval_id']) && is_string($entry['approval_id']) ? trim($entry['approval_id']) : '';
+                $clean = self::stripSensitive($entry);
+                $evName = (string) ($clean['event'] ?? '');
+                if ($evName === 'session_start') {
+                    $hasStart = true;
+                } elseif ($evName === '' || $evName === 'session_end') {
+                    $hasEnd = true;
+                }
+                $events[] = $clean;
+                $aid = isset($clean['approval_id']) && is_string($clean['approval_id']) ? trim($clean['approval_id']) : '';
                 if ($aid !== '' && preg_match('/\A[a-f0-9]{16,64}\z/i', $aid) === 1) {
                     $approvalIds[$aid] = true;
                 }
             }
+
+            // Always fetch session_start and session_end separately so sessions with >200 events never lose them.
+            if (! $hasStart || ! $hasEnd) {
+                $needed = [];
+                if (! $hasStart) {
+                    $needed[] = 'session_start';
+                }
+                if (! $hasEnd) {
+                    $needed[] = 'session_end';
+                }
+                $rawEdge = WebSshAuditEvent::query()
+                    ->where('session_id', $sessionId)
+                    ->whereIn('event', $needed)
+                    ->orderBy('occurred_at')
+                    ->orderBy('id')
+                    ->limit(4)
+                    ->get();
+                $edgeModels = is_array($rawEdge) ? $rawEdge : $rawEdge->all();
+                foreach ($edgeModels as $em) {
+                    $entry = is_array($em->payload) ? $em->payload : $em->toArray();
+                    $clean = self::stripSensitive($entry);
+                    $events[] = $clean;
+                    $aid = isset($clean['approval_id']) && is_string($clean['approval_id']) ? trim($clean['approval_id']) : '';
+                    if ($aid !== '' && preg_match('/\A[a-f0-9]{16,64}\z/i', $aid) === 1) {
+                        $approvalIds[$aid] = true;
+                    }
+                }
+            }
+
             if ($approvalIds !== []) {
                 foreach (self::findApprovalEvents(array_keys($approvalIds)) as $appEvt) {
                     $events[] = $appEvt;

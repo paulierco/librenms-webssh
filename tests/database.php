@@ -649,6 +649,39 @@ if ($phase === 'memory-and-trunc') {
     @rmdir($leakTmp);
     @rmdir($leakDir);
 
+    // 8. PR #44 item 4: Session with 231 events in MariaDB keeps session_start & session_end and sets truncated=true.
+    Capsule::table('webssh_audit_events')->truncate();
+    $bigSid = 'dddddddd-1111-4111-8111-000000000231';
+    AuditDbStore::ingest([
+        'event' => 'session_start', 'event_id' => AuditDbStore::uuidV4(), 'session_id' => $bigSid,
+        'uid' => 20, 'user' => 'alice', 'ssh_user' => 'netops', 'device_id' => 10, 'hostname' => 'big-sw01',
+        'host' => '10.0.0.231', 'port' => 22, 'auth_method' => 'password',
+        'started_at' => '2026-08-01T10:00:00Z', 'at' => '2026-08-01T10:00:00Z',
+    ]);
+    for ($i = 1; $i <= 229; $i++) {
+        AuditDbStore::ingest([
+            'event' => 'command_blocked', 'event_id' => AuditDbStore::uuidV4(), 'session_id' => $bigSid,
+            'uid' => 20, 'user' => 'alice', 'device_id' => 10, 'hostname' => 'big-sw01',
+            'command' => 'reload '.$i, 'reason' => 'policy',
+            'at' => gmdate('Y-m-d\TH:i:s\Z', strtotime('2026-08-01T10:00:00Z') + $i),
+        ]);
+    }
+    AuditDbStore::ingest([
+        'event' => 'session_end', 'event_id' => AuditDbStore::uuidV4(), 'session_id' => $bigSid,
+        'uid' => 20, 'user' => 'alice', 'ssh_user' => 'netops', 'device_id' => 10, 'hostname' => 'big-sw01',
+        'host' => '10.0.0.231', 'port' => 22, 'auth_method' => 'password',
+        'started_at' => '2026-08-01T10:00:00Z', 'ended_at' => '2026-08-01T10:10:00Z',
+        'duration_s' => 600, 'status' => 'client_closed', 'has_transcript' => false, 'has_cast' => false,
+    ]);
+    $bigDet = $reader->findSessionDetails($bigSid, $aliceOld);
+    $bigEvents = array_map(static fn (array $e): string => (string) ($e['event'] ?? ''), $bigDet['timeline'] ?? []);
+    dbOk($bigDet !== null
+        && count($bigDet['timeline']) === 200
+        && $bigDet['truncated'] === true
+        && in_array('session_start', $bigEvents, true)
+        && in_array('session_end', $bigEvents, true),
+        'PR #44 item 4: 231-event session returns 200 rows, truncated=true, and preserves session_start + session_end');
+
     @unlink($bigFile);
     @rmdir($bigDir);
     @unlink($gzDir.'/audit.jsonl.1.gz');

@@ -62,7 +62,8 @@
             .wssh-term-shell.is-split-active .wssh-term-viewport { height:540px; }
             .wssh-term-shell.is-fullscreen .wssh-term-viewport { flex:1; height:auto; min-height:0; }
             .wssh-term-viewport.is-split { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
-            .wssh-term-pane { width:100%; height:100%; min-width:0; min-height:0; overflow:hidden; }
+            .wssh-term-pane { position:relative; display:flex; flex-direction:column; width:100%; height:100%; min-width:0; min-height:0; overflow:hidden; }
+            .wssh-term-host { flex:1; min-height:0; width:100%; overflow:hidden; }
             .wssh-term-viewport.is-split .wssh-term-pane { border:1px solid #2b3240; border-radius:4px; padding:4px; box-sizing:border-box; }
             .wssh-term-viewport.is-split .wssh-term-pane.is-focused { border-color:#58a6ff; }
             .wssh-session-strip { display:flex; align-items:center; gap:4px; padding:4px 10px; background:#141821; border-bottom:1px solid #2b3240; font-size:11px; }
@@ -802,7 +803,7 @@
     const escHtml = WSSH.escHtml;
     function clearConnectSecrets() {
         WSSH.clearInputs(['wssh-pass', 'wssh-key', 'wssh-passphrase', 'wssh-saved-passphrase', 'wssh-jump-pass', 'wssh-jump-key', 'wssh-jump-passphrase', 'wssh-jump-saved-passphrase']);
-        document.querySelectorAll('#wssh-otp-fields input').forEach((el) => { el.value = ''; });
+        document.querySelectorAll('#wssh-otp-fields input, .wssh-pane-otp input, .wssh-rb-pass').forEach((el) => { el.value = ''; });
     }
     async function refreshHistory() {
         const container = document.getElementById('wssh-history-container');
@@ -1273,6 +1274,72 @@
         pane.hidden = true;
         termEl.appendChild(pane);
 
+        // Compact reconnect bar above terminal output (shown after disconnect on a previously connected tab).
+        const rb = document.createElement('div');
+        rb.className = 'wssh-reconnect-bar';
+        rb.hidden = true;
+        const rbMsg = document.createElement('span');
+        rbMsg.className = 'wssh-rb-reason';
+        rbMsg.textContent = 'Session closed.';
+        const rbCtrls = document.createElement('div');
+        rbCtrls.className = 'wssh-rb-controls';
+        const rbUser = document.createElement('input');
+        rbUser.type = 'text';
+        rbUser.className = 'form-control input-sm wssh-rb-user';
+        rbUser.placeholder = 'Username';
+        rbUser.autocomplete = 'username';
+        rbUser.style.width = '115px';
+        rbUser.value = userInput ? userInput.value : '';
+        const rbPass = document.createElement('input');
+        rbPass.type = 'password';
+        rbPass.className = 'form-control input-sm wssh-rb-pass';
+        rbPass.placeholder = 'Password';
+        rbPass.autocomplete = 'current-password';
+        rbPass.style.width = '135px';
+        const rbKeyNote = document.createElement('span');
+        rbKeyNote.className = 'text-muted';
+        rbKeyNote.style.fontSize = '11px';
+        rbKeyNote.hidden = true;
+        rbKeyNote.textContent = 'Using key login';
+        const rbGo = document.createElement('button');
+        rbGo.type = 'button';
+        rbGo.className = 'btn btn-primary btn-xs';
+        rbGo.setAttribute('data-wssh-reconnect-go', '');
+        rbGo.innerHTML = '<i class="fa fa-refresh"></i> Reconnect';
+        const rbMore = document.createElement('button');
+        rbMore.type = 'button';
+        rbMore.className = 'btn btn-default btn-xs';
+        rbMore.setAttribute('data-wssh-reconnect-more', '');
+        rbMore.textContent = 'More options';
+        rbCtrls.appendChild(rbUser);
+        rbCtrls.appendChild(rbPass);
+        rbCtrls.appendChild(rbKeyNote);
+        rbCtrls.appendChild(rbGo);
+        rbCtrls.appendChild(rbMore);
+        rb.appendChild(rbMsg);
+        rb.appendChild(rbCtrls);
+        pane.appendChild(rb);
+
+        const termHost = document.createElement('div');
+        termHost.className = 'wssh-term-host';
+        pane.appendChild(termHost);
+
+        // Per-pane OTP overlay (so pane 2 can prompt for a code while pane 1 stays active & typeable).
+        const otpPane = document.createElement('div');
+        otpPane.className = 'wssh-pane-otp';
+        otpPane.hidden = true;
+        otpPane.setAttribute('role', 'region');
+        otpPane.setAttribute('aria-label', 'One-time verification code');
+        pane.appendChild(otpPane);
+
+        // Clickable hint shown on an inactive never-connected pane in split view.
+        const idleHint = document.createElement('button');
+        idleHint.type = 'button';
+        idleHint.className = 'wssh-pane-idle-hint';
+        idleHint.hidden = true;
+        idleHint.textContent = 'Sign in to ' + tHostname;
+        pane.appendChild(idleHint);
+
         const t = new window.Terminal({
             cursorBlink: true,
             fontSize,
@@ -1284,7 +1351,7 @@
         if (fit) t.loadAddon(fit);
         const search = typeof SearchCtor === 'function' ? new SearchCtor() : null;
         if (search) t.loadAddon(search);
-        t.open(pane);
+        t.open(termHost);
         t.writeln('\x1b[90mLibreNMS WebSSH ready (' + tHostname + ' · Tab #' + sessionSeq + '). Enter credentials above and click Connect.\x1b[0m');
 
         const s = {
@@ -1296,6 +1363,15 @@
             ticketUrl: tTicketUrl,
             lineBuf: '',
             pane,
+            termHost,
+            reconnectBar: rb,
+            rbMsg,
+            rbUser,
+            rbPass,
+            rbKeyNote,
+            otpPane,
+            otpTimerId: null,
+            idleHint,
             term: t,
             fitAddon: fit,
             searchAddon: search,
@@ -1305,6 +1381,7 @@
             remoteSessionId: null,
             state: 'idle',
             statusText: 'Disconnected',
+            disconnectReason: 'Session closed.',
             hostKeyText: '',
             hostKeyTitle: '',
             jumpBadgeText: '',
@@ -1312,8 +1389,39 @@
             watchersText: '',
             lastUsername: '',
             otpPending: null,
+            forceCard: false,
+            hostkeyBannerVisible: false,
+            approvalVisible: false,
             everConnected: false,
         };
+
+        const submitReconnect = () => {
+            if (activeSession !== s) selectSession(s);
+            if (userInput) userInput.value = rbUser.value.trim();
+            const pwEl = document.getElementById('wssh-pass');
+            if (authMode.value === 'password') {
+                if (!rbPass.value) { rbPass.focus(); return; }
+                if (pwEl) pwEl.value = rbPass.value;
+                rbPass.value = '';
+            }
+            s.forceCard = false;
+            form.requestSubmit();
+        };
+        rbGo.addEventListener('click', submitReconnect);
+        rbPass.addEventListener('keydown', (ev) => {
+            if (ev.key === 'Enter') { ev.preventDefault(); submitReconnect(); }
+        });
+        rbUser.addEventListener('keydown', (ev) => {
+            if (ev.key === 'Enter') { ev.preventDefault(); submitReconnect(); }
+        });
+        rbMore.addEventListener('click', () => {
+            s.forceCard = true;
+            if (userInput && rbUser.value.trim()) userInput.value = rbUser.value.trim();
+            if (activeSession !== s) selectSession(s);
+            else syncActiveUi();
+            if (authMode.value === 'password') document.getElementById('wssh-pass')?.focus();
+        });
+        idleHint.addEventListener('click', () => selectSession(s));
 
         t.onData((data) => {
             const broadcast = Boolean(document.getElementById('wssh-broadcast')?.checked);
@@ -1346,7 +1454,7 @@
             if (sel) copyTextFallback(sel).then((ok) => { if (ok) flashToast('Copied'); });
         });
 
-        pane.addEventListener('mousedown', () => {
+        termHost.addEventListener('mousedown', () => {
             if (activeSession !== s) selectSession(s);
         });
 
@@ -1401,41 +1509,92 @@
         });
     }
 
-    let otpTimerId = null;
-    function stopOtpTimer() {
-        if (otpTimerId) { clearInterval(otpTimerId); otpTimerId = null; }
+    function plainDisconnectReason(rawMessage) {
+        const m = String(rawMessage || '').toLowerCase();
+        if (!m || m.includes('remote ssh session closed') || m === 'closed' || m === 'client_closed') {
+            return 'Session closed.';
+        }
+        if (m.includes('inactivity') || m.includes('idle')) return 'Closed: idle timeout.';
+        if (m.includes('maximum session duration') || m.includes('max_duration')) return 'Closed: maximum duration reached.';
+        if (m.includes('administrator') || m.includes('admin_killed')) return 'Disconnected by an admin.';
+        if (m.includes('shutting down') || m.includes('proxy restarted') || m.includes('proxy_shutdown')) return 'Disconnected: proxy restarted.';
+        if (m.includes('connection lost') || m.includes('ws_error')) return 'Connection lost.';
+        return String(rawMessage);
     }
-    function hideOtpPrompt() {
-        stopOtpTimer();
+
+    function stopOtpTimer(s) {
+        if (s && s.otpTimerId) { clearInterval(s.otpTimerId); s.otpTimerId = null; }
+    }
+    function hideOtpPrompt(s) {
+        if (s) {
+            stopOtpTimer(s);
+            s.otpPending = null;
+            if (s.otpPane) {
+                s.otpPane.querySelectorAll('input').forEach((el) => { el.value = ''; });
+                s.otpPane.textContent = '';
+                s.otpPane.hidden = true;
+            }
+        }
         if (otpBox) otpBox.hidden = true;
         if (signinFieldsEl) signinFieldsEl.hidden = false;
-        if (otpFieldsEl) {
-            otpFieldsEl.querySelectorAll('input').forEach((el) => { el.value = ''; });
-            otpFieldsEl.textContent = '';
-        }
     }
     function showOtpPrompt(s, msg) {
-        if (!otpBox || !otpFieldsEl) return;
-        stopOtpTimer();
+        if (!s || !s.otpPane) return;
+        stopOtpTimer(s);
         const timeoutSec = Math.max(1, Number(msg.timeout_s || 60));
         const deadline = Date.now() + timeoutSec * 1000;
-        if (otpTitleEl) otpTitleEl.textContent = msg.name || 'Verification code';
-        if (otpInstrEl) {
-            otpInstrEl.textContent = msg.instructions || '';
-            otpInstrEl.hidden = !msg.instructions;
+        s.otpPane.textContent = '';
+
+        const card = document.createElement('div');
+        card.className = 'wssh-pane-otp-card';
+        const head = document.createElement('div');
+        head.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px';
+        const title = document.createElement('strong');
+        title.style.fontSize = '13px';
+        title.textContent = msg.name || 'Verification code';
+        const timer = document.createElement('span');
+        timer.style.cssText = 'font-size:11px;color:var(--wssh-muted);font-variant-numeric:tabular-nums';
+        head.appendChild(title);
+        head.appendChild(timer);
+        card.appendChild(head);
+
+        if (msg.instructions) {
+            const instr = document.createElement('p');
+            instr.style.cssText = 'font-size:12px;margin:0 0 8px;white-space:pre-wrap;color:var(--wssh-muted)';
+            instr.textContent = msg.instructions;
+            card.appendChild(instr);
         }
-        otpFieldsEl.textContent = '';
+
+        const fields = document.createElement('div');
         const prompts = Array.isArray(msg.prompts) ? msg.prompts : [];
         const inputs = [];
+        const submitAnswers = () => {
+            if (!s.otpPending || !s.ws || s.ws.readyState !== WebSocket.OPEN) {
+                hideOtpPrompt(s);
+                return;
+            }
+            const answers = inputs.map((el) => el.value);
+            hideOtpPrompt(s);
+            s.ws.send(JSON.stringify({ type: 'kbd_interactive_response', responses: answers }));
+            syncActiveUi();
+        };
+        const cancelAnswers = () => {
+            const pending = s.otpPending;
+            if (pending && s.ws && s.ws.readyState === WebSocket.OPEN) {
+                s.ws.send(JSON.stringify({ type: 'kbd_interactive_response', responses: (pending.prompts || []).map(() => '') }));
+            }
+            hideOtpPrompt(s);
+            syncActiveUi();
+        };
         prompts.forEach((p, idx) => {
             const wrap = document.createElement('div');
             wrap.className = 'wssh-signin-field';
             wrap.style.marginBottom = '8px';
             const lbl = document.createElement('label');
-            lbl.htmlFor = 'wssh-otp-input-' + idx;
+            lbl.htmlFor = 'wssh-otp-input-' + s.id + '-' + idx;
             lbl.textContent = p.prompt || 'Code';
             const inp = document.createElement('input');
-            inp.id = 'wssh-otp-input-' + idx;
+            inp.id = 'wssh-otp-input-' + s.id + '-' + idx;
             inp.type = p.echo ? 'text' : 'password';
             inp.className = 'form-control input-sm';
             inp.autocomplete = 'one-time-code';
@@ -1443,51 +1602,48 @@
                 if (ev.key === 'Enter') {
                     ev.preventDefault();
                     if (idx < inputs.length - 1) inputs[idx + 1].focus();
-                    else otpSubmitBtn?.click();
+                    else submitAnswers();
                 } else if (ev.key === 'Escape') {
                     ev.preventDefault();
-                    otpCancelBtn?.click();
+                    cancelAnswers();
                 }
             });
             wrap.appendChild(lbl);
             wrap.appendChild(inp);
-            otpFieldsEl.appendChild(wrap);
+            fields.appendChild(wrap);
             inputs.push(inp);
         });
+        card.appendChild(fields);
+
+        const actions = document.createElement('div');
+        actions.style.cssText = 'display:flex;gap:8px;margin-top:8px';
+        const subBtn = document.createElement('button');
+        subBtn.type = 'button';
+        subBtn.className = 'btn btn-primary btn-sm';
+        subBtn.style.flex = '1';
+        subBtn.textContent = 'Verify';
+        subBtn.addEventListener('click', submitAnswers);
+        const canBtn = document.createElement('button');
+        canBtn.type = 'button';
+        canBtn.className = 'btn btn-default btn-sm';
+        canBtn.textContent = 'Cancel';
+        canBtn.addEventListener('click', cancelAnswers);
+        actions.appendChild(subBtn);
+        actions.appendChild(canBtn);
+        card.appendChild(actions);
+
+        s.otpPane.appendChild(card);
+        s.otpPane.hidden = false;
+
         const updateTimer = () => {
             const rem = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-            if (otpTimerEl) otpTimerEl.textContent = rem + 's left';
-            if (rem <= 0) stopOtpTimer();
+            timer.textContent = rem + 's left';
+            if (rem <= 0) stopOtpTimer(s);
         };
         updateTimer();
-        otpTimerId = setInterval(updateTimer, 500);
-        if (signinFieldsEl) signinFieldsEl.hidden = true;
-        otpBox.hidden = false;
-        if (signinOverlay) signinOverlay.hidden = false;
-        if (inputs[0]) inputs[0].focus();
+        s.otpTimerId = setInterval(updateTimer, 500);
+        if (s === activeSession && inputs[0]) inputs[0].focus();
     }
-    otpSubmitBtn?.addEventListener('click', () => {
-        const s = activeSession;
-        const pending = s && s.otpPending;
-        if (!pending || !s.ws || s.ws.readyState !== WebSocket.OPEN) {
-            hideOtpPrompt();
-            return;
-        }
-        const answers = Array.from(otpFieldsEl.querySelectorAll('input')).map((el) => el.value);
-        s.otpPending = null;
-        hideOtpPrompt();
-        s.ws.send(JSON.stringify({ type: 'kbd_interactive_response', responses: answers }));
-    });
-    otpCancelBtn?.addEventListener('click', () => {
-        const s = activeSession;
-        const pending = s && s.otpPending;
-        if (pending && s.ws && s.ws.readyState === WebSocket.OPEN) {
-            const blanks = (pending.prompts || []).map(() => '');
-            s.ws.send(JSON.stringify({ type: 'kbd_interactive_response', responses: blanks }));
-        }
-        if (s) s.otpPending = null;
-        hideOtpPrompt();
-    });
 
     const FIELD_ERROR_MAP = {
         user: { errId: 'wssh-err-user', inputId: 'wssh-user', adv: false },
@@ -1534,8 +1690,6 @@
         ws = s.ws;
         sessionLog = s.log;
         if (s.lastUsername && userInput) userInput.value = s.lastUsername;
-        if (s.otpPending) showOtpPrompt(s, s.otpPending);
-        else hideOtpPrompt();
         updateSplitLayout();
         applyTheme(currentTheme);
         syncActiveUi();
@@ -1551,6 +1705,11 @@
 
     function closeSessionTab(s) {
         if (sessions.length <= 1) return;
+        stopOtpTimer(s);
+        if (signinOverlay && signinOverlay.parentElement === s.pane && termEl.parentElement) {
+            termEl.parentElement.appendChild(signinOverlay);
+            signinOverlay.hidden = true;
+        }
         if (s.ws) { try { s.ws.close(); } catch {} s.ws = null; }
         try { s.term.dispose(); } catch {}
         s.pane.remove();
@@ -1584,10 +1743,35 @@
         if (sftpToggleBtn) sftpToggleBtn.hidden = (state !== 'connected');
         if (sftpDrawer && state !== 'connected') sftpDrawer.hidden = true;
         if (signinTitleEl) signinTitleEl.textContent = 'Sign in to ' + activeSession.hostname;
+
+        // Item 2: mount the sign-in overlay inside the active pane so it never covers the other split pane.
         const prevOverlayHidden = signinOverlay ? signinOverlay.hidden : true;
+        const needsCard = (state !== 'connected' && !activeSession.otpPending) && (
+            !activeSession.everConnected
+            || activeSession.forceCard
+            || activeSession.hostkeyBannerVisible
+            || activeSession.approvalVisible
+        );
         if (signinOverlay) {
-            signinOverlay.hidden = (state === 'connected');
+            if (signinOverlay.parentElement !== activeSession.pane) {
+                activeSession.pane.appendChild(signinOverlay);
+            }
+            signinOverlay.hidden = !needsCard;
         }
+        // Sync per-pane reconnect bars and inactive idle hints across all panes.
+        const isPwMode = authMode.value === 'password';
+        sessions.forEach((item) => {
+            const itemDisconnectedAfterConn = item.everConnected && item.state !== 'connected' && item.state !== 'connecting';
+            const showRb = itemDisconnectedAfterConn && !item.otpPending && !(item === activeSession && needsCard);
+            item.reconnectBar.hidden = !showRb;
+            if (showRb) {
+                item.rbMsg.textContent = item.disconnectReason || 'Session closed.';
+                if (item.lastUsername) item.rbUser.value = item.lastUsername;
+                item.rbPass.hidden = !isPwMode;
+                item.rbKeyNote.hidden = isPwMode;
+            }
+            item.idleHint.hidden = !(item !== activeSession && !item.everConnected && item.state !== 'connected' && item.state !== 'connecting' && !item.otpPending);
+        });
         form.hidden = false;
         const prevConnected = shellEl.classList.contains('is-connected');
         shellEl.classList.toggle('is-connected', state === 'connected');
@@ -1932,22 +2116,31 @@
 
     function doDisconnect() {
         if (!activeSession) return;
-        activeSession.otpPending = null;
-        hideOtpPrompt();
+        const s = activeSession;
+        hideOtpPrompt(s);
         clearConnectSecrets();
-        if (activeSession.ws) { activeSession.ws.close(); activeSession.ws = null; }
+        s.forceCard = false;
+        s.disconnectReason = 'Session closed.';
+        if (s.ws) { s.ws.close(); s.ws = null; }
         ws = null;
-        setSessionStatus(activeSession, 'idle', 'Disconnected');
+        setSessionStatus(s, 'idle', 'Disconnected');
+        if (s.everConnected && authMode.value === 'password') {
+            setTimeout(() => { if (s === activeSession && !s.reconnectBar.hidden) s.rbPass.focus(); }, 20);
+        }
         setTimeout(refreshHistory, 400);
     }
     btnDisconnect.addEventListener('click', doDisconnect);
     barDisconnect?.addEventListener('click', doDisconnect);
     function triggerReconnect() {
         clearConnectSecrets();
-        if (activeSession && activeSession.lastUsername && userInput) {
-            userInput.value = activeSession.lastUsername;
+        if (!activeSession) return;
+        if (activeSession.lastUsername && userInput) userInput.value = activeSession.lastUsername;
+        if (activeSession.everConnected && !activeSession.reconnectBar.hidden && authMode.value === 'password') {
+            activeSession.rbPass.focus();
+            return;
         }
-        if (signinOverlay) signinOverlay.hidden = false;
+        activeSession.forceCard = true;
+        syncActiveUi();
         if (authMode.value === 'password') document.getElementById('wssh-pass')?.focus();
         else if (authMode.value === 'saved_key') savedKeySelect?.focus();
         else document.getElementById('wssh-key')?.focus();
@@ -1955,8 +2148,10 @@
     barReconnect?.addEventListener('click', triggerReconnect);
     document.getElementById('wssh-trust-new-key')?.addEventListener('click', () => {
         pendingTrustNewHostKey = true;
+        if (activeSession) activeSession.hostkeyBannerVisible = false;
         if (hkBanner) hkBanner.hidden = true;
-        if (signinOverlay) signinOverlay.hidden = false;
+        if (activeSession) activeSession.forceCard = true;
+        syncActiveUi();
         if (authMode.value === 'saved_key' && savedKeySelect?.value) {
             form.requestSubmit();
         } else {
@@ -1976,6 +2171,8 @@
         }
         if (hkBanner) hkBanner.hidden = true;
         const s = activeSession || createSessionTab();
+        s.hostkeyBannerVisible = false;
+        s.approvalVisible = false;
         const username = document.getElementById('wssh-user').value.trim();
         const mode = authMode.value;
         const password = document.getElementById('wssh-pass').value;
@@ -2062,11 +2259,13 @@
             const data = await resp.json().catch(() => ({}));
             if (resp.status === 202 && data.approval_required) {
                 s.approvalId = data.approval_id || '';
+                s.approvalVisible = true;
                 if (approvalMsgEl) approvalMsgEl.textContent = data.message || ('Second-person approval required (ID: ' + s.approvalId + ').');
                 if (approvalBanner) approvalBanner.hidden = false;
                 setSessionStatus(s, 'idle', 'Awaiting approval');
                 return;
             }
+            s.approvalVisible = false;
             if (approvalBanner) approvalBanner.hidden = true;
             if (!resp.ok || !data.ticket) {
                 if (data.sensitive_device && reasonHintEl) {
@@ -2121,7 +2320,8 @@
                     clearConnectSecrets();
                 } else if (msg.type === 'kbd_interactive' && Array.isArray(msg.prompts)) {
                     s.otpPending = msg;
-                    if (s === activeSession) showOtpPrompt(s, msg);
+                    showOtpPrompt(s, msg);
+                    syncActiveUi();
                 } else if (msg.type === 'hostkey') {
                     const badge = window.WebSshTerminal.formatHostKeyBadge(msg.status, msg.fingerprint, msg.error);
                     s.hostKeyText = badge.text;
@@ -2135,6 +2335,7 @@
                         hkBadge.className = s.hostKeyCls;
                     }
                     if (msg.status === 'error' || msg.status === 'unknown' || msg.status === 'rejected') {
+                        s.hostkeyBannerVisible = true;
                         if (s === activeSession && hkBanner && hkMsg) {
                             hkMsg.textContent = msg.error || (msg.status === 'rejected'
                                 ? 'SSH host key was rejected by an administrator. Approve or pre-seed it on the Host Keys page.'
@@ -2143,11 +2344,16 @@
                             if (trustBtn) trustBtn.hidden = (msg.status === 'rejected' || msg.status === 'error');
                             hkBanner.hidden = false;
                         }
-                    } else if (msg.status === 'changed' && hkBanner && hkMsg) {
-                        const trustBtn = document.getElementById('wssh-trust-new-key');
-                        if (trustBtn) trustBtn.hidden = false;
-                        hkMsg.textContent = 'WARNING: SSH host key changed! Previous: ' + (msg.previousFingerprint || '?') + ' · New: ' + (msg.fingerprint || '?');
-                        hkBanner.hidden = false;
+                        if (s === activeSession) showError('');
+                    } else if (msg.status === 'changed') {
+                        s.hostkeyBannerVisible = true;
+                        if (hkBanner && hkMsg) {
+                            const trustBtn = document.getElementById('wssh-trust-new-key');
+                            if (trustBtn) trustBtn.hidden = false;
+                            hkMsg.textContent = 'WARNING: SSH host key changed! Previous: ' + (msg.previousFingerprint || '?') + ' · New: ' + (msg.fingerprint || '?');
+                            hkBanner.hidden = false;
+                        }
+                        if (s === activeSession) showError('');
                     }
                 } else if (msg.type === 'watchers') {
                     const count = Number(msg.count) || 0;
@@ -2161,8 +2367,10 @@
                         if (count > 0) flashToast(s.watchersText);
                     }
                 } else if (msg.type === 'connected') {
-                    s.otpPending = null;
-                    if (s === activeSession) hideOtpPrompt();
+                    hideOtpPrompt(s);
+                    s.forceCard = false;
+                    s.hostkeyBannerVisible = false;
+                    s.approvalVisible = false;
                     clearConnectSecrets();
                     const jumpOptText = jumpId && jumpSelect ? (jumpSelect.options[jumpSelect.selectedIndex]?.textContent || '').trim() : '';
                     const shortJump = jumpOptText ? jumpOptText.replace(/\s*\([^)]*\)\s*$/, '') : (data.jump ? data.jump.host : '');
@@ -2227,18 +2435,29 @@
                         if (sftpStatusEl) sftpStatusEl.textContent = 'Error: ' + (m.message || 'SFTP error');
                     },
                     error: (m) => {
-                        s.otpPending = null;
-                        if (s === activeSession) hideOtpPrompt();
+                        hideOtpPrompt(s);
                         clearConnectSecrets();
-                        showError(m.message || 'SSH session error');
+                        s.disconnectReason = plainDisconnectReason(m.message || 'SSH session error.');
+                        if (!s.hostkeyBannerVisible) {
+                            showError(m.message || 'SSH session error');
+                        } else {
+                            showError('');
+                        }
                         setSessionStatus(s, 'error', 'Error');
+                        if (s === activeSession && !s.hostkeyBannerVisible && authMode.value === 'password') {
+                            if (s.everConnected && !s.reconnectBar.hidden) s.rbPass.focus();
+                            else if (signinOverlay && !signinOverlay.hidden) document.getElementById('wssh-pass')?.focus();
+                        }
                     },
                     closed: (m) => {
-                        s.otpPending = null;
-                        if (s === activeSession) hideOtpPrompt();
+                        hideOtpPrompt(s);
                         clearConnectSecrets();
+                        s.disconnectReason = plainDisconnectReason(m.message || 'Session closed.');
                         s.term.writeln('\r\n\x1b[90m[' + (m.message || 'Session closed') + ']\x1b[0m');
                         setSessionStatus(s, 'idle', 'Disconnected');
+                        if (s === activeSession && s.everConnected && authMode.value === 'password') {
+                            setTimeout(() => { if (!s.reconnectBar.hidden) s.rbPass.focus(); }, 20);
+                        }
                         setTimeout(refreshHistory, 400);
                     },
                 })) {
@@ -2253,15 +2472,18 @@
                 WSSH.explainConnectionFailure(proxyStatusUrl).then((message) => {
                     if (errEl && !errEl.hidden && errEl.textContent === checking) showError(message);
                 });
+                s.disconnectReason = 'Connection lost.';
                 setSessionStatus(s, 'error', 'Connection failed');
             };
             sock.onclose = () => {
                 if (s.ws !== sock) return;
                 if (s.pingTimer) { clearInterval(s.pingTimer); s.pingTimer = null; }
-                s.otpPending = null;
-                if (s === activeSession) hideOtpPrompt();
+                hideOtpPrompt(s);
                 clearConnectSecrets();
-                if (s.state !== 'error') setSessionStatus(s, 'idle', 'Disconnected');
+                if (s.state !== 'error') {
+                    if (!s.disconnectReason) s.disconnectReason = 'Session closed.';
+                    setSessionStatus(s, 'idle', 'Disconnected');
+                }
                 s.ws = null;
                 s.remoteSessionId = null;
                 s.jumpBadgeText = '';
@@ -2270,6 +2492,9 @@
                     ws = null;
                     if (jumpBadge) jumpBadge.hidden = true;
                     if (watchersBadge) watchersBadge.hidden = true;
+                    if (s.everConnected && !s.reconnectBar.hidden && authMode.value === 'password') {
+                        setTimeout(() => s.rbPass.focus(), 20);
+                    }
                 }
                 setTimeout(refreshHistory, 400);
             };

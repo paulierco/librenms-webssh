@@ -13,14 +13,53 @@
     const bodyEl = document.getElementById('wssh-hd-body');
     const closeBtn = document.getElementById('wssh-hd-close');
 
+    const STATUS_MAP = {
+        client_closed: { text: 'Closed', tone: '' },
+        closed: { text: 'Closed', tone: '' },
+        disconnected: { text: 'Disconnected', tone: '' },
+        connected: { text: 'Active', tone: '' },
+        idle_timeout: { text: 'Closed after idle timeout', tone: 'warn' },
+        max_duration: { text: 'Closed at max duration', tone: 'warn' },
+        auth_timeout: { text: 'Auth timeout', tone: 'warn' },
+        connect_timeout: { text: 'Connect timeout', tone: 'warn' },
+        ki_timeout: { text: 'Code timeout', tone: 'warn' },
+        login_timeout: { text: 'Login timeout', tone: 'warn' },
+        ssh_error: { text: 'SSH error', tone: 'err' },
+        shell_error: { text: 'Shell error', tone: 'err' },
+        ws_error: { text: 'Connection lost', tone: 'err' },
+        proxy_shutdown: { text: 'Proxy restarted', tone: 'warn' },
+        admin_killed: { text: 'Admin killed', tone: 'err' },
+        jump_error: { text: 'Jump error', tone: 'err' },
+        interrupted: { text: 'Interrupted', tone: 'err' },
+        cancelled: { text: 'Cancelled', tone: '' },
+        aborted: { text: 'Aborted', tone: 'warn' },
+        error: { text: 'Error', tone: 'err' },
+        timeout: { text: 'Timed out', tone: 'warn' },
+        incomplete: { text: 'Incomplete', tone: 'warn' },
+        signal: { text: 'Ended by signal', tone: 'err' },
+        unknown: { text: 'Unknown result', tone: 'warn' },
+        changed: { text: 'Host key changed', tone: 'warn' },
+        ok: { text: 'OK', tone: '' },
+    };
+
     function fmtLocal(iso, includeDate) {
         if (!iso) return '—';
         const d = new Date(iso);
         if (Number.isNaN(d.getTime())) return String(iso).replace('T', ' ').replace('Z', '');
+        const otherYear = d.getFullYear() !== (new Date()).getFullYear();
         if (includeDate) {
-            return d.toLocaleString(undefined, { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
+            const opts = { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false };
+            if (otherYear) opts.year = 'numeric';
+            return d.toLocaleString(undefined, opts);
         }
         return d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false });
+    }
+
+    function localDayKey(iso) {
+        if (!iso) return '';
+        const d = new Date(iso);
+        if (Number.isNaN(d.getTime())) return '';
+        return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
     }
 
     function fmtUtcLabel(iso) {
@@ -55,6 +94,7 @@
 
     function eventDescription(evt) {
         const name = String(evt.event || 'session_end');
+        const errSuffix = evt.error ? (': ' + evt.error) : '';
         if (name === 'approval_requested') {
             return { text: 'Approval requested by ' + (evt.user || 'user') + (evt.reason ? ' (' + evt.reason + ')' : ''), tone: 'warn' };
         }
@@ -74,11 +114,13 @@
         }
         if (name === 'sftp_upload') {
             const ok = evt.ok !== false;
-            return { text: (ok ? 'Uploaded ' : 'Upload failed: ') + (evt.path || '') + (evt.error ? ' (' + evt.error + ')' : ''), tone: ok ? '' : 'err' };
+            const sz = (evt.size !== undefined && evt.size !== null) ? (' (' + evt.size + ' B)') : '';
+            return { text: (ok ? 'Uploaded ' : 'Upload failed: ') + (evt.path || '') + sz + (evt.error ? ' (' + evt.error + ')' : ''), tone: ok ? '' : 'err' };
         }
         if (name === 'sftp_download') {
             const ok = evt.ok !== false;
-            return { text: (ok ? 'Downloaded ' : 'Download failed: ') + (evt.path || '') + (evt.error ? ' (' + evt.error + ')' : ''), tone: ok ? '' : 'err' };
+            const sz = (evt.size !== undefined && evt.size !== null) ? (' (' + evt.size + ' B)') : '';
+            return { text: (ok ? 'Downloaded ' : 'Download failed: ') + (evt.path || '') + sz + (evt.error ? ' (' + evt.error + ')' : ''), tone: ok ? '' : 'err' };
         }
         if (name === 'command_blocked') {
             return { text: 'Blocked: ' + (evt.command || '') + (evt.reason ? ' (' + evt.reason + ')' : ''), tone: 'err' };
@@ -89,29 +131,71 @@
         if (name === 'watch_end') {
             return { text: (evt.watcher_user || 'Admin') + ' stopped watching', tone: '' };
         }
+        if (name === 'collab_request') {
+            return { text: (evt.collab_user || 'Colleague') + ' requested to join', tone: 'warn' };
+        }
         if (name === 'collab_joined' || name === 'collab_approved') {
             return { text: (evt.collab_user || 'Colleague') + ' joined the session', tone: '' };
         }
+        if (name === 'collab_denied') {
+            return { text: 'Join request denied for ' + (evt.collab_user || 'colleague'), tone: 'err' };
+        }
+        if (name === 'collab_timeout') {
+            return { text: 'Join request timed out for ' + (evt.collab_user || 'colleague'), tone: 'warn' };
+        }
         if (name === 'collab_revoked' || name === 'collab_left') {
             return { text: (evt.collab_user || 'Colleague') + ' left the session', tone: '' };
+        }
+        if (name === 'bulk_start') {
+            return { text: 'Bulk command started: ' + (evt.command || ''), tone: '' };
+        }
+        if (name === 'bulk_exec') {
+            const ok = evt.ok !== false;
+            return { text: 'Bulk command ' + (ok ? 'finished: ' : 'failed: ') + (evt.command || '') + errSuffix, tone: ok ? '' : 'err' };
+        }
+        if (name === 'bulk_cancel') {
+            return { text: 'Bulk command cancelled' + (evt.command ? ': ' + evt.command : ''), tone: 'warn' };
+        }
+        if (name === 'hostkey_replaced') {
+            const fp = evt.previous_fingerprint && evt.new_fingerprint
+                ? (evt.previous_fingerprint + ' → ' + evt.new_fingerprint)
+                : (evt.new_fingerprint || evt.fingerprint || '');
+            return { text: 'Host key replaced' + (evt.host ? ' for ' + evt.host : '') + (fp ? ': ' + fp : ''), tone: 'warn' };
+        }
+        if (name === 'hostkey_rejected') {
+            const fp = evt.fingerprint || evt.new_fingerprint || '';
+            return { text: 'Host key rejected' + (evt.host ? ' for ' + evt.host : '') + (fp ? ': ' + fp : ''), tone: 'err' };
+        }
+        if (name === 'hostkey_scanned') {
+            return { text: 'Host key scanned' + (evt.host ? ' for ' + evt.host : '') + (evt.fingerprint ? ': ' + evt.fingerprint : ''), tone: '' };
+        }
+        if (name === 'hostkey_seeded') {
+            return { text: 'Host key added' + (evt.host ? ' for ' + evt.host : '') + (evt.fingerprint ? ': ' + evt.fingerprint : ''), tone: '' };
         }
         if (name === 'setting_changed') {
             return { text: 'Hide secrets in recordings: ' + (evt.old_value ? 'On' : 'Off') + ' → ' + (evt.new_value ? 'On' : 'Off'), tone: 'warn' };
         }
         if (name === 'session_end' || !evt.event) {
-            const st = String(evt.status || 'closed');
             if (evt.ssh_authenticated === false) {
-                return { text: 'Login failed', tone: 'err' };
+                return { text: 'Login failed' + errSuffix, tone: 'err' };
+            }
+            const st = String(evt.status || '');
+            if (st === 'client_closed') {
+                return { text: 'Closed' + (evt.user ? ' by ' + evt.user : ''), tone: '' };
             }
             if (st === 'admin_killed') {
-                return { text: 'Disconnected by ' + (evt.killed_by || 'admin'), tone: 'err' };
+                return { text: 'Disconnected by ' + (evt.killed_by || 'admin') + errSuffix, tone: 'err' };
             }
-            if (st === 'idle_timeout') return { text: 'Closed after idle timeout', tone: 'warn' };
-            if (st === 'max_duration') return { text: 'Closed at max duration', tone: 'warn' };
-            if (st === 'proxy_shutdown') return { text: 'Ended when proxy restarted', tone: 'warn' };
-            return { text: 'Closed' + (evt.user ? ' by ' + evt.user : ''), tone: '' };
+            if (Object.prototype.hasOwnProperty.call(STATUS_MAP, st)) {
+                const entry = STATUS_MAP[st];
+                return { text: entry.text + errSuffix, tone: entry.tone };
+            }
+            if (st !== '') {
+                return { text: st + errSuffix, tone: '' };
+            }
+            return { text: 'Closed' + errSuffix, tone: '' };
         }
-        return { text: name.replace(/_/g, ' '), tone: '' };
+        return { text: name.replace(/_/g, ' ') + errSuffix, tone: '' };
     }
 
     function selectRowVisual(sessionId) {
@@ -226,6 +310,29 @@
                 bodyEl.appendChild(warn);
             }
 
+            // Item 6: session metadata (address/port, SSH user, login method, jump host, approver, reason, error)
+            const metaRows = [];
+            if (rec.host) metaRows.push(['Address', rec.host + ':' + (rec.port || 22) + (rec.jump_host ? ' via ' + rec.jump_host : '')]);
+            if (rec.ssh_user) metaRows.push(['SSH user', rec.ssh_user]);
+            if (rec.auth_method) metaRows.push(['Login method', rec.auth_method]);
+            const approver = rec.approver_user || rec.approver || '';
+            if (approver) metaRows.push(['Approver', approver]);
+            if (rec.reason) metaRows.push(['Reason', rec.reason]);
+            if (rec.error) metaRows.push(['Error', rec.error]);
+            if (metaRows.length > 0) {
+                const dl = document.createElement('dl');
+                dl.className = 'wssh-hd-meta';
+                metaRows.forEach((pair) => {
+                    const dt = document.createElement('dt');
+                    dt.textContent = pair[0];
+                    const dd = document.createElement('dd');
+                    dd.textContent = pair[1];
+                    dl.appendChild(dt);
+                    dl.appendChild(dd);
+                });
+                bodyEl.appendChild(dl);
+            }
+
             const tlTitle = document.createElement('div');
             tlTitle.className = 'wssh-tl-title';
             tlTitle.textContent = 'What happened';
@@ -238,15 +345,23 @@
                 empty.textContent = 'No events recorded for this session.';
                 bodyEl.appendChild(empty);
             } else {
+                // Item 5: include date on timeline entries when events span more than one local day.
+                const daySet = new Set();
+                timeline.forEach((evt) => {
+                    const tIso = (evt.event === 'session_end' && evt.ended_at) ? evt.ended_at : (evt.at || evt.started_at || '');
+                    const dk = localDayKey(tIso);
+                    if (dk) daySet.add(dk);
+                });
+                const showDate = daySet.size > 1;
                 const ul = document.createElement('ul');
-                ul.className = 'wssh-tl';
+                ul.className = 'wssh-tl' + (showDate ? ' has-date' : '');
                 timeline.forEach((evt) => {
                     const li = document.createElement('li');
                     li.className = 'wssh-tl-row';
                     const tIso = (evt.event === 'session_end' && evt.ended_at) ? evt.ended_at : (evt.at || evt.started_at || '');
                     const timeSpan = document.createElement('span');
                     timeSpan.className = 'wssh-tl-time';
-                    timeSpan.textContent = fmtLocal(tIso, false);
+                    timeSpan.textContent = fmtLocal(tIso, showDate);
                     timeSpan.setAttribute('title', fmtUtcLabel(tIso));
 
                     const info = eventDescription(evt);
@@ -259,6 +374,16 @@
                     ul.appendChild(li);
                 });
                 bodyEl.appendChild(ul);
+            }
+
+            // Item 4: clearly report when only the first 200 events are shown.
+            if (data.truncated === true) {
+                const truncP = document.createElement('p');
+                truncP.className = 'text-muted';
+                truncP.style.fontSize = '11px';
+                truncP.style.margin = '10px 0 0';
+                truncP.textContent = 'Only the first 200 events are shown.';
+                bodyEl.appendChild(truncP);
             }
 
             if (links.device) {

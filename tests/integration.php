@@ -2524,6 +2524,40 @@ namespace {
         && $splitEvents === ['approval_requested', 'approval_approved', 'session_start', 'sftp_upload', 'session_end'],
         'v0.35.0 details() pulls linked DB approval events even when session records live only in audit.jsonl');
 
+    // PR #44 item 4: 231 DB events where session_start and session_end are after row 200 -> still 200, keeps both, truncated=true.
+    $bigSid350 = 'dddddddd-1111-4111-8111-000000000231';
+    $bigRows350 = [];
+    for ($i = 1; $i <= 229; $i++) {
+        $bigRows350[] = [
+            'event' => 'command_blocked', 'event_id' => 'cb-'.$i, 'session_id' => $bigSid350,
+            'uid' => 42, 'user' => 'alice', 'device_id' => 10, 'hostname' => 'big-sw01',
+            'command' => 'reload '.$i, 'reason' => 'policy',
+            'at' => gmdate('Y-m-d\TH:i:s\Z', strtotime('2026-08-01T10:00:00Z') + $i),
+        ];
+    }
+    $bigRows350[] = [
+        'event' => 'session_start', 'event_id' => 'bs-1', 'session_id' => $bigSid350,
+        'uid' => 42, 'user' => 'alice', 'ssh_user' => 'netops', 'device_id' => 10, 'hostname' => 'big-sw01',
+        'host' => '10.0.0.231', 'port' => 22, 'auth_method' => 'password',
+        'started_at' => '2026-08-01T10:00:00Z', 'at' => '2026-08-01T10:00:00Z',
+    ];
+    $bigRows350[] = [
+        'event' => 'session_end', 'event_id' => 'be-1', 'session_id' => $bigSid350,
+        'uid' => 42, 'user' => 'alice', 'ssh_user' => 'netops', 'device_id' => 10, 'hostname' => 'big-sw01',
+        'host' => '10.0.0.231', 'port' => 22, 'auth_method' => 'password',
+        'started_at' => '2026-08-01T10:00:00Z', 'ended_at' => '2026-08-01T10:10:00Z',
+        'duration_s' => 600, 'status' => 'client_closed', 'has_transcript' => false, 'has_cast' => false,
+    ];
+    $GLOBALS['wssh_db_audit_rows'] = $bigRows350;
+    $rDetBig = callCtrl(fn () => $auditCtrl->details($bigSid350, new Request($aliceOwner), new AuditLogReader()));
+    $bigEvtList = array_map(static fn (array $e): string => (string) ($e['event'] ?? ''), $rDetBig['payload']['timeline'] ?? []);
+    itOk($rDetBig['status'] === 200
+        && count($rDetBig['payload']['timeline'] ?? []) === 200
+        && ($rDetBig['payload']['truncated'] ?? false) === true
+        && in_array('session_start', $bigEvtList, true)
+        && in_array('session_end', $bigEvtList, true),
+        'PR #44 item 4: 231-event session keeps session_start & session_end, returns 200 rows, and sets truncated=true');
+
     $GLOBALS['wssh_db_audit_rows'] = $oldDbRows350;
     $GLOBALS['wssh_tables']['webssh_audit_events'] = $oldTables350;
     \LibreNMS\Plugins\WebSsh\Services\AuditDbStore::resetCache();

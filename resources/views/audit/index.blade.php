@@ -224,24 +224,43 @@
                                         @else
                                             {{ $row['hostname'] ?? ($row['host'] ?? '—') }}
                                         @endif
-                                        @if(!empty($row['reason']))
-                                            <br><small class="text-muted"><i class="fa fa-tag"></i> {{ $row['reason'] }}</small>
+                                        @if($rowSessionId === '' && !empty($row['host']))
+                                            <br><code>{{ $row['host'].':'.($row['port'] ?? 22) }}</code>
                                         @endif
                                         @if(!empty($row['jump_host']))
                                             <br><small class="text-muted">via {{ $row['jump_host'] }}</small>
                                         @endif
+                                        @if(!empty($row['reason']))
+                                            <br><small class="text-muted"><i class="fa fa-tag"></i> {{ $row['reason'] }}</small>
+                                        @endif
+                                        @if(!empty($row['approval_id']))
+                                            <br><small class="text-muted">Approval: <code>{{ $row['approval_id'] }}</code></small>
+                                        @endif
                                         @if(in_array($evtName, ['bulk_start', 'bulk_exec', 'bulk_cancel', 'command_blocked'], true) && isset($row['command']))
                                             <br><code>{{ \Illuminate\Support\Str::limit((string) $row['command'], 64) }}</code>
                                         @elseif(($evtName === 'sftp_upload' || $evtName === 'sftp_download') && isset($row['path']))
-                                            <br><code>{{ (string) $row['path'] }}</code>
+                                            <br><code>{{ (string) $row['path'] }}</code>@if(isset($row['size'])) <small class="text-muted">({{ number_format((int) $row['size']) }} B)</small>@endif
+                                        @elseif(!empty($row['previous_fingerprint']) || !empty($row['new_fingerprint']) || !empty($row['fingerprint']))
+                                            <br><small>
+                                                @if(!empty($row['previous_fingerprint']) && !empty($row['new_fingerprint']))
+                                                    <code style="word-break:break-all">{{ substr((string) $row['previous_fingerprint'], 0, 24) }}</code> &rarr; <code style="word-break:break-all">{{ substr((string) $row['new_fingerprint'], 0, 24) }}</code>
+                                                @else
+                                                    <code style="word-break:break-all">{{ substr((string) ($row['new_fingerprint'] ?? $row['fingerprint']), 0, 28) }}</code>
+                                                @endif
+                                            </small>
                                         @elseif($evtName === 'setting_changed')
                                             <br><small class="text-muted">Hide secrets: {{ !empty($row['old_value']) ? 'On' : 'Off' }} &rarr; {{ !empty($row['new_value']) ? 'On' : 'Off' }}</small>
+                                        @elseif($rowSessionId === '' && !empty($row['auth_method']))
+                                            <br><small class="text-muted">{{ $row['auth_method'] }}</small>
                                         @endif
                                     </td>
                                     <td>
                                         {{ $actorDisplay !== '' ? $actorDisplay : '—' }}
                                         @if($evtBadge !== null)
                                             <span class="label {{ $evtBadge[1] }}" style="margin-left:4px">{{ $evtBadge[0] }}</span>
+                                        @endif
+                                        @if($rowSessionId === '' && !empty($row['ssh_user']))
+                                            <br><code>{{ $row['ssh_user'] }}</code>
                                         @endif
                                         @if(!empty($row['killed_by']))
                                             <br><small class="text-danger">by {{ $row['killed_by'] }}</small>
@@ -254,6 +273,9 @@
                                     <td class="text-nowrap">{{ $durDisplay }}</td>
                                     <td>
                                         <span class="label {{ $statusInfo[1] }}">{{ $statusInfo[0] }}</span>
+                                        @if(!empty($row['error']))
+                                            <br><small class="text-danger" style="word-break:break-word">{{ $row['error'] }}</small>
+                                        @endif
                                         @if(!empty($row['cast_truncated']))
                                             <br><small class="text-warning"><i class="fa fa-scissors"></i> Recording cut</small>
                                         @endif

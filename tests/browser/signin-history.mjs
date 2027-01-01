@@ -333,7 +333,13 @@ async function createSshTarget(hostKey, opts = {}) {
   return {
     port: server.address().port,
     resizeEvents,
-    close: () => new Promise((r) => server.close(r)),
+    close: () => {
+      try { server.closeAllConnections?.(); } catch {}
+      return new Promise((r) => {
+        const t = setTimeout(r, 500);
+        server.close(() => { clearTimeout(t); r(); });
+      });
+    },
   };
 }
 
@@ -425,17 +431,24 @@ async function main() {
 
   const sid1 = 'aaaaaaaa-bbbb-4ccc-8ddd-000000000001';
   const sidXss = 'aaaaaaaa-bbbb-4ccc-8ddd-000000000002';
+  const sidOldYear = 'aaaaaaaa-bbbb-4ccc-8ddd-000000000003';
+  const currentYear = new Date().getFullYear();
+  const prevYear = currentYear - 1;
   const historyRows = [
     {
       session_id: sid1,
       device_id: 10,
       hostname: 'core-sw01.example',
       host: '10.0.0.10',
+      port: 2222,
+      jump_host: 'bastion.example',
       user: 'alice',
       ssh_user: 'netops',
+      auth_method: 'saved_key',
+      approver_user: 'secadmin',
       reason: 'CHG-4501',
-      started_at: '2026-10-01T14:20:00Z',
-      ended_at: '2026-10-01T14:25:10Z',
+      started_at: `${currentYear}-10-01T14:20:00Z`,
+      ended_at: `${currentYear}-10-01T14:25:10Z`,
       duration_s: 310,
       status: 'client_closed',
       has_transcript: true,
@@ -447,13 +460,33 @@ async function main() {
       device_id: 11,
       hostname: '<img src=x onerror=window.__xss=1>',
       host: '10.0.0.11',
+      port: 22,
       user: 'bob',
       ssh_user: 'admin',
+      auth_method: 'password',
       reason: '<script>window.__xss=2</script>',
-      started_at: '2026-10-01T12:00:00Z',
-      ended_at: '2026-10-01T12:01:00Z',
+      started_at: `${currentYear}-10-01T12:00:00Z`,
+      ended_at: `${currentYear}-10-01T12:01:00Z`,
       duration_s: 60,
       status: 'admin_killed',
+      has_transcript: false,
+      has_cast: false,
+      redacted: true,
+    },
+    {
+      session_id: sidOldYear,
+      device_id: 12,
+      hostname: 'old-sw01.example',
+      host: '10.0.0.12',
+      port: 22,
+      user: 'ana',
+      ssh_user: 'ops',
+      auth_method: 'password',
+      started_at: `${prevYear}-12-28T12:20:00Z`,
+      ended_at: `${prevYear}-12-29T08:05:00Z`,
+      duration_s: 71100,
+      status: 'ws_error',
+      error: 'socket reset',
       has_transcript: false,
       has_cast: false,
       redacted: true,
@@ -463,19 +496,28 @@ async function main() {
     [sid1]: {
       session: historyRows[0],
       timeline: [
-        { event: 'approval_requested', at: '2026-10-01T14:18:00Z', user: 'alice', reason: 'CHG-4501' },
-        { event: 'approval_approved', at: '2026-10-01T14:19:00Z', approver_user: 'admin' },
-        { event: 'session_start', at: '2026-10-01T14:20:00Z', auth_method: 'password' },
-        { event: 'session_end', ended_at: '2026-10-01T14:25:10Z', user: 'alice', status: 'client_closed' },
+        { event: 'approval_requested', at: `${currentYear}-10-01T14:18:00Z`, user: 'alice', reason: 'CHG-4501' },
+        { event: 'approval_approved', at: `${currentYear}-10-01T14:19:00Z`, approver_user: 'secadmin' },
+        { event: 'session_start', at: `${currentYear}-10-01T14:20:00Z`, auth_method: 'saved_key' },
+        { event: 'session_end', ended_at: `${currentYear}-10-01T14:25:10Z`, user: 'alice', status: 'client_closed' },
       ],
-      truncated: false,
+      truncated: true,
       links: { cast: '#cast', transcript: '#transcript', download: '#download', device: '#device' },
     },
     [sidXss]: {
       session: historyRows[1],
       timeline: [
-        { event: 'session_start', at: '2026-10-01T12:00:00Z', auth_method: 'password' },
-        { event: 'session_end', ended_at: '2026-10-01T12:01:00Z', user: 'bob', status: 'admin_killed', killed_by: '<img src=x onerror=window.__xss=3>' },
+        { event: 'session_start', at: `${currentYear}-10-01T12:00:00Z`, auth_method: 'password' },
+        { event: 'session_end', ended_at: `${currentYear}-10-01T12:01:00Z`, user: 'bob', status: 'admin_killed', killed_by: '<img src=x onerror=window.__xss=3>' },
+      ],
+      truncated: false,
+      links: { cast: null, transcript: null, download: null, device: '#device' },
+    },
+    [sidOldYear]: {
+      session: historyRows[2],
+      timeline: [
+        { event: 'session_start', at: `${prevYear}-12-28T12:20:00Z`, auth_method: 'password' },
+        { event: 'session_end', ended_at: `${prevYear}-12-29T08:05:00Z`, user: 'ana', status: 'ws_error', error: 'socket reset' },
       ],
       truncated: false,
       links: { cast: null, transcript: null, download: null, device: '#device' },
@@ -624,52 +666,29 @@ async function main() {
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 820, deviceScaleFactor: 1, mobile: false });
     console.log('PASS Device tab sign-in card layout, password-manager attributes, and screenshots');
 
-    // Wrong password → inline error inside card, password cleared
+    // Wrong password → inline error inside card, password cleared AND focus returns to password input
     await cdp.eval(`
       document.getElementById('wssh-notes-ack').checked = true;
       document.getElementById('wssh-user').value = 'admin';
       document.getElementById('wssh-pass').value = 'wrongpass';
       document.getElementById('wssh-connect-form').requestSubmit();
     `);
-    try {
-      await cdp.waitFor('!document.getElementById("wssh-error").hidden && !document.getElementById("wssh-error").textContent.includes("Ticket request") && /auth|password|failed|denied/i.test(document.getElementById("wssh-error").textContent)', 'wrong password SSH auth error shown');
-    } catch (e) {
-      const dbg = await cdp.eval(`({
-        err: document.getElementById('wssh-error')?.textContent,
-        status: document.querySelector('[data-wssh-status]')?.textContent,
-        hk: document.getElementById('wssh-hostkey-msg')?.textContent,
-        ticket: typeof document.documentElement.innerHTML,
-      })`);
-      console.error('WRONG_PW_DEBUG:', dbg, 'JS_ERRS:', cdp.errors);
-      throw e;
-    }
-    const pwAfterErr = await cdp.eval('document.getElementById("wssh-pass").value');
-    assert.equal(pwAfterErr, '', 'password must be cleared after failed login');
-    console.log('PASS Wrong password shows inline error in card and clears password');
+    await cdp.waitFor('!document.getElementById("wssh-error").hidden && !document.getElementById("wssh-error").textContent.includes("Ticket request") && /auth|password|failed|denied/i.test(document.getElementById("wssh-error").textContent)', 'wrong password SSH auth error shown');
+    const pwAfterErr = await cdp.eval('({ val: document.getElementById("wssh-pass").value, activeId: document.activeElement?.id || "" })');
+    assert.equal(pwAfterErr.val, '', 'password must be cleared after failed login');
+    assert.equal(pwAfterErr.activeId, 'wssh-pass', 'Item 1: focus must return to password field after wrong password');
+    console.log('PASS Wrong password shows inline error in card, clears password, and focuses password field');
 
     // Correct login → overlay hidden, terminal focused, first resize sent to real SSH server
     await cdp.eval(`
       document.getElementById('wssh-pass').value = 'goodpass';
       document.getElementById('wssh-connect-form').requestSubmit();
     `);
-    try {
-      await cdp.waitFor('document.getElementById("wssh-signin-overlay").hidden === true', 'connected hides overlay');
-    } catch (e) {
-      const dbg = await cdp.eval(`({
-        err: document.getElementById('wssh-error')?.textContent,
-        status: document.querySelector('[data-wssh-status]')?.textContent,
-        state: document.querySelector('[data-wssh-status]')?.getAttribute('data-state'),
-        hk: document.getElementById('wssh-hostkey-msg')?.textContent,
-        otpHidden: document.getElementById('wssh-otp-box')?.hidden,
-        pw: document.getElementById('wssh-pass')?.value,
-      })`);
-      console.error('CONNECT_DEBUG:', dbg, 'JS_ERRORS:', cdp.errors);
-      throw e;
-    }
+    await cdp.waitFor('document.getElementById("wssh-signin-overlay").hidden === true', 'connected hides overlay');
     await new Promise((r) => setTimeout(r, 300));
     const afterConn = await cdp.eval(`({
       pwEmpty: document.getElementById('wssh-pass').value === '',
-      termFocused: Boolean(document.activeElement && document.activeElement.closest('#wssh-terminal')),
+      termFocused: Boolean(document.activeElement && document.activeElement.closest('.wssh-term-pane')),
       status: document.querySelector('[data-wssh-status]').getAttribute('data-state'),
     })`);
     assert.equal(afterConn.pwEmpty, true, 'password cleared after connecting');
@@ -678,20 +697,49 @@ async function main() {
       `SSH server must receive first resize, got ${JSON.stringify(sshMain.resizeEvents)}`);
     console.log('PASS Correct login hides card, clears password, focuses terminal, and sends first resize');
 
-    // Disconnect & reconnect → same username kept, password empty, button label "Reconnect"
+    // Item 1: Disconnect → terminal stays visible (overlay hidden!), compact reconnect bar ABOVE terminal,
+    // same username, empty password, password input focused, "More options" opens full card.
     await cdp.eval('document.getElementById("wssh-bar-disconnect").click()');
-    await cdp.waitFor('document.getElementById("wssh-signin-overlay").hidden === false', 'disconnect shows overlay');
-    const afterDisc = await cdp.eval(`({
-      user: document.getElementById('wssh-user').value,
-      pw: document.getElementById('wssh-pass').value,
-      btnText: document.getElementById('wssh-btn-connect').textContent.trim(),
-    })`);
-    assert.equal(afterDisc.user, 'admin', 'username kept for reconnect');
-    assert.equal(afterDisc.pw, '', 'password stays empty after disconnect');
-    assert.match(afterDisc.btnText, /Reconnect/i, 'button shows Reconnect after disconnect');
-    console.log('PASS Disconnect shows sign-in card with same username, empty password, and Reconnect button');
+    await cdp.waitFor('document.querySelector("[data-wssh-status]").getAttribute("data-state") === "idle"', 'disconnect finishes');
+    await new Promise((r) => setTimeout(r, 150));
+    const afterDisc = await cdp.eval(`(() => {
+      const ov = document.getElementById('wssh-signin-overlay');
+      const bar = document.querySelector('.wssh-reconnect-bar:not([hidden])');
+      const pw = bar ? bar.querySelector('input[type="password"]') : null;
+      const usr = bar ? bar.querySelector('input[type="text"]') : null;
+      const more = bar ? bar.querySelector('[data-wssh-reconnect-more]') : null;
+      const btn = bar ? bar.querySelector('[data-wssh-reconnect-go]') : null;
+      return {
+        overlayHidden: Boolean(ov && ov.hidden),
+        hasBar: Boolean(bar),
+        barText: bar ? bar.textContent : '',
+        user: usr ? usr.value : '',
+        pw: pw ? pw.value : 'MISSING',
+        pwFocused: Boolean(pw && document.activeElement === pw),
+        hasMore: Boolean(more),
+        btnText: btn ? btn.textContent.trim() : '',
+      };
+    })()`);
+    assert.equal(afterDisc.overlayHidden, true, 'Item 1: overlay must stay hidden after disconnect so last output remains readable');
+    assert.equal(afterDisc.hasBar, true, 'Item 1: compact reconnect bar must appear above terminal after disconnect');
+    assert.equal(afterDisc.user, 'admin', 'Item 1: username kept for reconnect');
+    assert.equal(afterDisc.pw, '', 'Item 1: password stays empty after disconnect');
+    assert.equal(afterDisc.pwFocused, true, 'Item 1: focus moves to password field in reconnect bar');
+    assert.equal(afterDisc.hasMore, true, 'Item 1: reconnect bar includes More options button');
+    assert.match(afterDisc.btnText, /Reconnect/i, 'Item 1: button shows Reconnect');
+    assert.match(afterDisc.barText, /closed/i, 'Item 1: plain-language reason shown');
+    await cdp.shot('device-disconnected-1280-light');
+    await cdp.eval('document.body.classList.add("dark")');
+    await cdp.shot('device-disconnected-1280-dark');
+    await cdp.eval('document.body.classList.remove("dark")');
+    console.log('PASS Item 1: Disconnect keeps terminal visible with compact reconnect bar, reason, password focus, and screenshots');
 
-    // Changed host key → replace sshMain with keyB on the SAME port so known_hosts detects a key change
+    // Open "More options" from reconnect bar → opens full card for Changed host key test
+    await cdp.eval('document.querySelector(".wssh-reconnect-bar:not([hidden]) [data-wssh-reconnect-more]").click()');
+    await cdp.waitFor('document.getElementById("wssh-signin-overlay").hidden === false', 'More options opens full card');
+
+    // Item 7: Changed host key → replace sshMain with keyB on the SAME port so known_hosts detects a key change.
+    // Must show ONLY hostkey banner (no duplicate #wssh-error!) and wrap long fingerprints inside the card.
     const savedPort = sshMain.port;
     await sshMain.close();
     sshChanged = await createSshTarget(keyB, { mode: 'password', listenPort: savedPort });
@@ -701,9 +749,111 @@ async function main() {
       document.getElementById('wssh-connect-form').requestSubmit();
     `);
     await cdp.waitFor('!document.getElementById("wssh-hostkey-banner").hidden && document.getElementById("wssh-hostkey-msg").textContent.includes("changed")', 'changed host key banner shown');
-    const hkInCard = await cdp.eval('Boolean(document.getElementById("wssh-hostkey-banner").closest("#wssh-connect-form"))');
-    assert.equal(hkInCard, true, 'changed host key banner must appear inside the sign-in card');
-    console.log('PASS Changed host key shows warning banner inside sign-in card');
+    await new Promise((r) => setTimeout(r, 150));
+    const hkCheck = await cdp.eval(`(() => {
+      const b = document.getElementById('wssh-hostkey-banner');
+      const m = document.getElementById('wssh-hostkey-msg');
+      const e = document.getElementById('wssh-error');
+      return {
+        inCard: Boolean(b.closest('#wssh-connect-form')),
+        errHidden: Boolean(e.hidden),
+        overflows: m.scrollWidth > b.clientWidth + 1,
+      };
+    })()`);
+    assert.equal(hkCheck.inCard, true, 'changed host key banner must appear inside the sign-in card');
+    assert.equal(hkCheck.errHidden, true, 'Item 7: duplicate #wssh-error must NOT appear alongside host key banner');
+    assert.equal(hkCheck.overflows, false, 'Item 7: long fingerprints must wrap cleanly inside host key banner');
+    console.log('PASS Item 7: Changed host key shows single wrapped warning banner inside sign-in card');
+
+    // Item 2: Split view — pane 1 connected & pane 2 new (and reverse, plus OTP in pane 2 while pane 1 stays in use)
+    const sshSplit = await createSshTarget(keyA, { mode: 'password' });
+    currentSshPort = sshSplit.port;
+    await cdp.send('Page.navigate', { url: `${origin}/device` });
+    await cdp.waitFor('document.readyState === "complete" && Boolean(document.getElementById("wssh-notes-ack")) && Boolean(document.getElementById("wssh-otp-box"))', 'device tab reloaded for split test');
+    await cdp.eval(`
+      document.getElementById('wssh-notes-ack').checked = true;
+      document.getElementById('wssh-user').value = 'admin';
+      document.getElementById('wssh-pass').value = 'goodpass';
+      document.getElementById('wssh-connect-form').requestSubmit();
+    `);
+    await cdp.waitFor('document.getElementById("wssh-signin-overlay").hidden === true', 'pane 1 connected');
+    await cdp.eval('document.getElementById("wssh-split-toggle").click()');
+    await cdp.waitFor('document.querySelectorAll(".wssh-term-pane").length === 2 && document.getElementById("wssh-signin-overlay").hidden === false', 'split opened pane 2 with sign-in card');
+    const splitDir1 = await cdp.eval(`(() => {
+      const panes = Array.from(document.querySelectorAll('.wssh-term-pane'));
+      const ov = document.getElementById('wssh-signin-overlay');
+      const r1 = panes[0].getBoundingClientRect();
+      const ovR = ov.getBoundingClientRect();
+      return {
+        paneCount: panes.length,
+        ovInsidePane2: panes[1].contains(ov),
+        ovCoversPane1: ovR.left < r1.right - 5,
+      };
+    })()`);
+    assert.equal(splitDir1.ovInsidePane2, true, 'Item 2: sign-in card must mount inside pane 2');
+    assert.equal(splitDir1.ovCoversPane1, false, 'Item 2: sign-in card in pane 2 must NOT cover connected pane 1');
+    await cdp.shot('device-split-1280-light');
+    await cdp.eval('document.body.classList.add("dark")');
+    await cdp.shot('device-split-1280-dark');
+    await cdp.eval('document.body.classList.remove("dark")');
+
+    // Start OTP login in pane 2, switch back to pane 1 while pane 2 shows its own OTP box!
+    currentSshPort = sshOtp.port;
+    await cdp.eval(`
+      document.getElementById('wssh-user').value = 'admin';
+      document.getElementById('wssh-pass').value = 'unused';
+      document.getElementById('wssh-connect-form').requestSubmit();
+    `);
+    await cdp.waitFor('Boolean(document.querySelectorAll(".wssh-term-pane")[1].querySelector(".wssh-pane-otp:not([hidden])"))', 'Item 2: OTP box visible inside pane 2');
+    // Click inside pane 1's terminal host and verify pane 1 accepts focus while pane 2 still shows its OTP box.
+    await cdp.eval('document.querySelectorAll(".wssh-term-pane")[0].querySelector(".wssh-term-host").dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))');
+    await new Promise((r) => setTimeout(r, 120));
+    const splitOtpCheck = await cdp.eval(`(() => {
+      const panes = Array.from(document.querySelectorAll('.wssh-term-pane'));
+      const otpIn2 = panes[1].querySelector('.wssh-pane-otp:not([hidden])');
+      const ov = document.getElementById('wssh-signin-overlay');
+      return {
+        pane1Focused: Boolean(document.activeElement && panes[0].contains(document.activeElement)),
+        ovHidden: Boolean(ov.hidden),
+        otpStillInPane2: Boolean(otpIn2),
+      };
+    })()`);
+    assert.equal(splitOtpCheck.pane1Focused, true, 'Item 2: pane 1 must stay typeable while pane 2 waits for OTP');
+    assert.equal(splitOtpCheck.ovHidden, true, 'Item 2: sign-in overlay must hide when switching back to connected pane 1');
+    assert.equal(splitOtpCheck.otpStillInPane2, true, 'Item 2: pane 2 OTP prompt stays visible in pane 2');
+
+    // Item 2 (reverse direction): pane 1 new (never connected), pane 2 connected → card covers ONLY pane 1!
+    currentSshPort = sshSplit.port;
+    await cdp.send('Page.navigate', { url: `${origin}/device` });
+    await cdp.waitFor('document.readyState === "complete" && Boolean(document.getElementById("wssh-notes-ack")) && Boolean(document.getElementById("wssh-split-toggle"))', 'device tab reloaded for reverse split');
+    await cdp.eval(`
+      document.getElementById('wssh-notes-ack').checked = true;
+      document.getElementById('wssh-split-toggle').click();
+    `);
+    await cdp.waitFor('document.querySelectorAll(".wssh-term-pane").length === 2', 'two panes opened for reverse split');
+    await cdp.eval(`
+      document.getElementById('wssh-user').value = 'admin';
+      document.getElementById('wssh-pass').value = 'goodpass';
+      document.getElementById('wssh-connect-form').requestSubmit();
+    `);
+    await cdp.waitFor('document.getElementById("wssh-signin-overlay").hidden === true', 'pane 2 connected in reverse split');
+    // Switch back to pane 1 (never connected) → overlay must mount inside pane 1 and NOT cover pane 2!
+    await cdp.eval('document.querySelectorAll(".wssh-term-pane")[0].querySelector(".wssh-pane-idle-hint").click()');
+    await cdp.waitFor('!document.getElementById("wssh-signin-overlay").hidden', 'pane 1 card shown in reverse split');
+    const splitDir2 = await cdp.eval(`(() => {
+      const panes = Array.from(document.querySelectorAll('.wssh-term-pane'));
+      const ov = document.getElementById('wssh-signin-overlay');
+      const r2 = panes[1].getBoundingClientRect();
+      const ovR = ov.getBoundingClientRect();
+      return {
+        ovInsidePane1: panes[0].contains(ov),
+        ovCoversPane2: ovR.right > r2.left + 5,
+      };
+    })()`);
+    assert.equal(splitDir2.ovInsidePane1, true, 'Item 2 reverse: sign-in card must mount inside pane 1');
+    assert.equal(splitDir2.ovCoversPane2, false, 'Item 2 reverse: sign-in card in pane 1 must NOT cover connected pane 2');
+    await sshSplit.close();
+    console.log('PASS Item 2: Split view keeps connected pane visible/typeable in BOTH directions and isolates OTP per pane');
 
     // One-time code (keyboard-interactive) → inline OTP box inside card (no window.prompt!)
     currentSshPort = sshOtp.port;
@@ -718,13 +868,14 @@ async function main() {
       document.getElementById('wssh-pass').value = 'unused';
       document.getElementById('wssh-connect-form').requestSubmit();
     `);
-    await cdp.waitFor('Boolean(document.getElementById("wssh-otp-box")) && !document.getElementById("wssh-otp-box").hidden && Boolean(document.getElementById("wssh-otp-input-0"))', 'inline OTP prompt shown');
+    await cdp.waitFor('Boolean(document.querySelector(".wssh-pane-otp:not([hidden]) input"))', 'inline OTP prompt shown');
     assert.equal(await cdp.eval('window.__promptCalled'), false, 'must use inline OTP box instead of window.prompt');
     await cdp.eval(`
-      document.getElementById('wssh-otp-input-0').value = '654321';
-      document.getElementById('wssh-otp-submit').click();
+      const box = document.querySelector('.wssh-pane-otp:not([hidden])');
+      box.querySelector('input').value = '654321';
+      box.querySelector('button.btn-primary').click();
     `);
-    await cdp.waitFor('document.getElementById("wssh-signin-overlay").hidden === true', 'OTP login connected');
+    await cdp.waitFor('document.getElementById("wssh-signin-overlay").hidden === true && !document.querySelector(".wssh-pane-otp:not([hidden])")', 'OTP login connected');
     console.log('PASS Inline one-time code prompt connects without window.prompt()');
 
     // ── PART 2: Session History + details panel (1280px light/dark + 390px light/dark) ──
@@ -754,6 +905,10 @@ async function main() {
     assert.match(detCheck.actions, /Download/);
     assert.match(detCheck.body, /Not redacted/);
     assert.match(detCheck.body, /Approval requested/);
+    assert.match(detCheck.body, /Only the first 200 events are shown\./, 'Item 4: truncated notice must be rendered');
+    assert.match(detCheck.body, /10\.0\.0\.10:2222/, 'Item 6: address and port shown in details');
+    assert.match(detCheck.body, /saved_key/, 'Item 6: login method shown in details');
+    assert.match(detCheck.body, /secadmin/, 'Item 6: approver shown in details');
     assert.equal(detCheck.urlHasSession, sid1);
 
     await cdp.shot('history-details-1280-light');
@@ -764,7 +919,21 @@ async function main() {
     await cdp.eval('document.body.classList.remove("dark")');
     await cdp.shot('history-details-390-light');
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 820, deviceScaleFactor: 1, mobile: false });
-    console.log('PASS History details panel opens on row click with local time, UTC hover, timeline, and screenshots');
+    console.log('PASS History details panel opens on row click with local time, UTC hover, timeline, metadata, truncated notice, and screenshots');
+
+    // Item 5 + Item 3: Previous-year session shows year in list, date in multi-day timeline, and clear ws_error text
+    await cdp.send('Page.navigate', { url: `${origin}/history?session=${sidOldYear}` });
+    await cdp.waitFor('document.readyState === "complete" && Boolean(document.getElementById("wssh-hist-details")) && !document.getElementById("wssh-hist-details").hidden && document.getElementById("wssh-hd-title").textContent === "old-sw01.example"', 'old-year session loaded');
+    const oldCheck = await cdp.eval(`({
+      rowTime: document.querySelector('[data-session-id="${sidOldYear}"] time')?.textContent || '',
+      tlText: document.getElementById('wssh-hd-body')?.textContent || '',
+    })`);
+    assert.ok(oldCheck.rowTime.includes(String(prevYear)), `Item 5: previous-year row must include ${prevYear}, got "${oldCheck.rowTime}"`);
+    assert.match(oldCheck.tlText, /Dec|12\/28|28/, 'Item 5: multi-day timeline must show date on events');
+    assert.match(oldCheck.tlText, /Connection lost/i, 'Item 3: ws_error must show Connection lost');
+    assert.match(oldCheck.tlText, /socket reset/i, 'Item 3: error text appended');
+    assert.ok(!oldCheck.tlText.includes('Closed by ana'), 'Item 3: ws_error must not show Closed by ana');
+    console.log('PASS Item 5 & 3: Previous-year dates show year, multi-day timeline shows dates, and ws_error renders properly');
 
     // Reload with ?session=<sid1> → auto-opens details
     await cdp.send('Page.navigate', { url: `${origin}/history?session=${sid1}` });
