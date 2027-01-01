@@ -153,6 +153,23 @@ export function createProxyServer(options = {}) {
       return;
     }
 
+    if (reqUrl.pathname === '/internal/status' && req.method === 'GET') {
+      if (!validInternalSecret(req, internalToken)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Forbidden' }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        ok: true,
+        strict_hostkey: Boolean(strictHostKey),
+        record_transcripts: Boolean(audit.recordTranscripts),
+        allow_legacy_crypto: Boolean(allowLegacyCrypto),
+        allow_share_rw: Boolean(allowShareRw),
+      }));
+      return;
+    }
+
     if (reqUrl.pathname === '/metrics' && req.method === 'GET') {
       if (!validInternalSecret(req, internalToken)) {
         res.writeHead(403, { 'Content-Type': 'application/json' });

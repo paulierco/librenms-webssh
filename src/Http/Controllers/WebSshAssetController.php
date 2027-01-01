@@ -22,6 +22,7 @@ final class WebSshAssetController
         'webssh-terminal.js' => 'application/javascript; charset=UTF-8',
         'webssh-workspace-ui.js' => 'application/javascript; charset=UTF-8',
         'webssh-history.js' => 'application/javascript; charset=UTF-8',
+        'webssh-bulk-ui.js' => 'application/javascript; charset=UTF-8',
     ];
 
     public function __invoke(string $file): Response

@@ -41,6 +41,48 @@ final class ProxyHealth
         ];
     }
 
+    /**
+     * Fetch non-secret runtime flags from the proxy's internal status endpoint (admin-only).
+     * Returns null for any field the proxy did not report (offline or older version).
+     *
+     * @return array{strict_hostkey: ?bool, record_transcripts: ?bool, allow_legacy_crypto: ?bool, allow_share_rw: ?bool}
+     */
+    public function internalFlags(): array
+    {
+        $unknown = [
+            'strict_hostkey' => null,
+            'record_transcripts' => null,
+            'allow_legacy_crypto' => null,
+            'allow_share_rw' => null,
+        ];
+        try {
+            $url = (string) config('webssh.proxy_internal_url', 'http://127.0.0.1:8765');
+            $token = TicketSigner::internalToken();
+            if (strlen($token) < 32) {
+                return $unknown;
+            }
+            $resp = Http::timeout(2)
+                ->withHeaders(['X-WebSSH-Internal-Token' => $token])
+                ->get($url.'/internal/status');
+            if (! $resp->ok()) {
+                return $unknown;
+            }
+            $data = $resp->json();
+            if (! is_array($data)) {
+                return $unknown;
+            }
+
+            return [
+                'strict_hostkey' => is_bool($data['strict_hostkey'] ?? null) ? $data['strict_hostkey'] : null,
+                'record_transcripts' => is_bool($data['record_transcripts'] ?? null) ? $data['record_transcripts'] : null,
+                'allow_legacy_crypto' => is_bool($data['allow_legacy_crypto'] ?? null) ? $data['allow_legacy_crypto'] : null,
+                'allow_share_rw' => is_bool($data['allow_share_rw'] ?? null) ? $data['allow_share_rw'] : null,
+            ];
+        } catch (Throwable) {
+            return $unknown;
+        }
+    }
+
     /** The proxy files shipped with the plugin always carry the plugin's version. */
     public static function installedVersion(): string
     {

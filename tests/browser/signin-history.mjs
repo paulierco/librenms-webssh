@@ -289,9 +289,11 @@ body.dark .alert-warning { background: #3f311c; border-color: #6b532c; color: #f
 
 async function createSshTarget(hostKey, opts = {}) {
   const resizeEvents = [];
+  const authUsers = [];
   const server = new SshServer({ hostKeys: [hostKey] }, (client) => {
     client.on('error', () => {});
     client.on('authentication', (ctx) => {
+      if (ctx.username) authUsers.push(ctx.username);
       if (opts.mode === 'otp' && ctx.method === 'keyboard-interactive') {
         ctx.prompt([{ prompt: 'Verification code: ', echo: false }], (answers) => {
           if (answers && answers[0] === '654321') ctx.accept();
@@ -333,6 +335,7 @@ async function createSshTarget(hostKey, opts = {}) {
   return {
     port: server.address().port,
     resizeEvents,
+    authUsers,
     close: () => {
       try { server.closeAllConnections?.(); } catch {}
       return new Promise((r) => {
@@ -821,6 +824,57 @@ async function main() {
     assert.equal(splitOtpCheck.pane1Focused, true, 'Item 2: pane 1 must stay typeable while pane 2 waits for OTP');
     assert.equal(splitOtpCheck.ovHidden, true, 'Item 2: sign-in overlay must hide when switching back to connected pane 1');
     assert.equal(splitOtpCheck.otpStillInPane2, true, 'Item 2: pane 2 OTP prompt stays visible in pane 2');
+
+    // v0.36.0 reconnect bug test: finish OTP in inactive pane 2 → pane 2 becomes active & its terminal gets focus!
+    await cdp.eval(`
+      const otpBox2 = document.querySelectorAll('.wssh-term-pane')[1].querySelector('.wssh-pane-otp');
+      otpBox2.querySelector('input').value = '654321';
+      otpBox2.querySelector('button.btn-primary').click();
+    `);
+    await cdp.waitFor('!document.querySelectorAll(".wssh-term-pane")[1].querySelector(".wssh-pane-otp:not([hidden])")', 'pane 2 OTP finished');
+    await new Promise((r) => setTimeout(r, 200));
+    const afterInactiveOtp = await cdp.eval(`(() => {
+      const p2 = document.querySelectorAll('.wssh-term-pane')[1];
+      return {
+        p2Active: p2.classList.contains('is-focused'),
+        p2Focused: Boolean(document.activeElement && p2.contains(document.activeElement)),
+      };
+    })()`);
+    assert.equal(afterInactiveOtp.p2Active, true, 'v0.36.0: completing OTP in inactive pane 2 must make pane 2 active');
+    assert.equal(afterInactiveOtp.p2Focused, true, 'v0.36.0: completing OTP in inactive pane 2 must focus pane 2 terminal');
+
+    // Now disconnect pane 2, switch focus to pane 1, type a DIFFERENT username in pane 2's reconnect bar,
+    // press Reconnect while pane 1 is active, and verify SSH server receives NEW username "netops3" (not "admin").
+    currentSshPort = sshSplit.port;
+    sshSplit.authUsers.length = 0;
+    await cdp.eval('document.getElementById("wssh-bar-disconnect").click()');
+    await cdp.waitFor('!document.querySelectorAll(".wssh-term-pane")[1].querySelector(".wssh-reconnect-bar").hidden', 'pane 2 disconnected with reconnect bar');
+    await cdp.eval('document.querySelectorAll(".wssh-term-pane")[0].querySelector(".wssh-term-host").dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))');
+    await new Promise((r) => setTimeout(r, 80));
+    await cdp.eval(`
+      const rb2 = document.querySelectorAll('.wssh-term-pane')[1].querySelector('.wssh-reconnect-bar');
+      rb2.querySelector('.wssh-rb-user').value = 'netops3';
+      rb2.querySelector('.wssh-rb-user').dispatchEvent(new Event('input', { bubbles: true }));
+      rb2.querySelector('.wssh-rb-pass').value = 'goodpass';
+      rb2.querySelector('[data-wssh-reconnect-go]').click();
+    `);
+    await cdp.waitFor('document.querySelector("[data-wssh-status]").getAttribute("data-state") === "connected" && document.querySelectorAll(".wssh-term-pane")[1].querySelector(".wssh-reconnect-bar").hidden === true && document.getElementById("wssh-signin-overlay").hidden === true', 'pane 2 reconnected with new username');
+    assert.ok(sshSplit.authUsers.includes('netops3'), `v0.36.0: SSH server must receive new username netops3, got ${JSON.stringify(sshSplit.authUsers)}`);
+
+    // Disconnect again, switch focus to pane 1, change username to "netops2", click "More options" → card keeps "netops2"!
+    await cdp.eval('document.getElementById("wssh-bar-disconnect").click()');
+    await cdp.waitFor('!document.querySelectorAll(".wssh-term-pane")[1].querySelector(".wssh-reconnect-bar").hidden', 'pane 2 disconnected for More options test');
+    await cdp.eval('document.querySelectorAll(".wssh-term-pane")[0].querySelector(".wssh-term-host").dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))');
+    await new Promise((r) => setTimeout(r, 80));
+    await cdp.eval(`
+      const rb2b = document.querySelectorAll('.wssh-term-pane')[1].querySelector('.wssh-reconnect-bar');
+      rb2b.querySelector('.wssh-rb-user').value = 'netops2';
+      rb2b.querySelector('.wssh-rb-user').dispatchEvent(new Event('input', { bubbles: true }));
+      rb2b.querySelector('[data-wssh-reconnect-more]').click();
+    `);
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(await cdp.eval('document.getElementById("wssh-user").value'), 'netops2', 'v0.36.0: More options must keep changed username');
+    console.log('PASS v0.36.0 reconnect bug: changed username preserved in Reconnect + More options, and inactive OTP focuses its pane');
 
     // Item 2 (reverse direction): pane 1 new (never connected), pane 2 connected → card covers ONLY pane 1!
     currentSshPort = sshSplit.port;

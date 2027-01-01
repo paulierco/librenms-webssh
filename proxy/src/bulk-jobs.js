@@ -94,6 +94,7 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
       target: t,
       state: 'waiting',
       audited: false,
+      commandSent: false,
       ac: null,
     }));
     const job = {
@@ -164,10 +165,14 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
           jumpAuth: payload.jumpAuth || { sameAsTarget: true },
           timeoutMs: payload.timeoutMs || 15000,
           signal: entry.ac.signal,
+          onCommandSent: () => { entry.commandSent = true; },
         });
         const authState = res.auth_state === 'ok' || res.auth_state === 'failed' || res.auth_state === 'not_attempted'
           ? res.auth_state
           : (res.auth_failed ? 'failed' : (res.authenticated ? 'ok' : 'not_attempted'));
+        const commandSentVal = typeof res.command_sent === 'boolean'
+          ? res.command_sent
+          : Boolean(entry.commandSent);
         row = {
           device_id: Number(t.device_id || 0),
           hostname: String(t.hostname || t.host || ''),
@@ -177,6 +182,8 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
           authenticated: Boolean(res.authenticated || authState === 'ok'),
           auth_failed: Boolean(res.auth_failed || authState === 'failed'),
           auth_state: authState,
+          command_sent: commandSentVal,
+          detected_prompt: typeof res.detected_prompt === 'string' && res.detected_prompt !== '' ? res.detected_prompt : null,
           status: res.status || (res.ok ? 'ok' : 'error'),
           exit_code: res.exit_code ?? null,
           stdout: String(res.stdout || ''),
@@ -195,6 +202,8 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
           authenticated: false,
           auth_failed: false,
           auth_state: 'not_attempted',
+          command_sent: Boolean(entry.commandSent),
+          detected_prompt: null,
           status: 'error',
           exit_code: null,
           stdout: '',
@@ -228,6 +237,7 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
         exec_mode: row.exec_mode || job.mode,
         ok: row.ok,
         status: row.status,
+        command_sent: row.command_sent,
         exit_code: row.exit_code,
         truncated: row.truncated,
         duration_ms: row.duration_ms,
@@ -282,6 +292,8 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
                   authenticated: false,
                   auth_failed: false,
                   auth_state: 'not_attempted',
+                  command_sent: false,
+                  detected_prompt: null,
                   status: 'aborted',
                   exit_code: null,
                   stdout: '',
@@ -375,6 +387,8 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
           authenticated: false,
           auth_failed: false,
           auth_state: 'not_attempted',
+          command_sent: false,
+          detected_prompt: null,
           status: 'cancelled',
           exit_code: null,
           stdout: '',
@@ -442,6 +456,7 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
             exec_mode: job.mode,
             ok: false,
             status: wasRunning ? 'proxy_shutdown' : 'aborted',
+            command_sent: wasRunning ? Boolean(entry.commandSent) : false,
             exit_code: null,
             truncated: false,
             duration_ms: 0,
