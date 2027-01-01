@@ -460,7 +460,8 @@ final class AuditDbStore
     }
 
     /**
-     * Yield matching DB rows ordered newest-first in small keyset batches (used by merged streaming CSV).
+     * Yield matching DB rows ordered strictly by (ts DESC, key DESC) in small keyset batches,
+     * matching queryFiltered() page order even when multiple rows share the same second.
      *
      * @param array<string, mixed> $filters
      * @return \Generator<int, array{ts:int,key:string,entry:array<string,mixed>}>
@@ -472,6 +473,8 @@ final class AuditDbStore
         }
         $cursor = null;
         $batchSize = 500;
+        $pendingGroup = [];
+        $pendingTs = null;
         while (true) {
             $q = WebSshAuditEvent::query()->orderByDesc('occurred_at')->orderByDesc('id');
             self::applySqlFilters($q, $filters, $viewer);
@@ -494,13 +497,30 @@ final class AuditDbStore
                 $entry = is_array($model->payload) ? $model->payload : $model->toArray();
                 $tsRaw = (string) ($entry['started_at'] ?? $entry['at'] ?? '');
                 $ts = $tsRaw !== '' ? (strtotime($tsRaw) ?: 0) : 0;
-                yield ['ts' => $ts, 'key' => self::dedupKey($entry), 'entry' => $entry];
+                $item = ['ts' => $ts, 'key' => self::dedupKey($entry), 'entry' => $entry];
                 if (isset($model->occurred_at, $model->id)) {
                     $cursor = ['occurred_at' => (string) $model->occurred_at, 'id' => (int) $model->id];
+                }
+                if ($pendingTs === null || $ts === $pendingTs) {
+                    $pendingTs = $ts;
+                    $pendingGroup[] = $item;
+                } else {
+                    usort($pendingGroup, static fn (array $a, array $b): int => strcmp($b['key'], $a['key']));
+                    foreach ($pendingGroup as $gItem) {
+                        yield $gItem;
+                    }
+                    $pendingGroup = [$item];
+                    $pendingTs = $ts;
                 }
             }
             if (count($models) < $batchSize || $cursor === $prevCursor) {
                 break;
+            }
+        }
+        if ($pendingGroup !== []) {
+            usort($pendingGroup, static fn (array $a, array $b): int => strcmp($b['key'], $a['key']));
+            foreach ($pendingGroup as $gItem) {
+                yield $gItem;
             }
         }
     }

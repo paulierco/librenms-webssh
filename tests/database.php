@@ -373,6 +373,55 @@ if ($phase === 'post-migration') {
     dbOk(count($csvIds) === 180 && count(array_unique($csvIds)) === 180,
         'Combined CSV streams all 180 unique rows with zero duplicates');
 
+    // 5b. CSV order with DB + plain + .gz (exact match to walking all history pages + 12-row limit)
+    Capsule::table('webssh_audit_events')->truncate();
+    file_put_contents($auditFile, '');
+    $gzPath2 = $auditDirArg.'/audit.jsonl.2.gz';
+    $gz2 = gzopen($gzPath2, 'wb');
+    $plain15 = [];
+    for ($i = 0; $i <= 14; $i++) {
+        $ev = [
+            'event' => 'session_end', 'event_id' => sprintf('c5000000-0000-4000-8000-%012d', $i),
+            'session_id' => sprintf('c6000000-0000-4000-8000-%012d', $i),
+            'uid' => 1, 'user' => 'netadmin', 'device_id' => 10, 'hostname' => 'n'.$i,
+            'host' => '10.4.0.1', 'port' => 22, 'status' => 'client_closed',
+            'started_at' => gmdate('Y-m-d\TH:i:s\Z', strtotime('2026-08-01T10:00:00Z') + $i * 60),
+        ];
+        if ($i <= 4) {
+            gzwrite($gz2, json_encode($ev)."\n");
+        } elseif ($i <= 9) {
+            $plain15[] = json_encode($ev);
+        } else {
+            AuditDbStore::ingest($ev);
+        }
+    }
+    gzclose($gz2);
+    file_put_contents($auditFile, implode("\n", $plain15)."\n");
+
+    $expected15 = array_map(static fn (int $i): string => 'n'.$i, range(14, 0));
+    $csvAll15 = [];
+    $reader->streamFiltered(['event' => 'sessions'], $admin, static function (array $r) use (&$csvAll15): void {
+        $csvAll15[] = $r['hostname'];
+    });
+    $csvLim12 = [];
+    $limRes = $reader->streamFiltered(['event' => 'sessions'], $admin, static function (array $r) use (&$csvLim12): void {
+        $csvLim12[] = $r['hostname'];
+    }, 12);
+    $pageOrder = [];
+    $pCur = null;
+    do {
+        $pg = $reader->queryFiltered(['event' => 'sessions', 'limit' => 4, 'cursor' => $pCur, 'dir' => 'older'], $admin);
+        foreach ($pg['rows'] as $row) {
+            $pageOrder[] = $row['hostname'];
+        }
+        $pCur = $pg['next_cursor'];
+    } while ($pg['has_older']);
+    @unlink($gzPath2);
+    dbOk($csvAll15 === $expected15 && $csvAll15 === $pageOrder,
+        'CSV order across DB + plain + .gz is strictly newest-first and matches history pages: '.implode(' ', $csvAll15));
+    dbOk($csvLim12 === array_slice($expected15, 0, 12) && $limRes['truncated'] === true,
+        'CSV 12-row limit keeps n14..n3 and drops n2..n0: '.implode(' ', $csvLim12));
+
     // 6. Timezone tests: Europe/Bucharest & America/New_York around midnight & DST change
     foreach (['Europe/Bucharest' => ['2026-12-31T22:30:00Z', '2026-03-29T00:30:00Z'], 'America/New_York' => ['2026-12-31T22:30:00Z', '2026-11-01T05:30:00Z']] as $tz => $timestamps) {
         date_default_timezone_set($tz);

@@ -193,135 +193,209 @@ final class AuditLogReader
         };
 
         $useDb = ($this->auditDir === null && AuditDbStore::isAvailable());
-        $dbGen = null;
-        $dbCur = null;
-        if ($useDb) {
-            try {
-                $dbGen = AuditDbStore::iterateFilteredDesc($filters, $viewer);
-                $dbCur = $dbGen->valid() ? $dbGen->current() : null;
-            } catch (Throwable $e) {
-                self::logSourceError('database', $e);
-                $warnings[] = 'Audit database query failed; exported log file records only.';
-                $dbGen = null;
-                $dbCur = null;
-            }
-        }
-
-        // Stream plain files backwards (already newest-first!) and merge with DB cursor.
-        // Any .gz files are streamed forward line-by-line right after plain files (low memory).
-        $gzFiles = [];
-        $totalBytes = 0;
-        $recordsRead = 0;
-        $files = [];
+        $tempFiles = [];
         try {
-            $files = $this->listAuditFiles();
-        } catch (Throwable $e) {
-            self::logSourceError('file', $e);
-            $warnings[] = 'Audit log files could not be read; exported database records only.';
-        }
+            $streams = []; // list of ['kind' => 'db'|'file', 'gen' => Generator, 'cur' => ?array]
 
-        $plainFiles = [];
-        foreach ($files as $f) {
-            if (str_ends_with($f, '.gz')) {
-                $gzFiles[] = $f;
-            } else {
-                $plainFiles[] = $f;
-            }
-        }
-
-        $fileGen = $this->iterateFilesDesc($plainFiles, $filters, $viewer, $totalBytes, $recordsRead, $truncated);
-        try {
-            $fileCur = $fileGen->valid() ? $fileGen->current() : null;
-        } catch (Throwable $e) {
-            self::logSourceError('file', $e);
-            $warnings[] = 'Audit log files could not be read; exported database records only.';
-            $fileGen = null;
-            $fileCur = null;
-        }
-        $advanceFile = static function () use (&$fileGen, &$fileCur): void {
-            if ($fileGen === null) {
-                $fileCur = null;
-                return;
-            }
-            try {
-                $fileGen->next();
-                $fileCur = $fileGen->valid() ? $fileGen->current() : null;
-            } catch (Throwable) {
-                $fileGen = null;
-                $fileCur = null;
-            }
-        };
-
-        while ($dbCur !== null || $fileCur !== null) {
-            if ($dbCur !== null && $fileCur !== null) {
-                $cmp = ($dbCur['ts'] <=> $fileCur['ts']) ?: strcmp($dbCur['key'], $fileCur['key']);
-                if ($cmp >= 0) {
-                    if (! $emit($dbCur)) {
-                        $truncated = true;
-                        break;
+            if ($useDb) {
+                try {
+                    $dbGen = AuditDbStore::iterateFilteredDesc($filters, $viewer);
+                    $cur = $dbGen->valid() ? $dbGen->current() : null;
+                    if ($cur !== null) {
+                        $streams[] = ['kind' => 'db', 'gen' => $dbGen, 'cur' => $cur];
                     }
-                    try {
-                        $dbGen->next();
-                        $dbCur = $dbGen->valid() ? $dbGen->current() : null;
-                    } catch (Throwable $e) {
-                        self::logSourceError('database', $e);
-                        $warnings[] = 'Audit database stream ended early.';
-                        $dbCur = null;
+                } catch (Throwable $e) {
+                    self::logSourceError('database', $e);
+                    $warnings[] = 'Audit database query failed; exported log file records only.';
+                }
+            }
+
+            $files = [];
+            try {
+                $files = $this->listAuditFiles();
+            } catch (Throwable $e) {
+                self::logSourceError('file', $e);
+                $warnings[] = 'Audit log files could not be read; exported database records only.';
+            }
+
+            // Unpack each .gz file to a private temp file (chmod 0600) so it can be streamed backwards
+            // in exact newest-first order and merged with DB and plain files without blowing memory.
+            $readablePlainFiles = [];
+            foreach ($files as $f) {
+                if (str_ends_with($f, '.gz')) {
+                    $tmpPath = $this->decompressGzToTemp($f);
+                    if ($tmpPath !== null) {
+                        $tempFiles[] = $tmpPath;
+                        $readablePlainFiles[] = $tmpPath;
+                    } else {
+                        $truncated = true;
+                        $warnings[] = 'A compressed audit log could not be read completely.';
                     }
                 } else {
-                    if (! $emit($fileCur)) {
-                        $truncated = true;
-                        break;
-                    }
-                    $advanceFile();
+                    $readablePlainFiles[] = $f;
                 }
-            } elseif ($dbCur !== null) {
-                if (! $emit($dbCur)) {
+            }
+
+            $totalBytes = 0;
+            $recordsRead = 0;
+            foreach ($readablePlainFiles as $pf) {
+                $remaining = self::MAX_FILE_READ_BYTES - $totalBytes;
+                if ($remaining <= 0 || $recordsRead >= self::MAX_FILE_RECORDS) {
+                    $truncated = true;
+                    break;
+                }
+                $gen = $this->iterateSingleFileDesc($pf, $filters, $viewer, $remaining, $totalBytes, $recordsRead, $truncated);
+                try {
+                    $cur = $gen->valid() ? $gen->current() : null;
+                    if ($cur !== null) {
+                        $streams[] = ['kind' => 'file', 'gen' => $gen, 'cur' => $cur];
+                    }
+                } catch (Throwable $e) {
+                    self::logSourceError('file', $e);
+                    $warnings[] = 'Audit log files could not be read; exported remaining records.';
+                }
+            }
+
+            // K-way streaming merge: always emit the globally newest (ts DESC, key DESC) row across all sources.
+            while ($streams !== []) {
+                $bestIdx = -1;
+                $bestCur = null;
+                foreach ($streams as $idx => $st) {
+                    $cand = $st['cur'];
+                    if ($cand === null) {
+                        continue;
+                    }
+                    if ($bestCur === null) {
+                        $bestIdx = $idx;
+                        $bestCur = $cand;
+                        continue;
+                    }
+                    $cmp = ($cand['ts'] <=> $bestCur['ts']) ?: strcmp($cand['key'], $bestCur['key']);
+                    if ($cmp > 0) {
+                        $bestIdx = $idx;
+                        $bestCur = $cand;
+                    }
+                }
+                if ($bestIdx < 0 || $bestCur === null) {
+                    break;
+                }
+                if (! $emit($bestCur)) {
                     $truncated = true;
                     break;
                 }
                 try {
-                    $dbGen->next();
-                    $dbCur = $dbGen->valid() ? $dbGen->current() : null;
+                    $streams[$bestIdx]['gen']->next();
+                    $next = $streams[$bestIdx]['gen']->valid() ? $streams[$bestIdx]['gen']->current() : null;
                 } catch (Throwable $e) {
-                    self::logSourceError('database', $e);
-                    $warnings[] = 'Audit database stream ended early.';
-                    $dbCur = null;
+                    self::logSourceError($streams[$bestIdx]['kind'] === 'db' ? 'database' : 'file', $e);
+                    $warnings[] = $streams[$bestIdx]['kind'] === 'db'
+                        ? 'Audit database stream ended early.'
+                        : 'Audit log file stream ended early.';
+                    $next = null;
                 }
-            } else {
-                if (! $emit($fileCur)) {
-                    $truncated = true;
-                    break;
-                }
-                $advanceFile();
-            }
-        }
-
-        // Stream any rotated .gz files line-by-line (no full decode buffering).
-        foreach ($gzFiles as $gzPath) {
-            if ($count >= $maxRows) {
-                $truncated = true;
-                break;
-            }
-            $skipped = false;
-            foreach ($this->streamGzFile($gzPath, self::MAX_FILE_READ_BYTES - $totalBytes, $totalBytes, $recordsRead, $skipped) as $line) {
-                $entry = json_decode($line, true);
-                if (! is_array($entry) || ! self::matchesFilters($entry, $filters, $viewer)) {
-                    continue;
-                }
-                $item = ['ts' => self::entryTimestamp($entry), 'key' => AuditDbStore::dedupKey($entry), 'entry' => $entry];
-                if (! $emit($item)) {
-                    $truncated = true;
-                    break 2;
+                if ($next === null) {
+                    array_splice($streams, $bestIdx, 1);
+                } else {
+                    $streams[$bestIdx]['cur'] = $next;
                 }
             }
-            if ($skipped) {
-                $truncated = true;
-                break;
+        } finally {
+            foreach ($tempFiles as $tmpPath) {
+                @unlink($tmpPath);
             }
         }
 
         return ['count' => $count, 'truncated' => $truncated, 'warnings' => $warnings];
+    }
+
+    /**
+     * Yield matching entries from a single plain file strictly sorted by (ts DESC, key DESC)
+     * within each second group, matching queryFiltered() page order.
+     *
+     * @param array<string, mixed> $filters
+     * @return \Generator<int, array{ts:int,key:string,entry:array<string,mixed>}>
+     */
+    private function iterateSingleFileDesc(string $file, array $filters, ?object $viewer, int $maxBytes, int &$totalBytes, int &$recordsRead, bool &$truncated): \Generator
+    {
+        $skipped = false;
+        $pendingGroup = [];
+        $pendingTs = null;
+        foreach ($this->streamPlainFileReverse($file, $maxBytes, $totalBytes, $recordsRead, $skipped) as $line) {
+            $entry = json_decode($line, true);
+            if (! is_array($entry) || ! self::matchesFilters($entry, $filters, $viewer)) {
+                continue;
+            }
+            $ts = self::entryTimestamp($entry);
+            $item = ['ts' => $ts, 'key' => AuditDbStore::dedupKey($entry), 'entry' => $entry];
+            if ($pendingTs === null || $ts === $pendingTs) {
+                $pendingTs = $ts;
+                $pendingGroup[] = $item;
+            } else {
+                usort($pendingGroup, static fn (array $a, array $b): int => strcmp($b['key'], $a['key']));
+                foreach ($pendingGroup as $gItem) {
+                    yield $gItem;
+                }
+                $pendingGroup = [$item];
+                $pendingTs = $ts;
+            }
+        }
+        if ($pendingGroup !== []) {
+            usort($pendingGroup, static fn (array $a, array $b): int => strcmp($b['key'], $a['key']));
+            foreach ($pendingGroup as $gItem) {
+                yield $gItem;
+            }
+        }
+        if ($skipped) {
+            $truncated = true;
+        }
+    }
+
+    /** Decompress a .gz audit log into a private temporary file (0600) in 64 KB chunks. */
+    private function decompressGzToTemp(string $gzPath): ?string
+    {
+        if (! function_exists('gzopen')) {
+            return null;
+        }
+        $gz = @gzopen($gzPath, 'rb');
+        if ($gz === false) {
+            return null;
+        }
+        $tmpPath = @tempnam(sys_get_temp_dir(), 'wssh-gz-');
+        if ($tmpPath === false) {
+            gzclose($gz);
+
+            return null;
+        }
+        @chmod($tmpPath, 0600);
+        $out = @fopen($tmpPath, 'wb');
+        if ($out === false) {
+            gzclose($gz);
+            @unlink($tmpPath);
+
+            return null;
+        }
+        try {
+            while (! gzeof($gz)) {
+                $chunk = gzread($gz, 65536);
+                if ($chunk === false) {
+                    throw new \RuntimeException('Failed reading compressed audit log.');
+                }
+                if ($chunk !== '' && fwrite($out, $chunk) === false) {
+                    throw new \RuntimeException('Failed writing temporary audit log.');
+                }
+            }
+        } catch (Throwable $e) {
+            self::logSourceError('file', $e);
+            fclose($out);
+            gzclose($gz);
+            @unlink($tmpPath);
+
+            return null;
+        }
+        fclose($out);
+        gzclose($gz);
+
+        return $tmpPath;
     }
 
     /**
@@ -421,36 +495,6 @@ final class AuditLogReader
             : static fn (array $a, array $b): int => ($b['ts'] <=> $a['ts']) ?: strcmp($b['key'], $a['key']));
 
         return ['items' => $items, 'has_more' => $hasMore, 'truncated' => $truncated];
-    }
-
-    /**
-     * Yield matching entries from plain audit files newest-first without buffering decoded arrays.
-     *
-     * @param list<string> $plainFiles
-     * @param array<string, mixed> $filters
-     * @return \Generator<int, array{ts:int,key:string,entry:array<string,mixed>}>
-     */
-    private function iterateFilesDesc(array $plainFiles, array $filters, ?object $viewer, int &$totalBytes, int &$recordsRead, bool &$truncated): \Generator
-    {
-        foreach ($plainFiles as $file) {
-            $remaining = self::MAX_FILE_READ_BYTES - $totalBytes;
-            if ($remaining <= 0 || $recordsRead >= self::MAX_FILE_RECORDS) {
-                $truncated = true;
-                break;
-            }
-            $skipped = false;
-            foreach ($this->streamPlainFileReverse($file, $remaining, $totalBytes, $recordsRead, $skipped) as $line) {
-                $entry = json_decode($line, true);
-                if (! is_array($entry) || ! self::matchesFilters($entry, $filters, $viewer)) {
-                    continue;
-                }
-                yield ['ts' => self::entryTimestamp($entry), 'key' => AuditDbStore::dedupKey($entry), 'entry' => $entry];
-            }
-            if ($skipped) {
-                $truncated = true;
-                break;
-            }
-        }
     }
 
     /**
