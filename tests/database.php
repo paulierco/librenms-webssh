@@ -422,6 +422,72 @@ if ($phase === 'post-migration') {
     dbOk($csvLim12 === array_slice($expected15, 0, 12) && $limRes['truncated'] === true,
         'CSV 12-row limit keeps n14..n3 and drops n2..n0: '.implode(' ', $csvLim12));
 
+    // 5c. PR #44 item 4: Session with 231 events in MariaDB keeps session_start & session_end and sets truncated=true.
+    Capsule::table('webssh_audit_events')->truncate();
+    file_put_contents($auditFile, '');
+    $bigSid = 'dddddddd-1111-4111-8111-000000000231';
+    AuditDbStore::ingest([
+        'event' => 'session_start', 'event_id' => AuditDbStore::uuidV4(), 'session_id' => $bigSid,
+        'uid' => 20, 'user' => 'alice', 'ssh_user' => 'netops', 'device_id' => 10, 'hostname' => 'big-sw01',
+        'host' => '10.0.0.231', 'port' => 22, 'auth_method' => 'password',
+        'started_at' => '2026-08-01T10:00:00Z', 'at' => '2026-08-01T10:00:00Z',
+    ]);
+    for ($i = 1; $i <= 229; $i++) {
+        AuditDbStore::ingest([
+            'event' => 'command_blocked', 'event_id' => AuditDbStore::uuidV4(), 'session_id' => $bigSid,
+            'uid' => 20, 'user' => 'alice', 'device_id' => 10, 'hostname' => 'big-sw01',
+            'command' => 'reload '.$i, 'reason' => 'policy',
+            'at' => gmdate('Y-m-d\TH:i:s\Z', strtotime('2026-08-01T10:00:00Z') + $i),
+        ]);
+    }
+    AuditDbStore::ingest([
+        'event' => 'session_end', 'event_id' => AuditDbStore::uuidV4(), 'session_id' => $bigSid,
+        'uid' => 20, 'user' => 'alice', 'ssh_user' => 'netops', 'device_id' => 10, 'hostname' => 'big-sw01',
+        'host' => '10.0.0.231', 'port' => 22, 'auth_method' => 'password',
+        'started_at' => '2026-08-01T10:00:00Z', 'ended_at' => '2026-08-01T10:10:00Z',
+        'duration_s' => 600, 'status' => 'client_closed', 'has_transcript' => false, 'has_cast' => false,
+    ]);
+    $bigDet = $reader->findSessionDetails($bigSid, $aliceOld);
+    $bigEvents = array_map(static fn (array $e): string => (string) ($e['event'] ?? ''), $bigDet['timeline'] ?? []);
+    dbOk($bigDet !== null
+        && count($bigDet['timeline']) === 200
+        && $bigDet['truncated'] === true
+        && in_array('session_start', $bigEvents, true)
+        && in_array('session_end', $bigEvents, true),
+        'PR #44 item 4: 231-event session returns 200 rows, truncated=true, and preserves session_start + session_end');
+    // Also verify session_start + session_end come back even when they have LATER timestamps than the first 200 events.
+    Capsule::table('webssh_audit_events')->truncate();
+    $bigSidLate = 'dddddddd-1111-4111-8111-000000000232';
+    for ($i = 1; $i <= 229; $i++) {
+        AuditDbStore::ingest([
+            'event' => 'command_blocked', 'event_id' => AuditDbStore::uuidV4(), 'session_id' => $bigSidLate,
+            'uid' => 20, 'user' => 'alice', 'device_id' => 10, 'hostname' => 'big-sw02',
+            'command' => 'reload '.$i, 'reason' => 'policy',
+            'at' => gmdate('Y-m-d\TH:i:s\Z', strtotime('2026-08-02T09:00:00Z') + $i),
+        ]);
+    }
+    AuditDbStore::ingest([
+        'event' => 'session_start', 'event_id' => AuditDbStore::uuidV4(), 'session_id' => $bigSidLate,
+        'uid' => 20, 'user' => 'alice', 'ssh_user' => 'netops', 'device_id' => 10, 'hostname' => 'big-sw02',
+        'host' => '10.0.0.232', 'port' => 22, 'auth_method' => 'password',
+        'started_at' => '2026-08-02T10:00:00Z', 'at' => '2026-08-02T10:00:00Z',
+    ]);
+    AuditDbStore::ingest([
+        'event' => 'session_end', 'event_id' => AuditDbStore::uuidV4(), 'session_id' => $bigSidLate,
+        'uid' => 20, 'user' => 'alice', 'ssh_user' => 'netops', 'device_id' => 10, 'hostname' => 'big-sw02',
+        'host' => '10.0.0.232', 'port' => 22, 'auth_method' => 'password',
+        'started_at' => '2026-08-02T10:00:00Z', 'ended_at' => '2026-08-02T10:10:00Z',
+        'duration_s' => 600, 'status' => 'client_closed', 'has_transcript' => false, 'has_cast' => false,
+    ]);
+    $bigDetLate = $reader->findSessionDetails($bigSidLate, $aliceOld);
+    $bigLateEvents = array_map(static fn (array $e): string => (string) ($e['event'] ?? ''), $bigDetLate['timeline'] ?? []);
+    dbOk($bigDetLate !== null
+        && count($bigDetLate['timeline']) === 200
+        && $bigDetLate['truncated'] === true
+        && in_array('session_start', $bigLateEvents, true)
+        && in_array('session_end', $bigLateEvents, true),
+        'PR #44 item 4: 231-event session with session_start/end past row 200 still returns 200 rows, truncated=true, and preserves both');
+
     // 6. Timezone tests: Europe/Bucharest & America/New_York around midnight & DST change
     foreach (['Europe/Bucharest' => ['2026-12-31T22:30:00Z', '2026-03-29T00:30:00Z'], 'America/New_York' => ['2026-12-31T22:30:00Z', '2026-11-01T05:30:00Z']] as $tz => $timestamps) {
         date_default_timezone_set($tz);
@@ -648,39 +714,6 @@ if ($phase === 'memory-and-trunc') {
     @unlink($leakRouter);
     @rmdir($leakTmp);
     @rmdir($leakDir);
-
-    // 8. PR #44 item 4: Session with 231 events in MariaDB keeps session_start & session_end and sets truncated=true.
-    Capsule::table('webssh_audit_events')->truncate();
-    $bigSid = 'dddddddd-1111-4111-8111-000000000231';
-    AuditDbStore::ingest([
-        'event' => 'session_start', 'event_id' => AuditDbStore::uuidV4(), 'session_id' => $bigSid,
-        'uid' => 20, 'user' => 'alice', 'ssh_user' => 'netops', 'device_id' => 10, 'hostname' => 'big-sw01',
-        'host' => '10.0.0.231', 'port' => 22, 'auth_method' => 'password',
-        'started_at' => '2026-08-01T10:00:00Z', 'at' => '2026-08-01T10:00:00Z',
-    ]);
-    for ($i = 1; $i <= 229; $i++) {
-        AuditDbStore::ingest([
-            'event' => 'command_blocked', 'event_id' => AuditDbStore::uuidV4(), 'session_id' => $bigSid,
-            'uid' => 20, 'user' => 'alice', 'device_id' => 10, 'hostname' => 'big-sw01',
-            'command' => 'reload '.$i, 'reason' => 'policy',
-            'at' => gmdate('Y-m-d\TH:i:s\Z', strtotime('2026-08-01T10:00:00Z') + $i),
-        ]);
-    }
-    AuditDbStore::ingest([
-        'event' => 'session_end', 'event_id' => AuditDbStore::uuidV4(), 'session_id' => $bigSid,
-        'uid' => 20, 'user' => 'alice', 'ssh_user' => 'netops', 'device_id' => 10, 'hostname' => 'big-sw01',
-        'host' => '10.0.0.231', 'port' => 22, 'auth_method' => 'password',
-        'started_at' => '2026-08-01T10:00:00Z', 'ended_at' => '2026-08-01T10:10:00Z',
-        'duration_s' => 600, 'status' => 'client_closed', 'has_transcript' => false, 'has_cast' => false,
-    ]);
-    $bigDet = $reader->findSessionDetails($bigSid, $aliceOld);
-    $bigEvents = array_map(static fn (array $e): string => (string) ($e['event'] ?? ''), $bigDet['timeline'] ?? []);
-    dbOk($bigDet !== null
-        && count($bigDet['timeline']) === 200
-        && $bigDet['truncated'] === true
-        && in_array('session_start', $bigEvents, true)
-        && in_array('session_end', $bigEvents, true),
-        'PR #44 item 4: 231-event session returns 200 rows, truncated=true, and preserves session_start + session_end');
 
     @unlink($bigFile);
     @rmdir($bigDir);
