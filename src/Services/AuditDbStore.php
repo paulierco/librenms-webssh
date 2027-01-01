@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace LibreNMS\Plugins\WebSsh\Services;
 
+use DateTimeImmutable;
+use DateTimeZone;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 use LibreNMS\Plugins\WebSsh\Models\WebSshAuditEvent;
@@ -82,6 +84,19 @@ final class AuditDbStore
         $bytes[8] = chr((ord($bytes[8]) & 0x3F) | 0x80);
 
         return vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split(bin2hex($bytes), 4));
+    }
+
+    /**
+     * Convert a UTC "Y-m-d H:i:s" timestamp string to PHP's default timezone,
+     * matching how ingest() stores occurred_at via date('Y-m-d H:i:s', ...).
+     */
+    public static function utcToLocalDateTime(string $utcDateTime): string
+    {
+        $utc = new DateTimeZone('UTC');
+        $local = new DateTimeZone(date_default_timezone_get() ?: 'UTC');
+        $dt = new DateTimeImmutable($utcDateTime, $utc);
+
+        return $dt->setTimezone($local)->format('Y-m-d H:i:s');
     }
 
     /** Strip any password, OTP, token, or typed-input fields defensively before recording. @param array<string, mixed> $entry @return array<string, mixed> */
@@ -198,16 +213,19 @@ final class AuditDbStore
         }
     }
 
-    /** Escape SQL LIKE wildcards (%, _, \) so user input is matched literally. */
+    /**
+     * Escape SQL LIKE wildcards (!, %, _) using '!' as the escape character.
+     * Safe on MariaDB, MySQL, and SQLite (avoids MySQL treating \' as an escaped quote).
+     */
     public static function escapeLike(string $value): string
     {
-        return str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $value);
+        return str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $value);
     }
 
     /**
-     * Encode/decode a cursor string for stable (occurred_at, id) keyset pagination.
+     * Encode/decode a unified cursor string using UTC unix timestamp + dedupKey.
      *
-     * @return array{occurred_at:string,id:int}|null
+     * @return array{ts:int,k:string}|null
      */
     public static function decodeCursor(?string $cursor): ?array
     {
@@ -215,20 +233,140 @@ final class AuditDbStore
             return null;
         }
         $decoded = json_decode((string) base64_decode(strtr($cursor, '-_', '+/'), true), true);
-        if (! is_array($decoded) || ! isset($decoded['t'], $decoded['i']) || ! is_string($decoded['t']) || ! is_numeric($decoded['i'])) {
+        if (! is_array($decoded) || ! isset($decoded['ts'], $decoded['k']) || ! is_numeric($decoded['ts']) || ! is_string($decoded['k'])) {
             return null;
         }
 
-        return ['occurred_at' => $decoded['t'], 'id' => (int) $decoded['i']];
+        return ['ts' => (int) $decoded['ts'], 'k' => $decoded['k']];
     }
 
-    public static function encodeCursor(string $occurredAt, int $id): string
+    public static function encodeCursor(int $ts, string $key): string
     {
-        return rtrim(strtr(base64_encode((string) json_encode(['t' => $occurredAt, 'i' => $id])), '+/', '-_'), '=');
+        return rtrim(strtr(base64_encode((string) json_encode(['ts' => $ts, 'k' => $key])), '+/', '-_'), '=');
     }
 
     /**
-     * Query audit events with full SQL filtering, uid-first access isolation, and cursor pagination.
+     * Extract matching candidate rows from the database past a unified (ts, key) cursor.
+     * Handles same-second ties and DST clock changes without losing or duplicating rows.
+     *
+     * @param array<string, mixed> $filters
+     * @param array{ts:int,k:string}|null $cursor
+     * @param array<string, true> $excludeKeys Dedup keys already present in the combined result
+     * @return array{items:list<array{ts:int,key:string,entry:array<string,mixed>}>,has_more:bool}
+     */
+    public static function fetchCandidates(
+        array $filters,
+        ?object $viewer,
+        ?array $cursor,
+        string $direction,
+        int $needed,
+        array $excludeKeys = []
+    ): array {
+        if (! self::isAvailable()) {
+            return ['items' => [], 'has_more' => false];
+        }
+        $items = [];
+        $seen = [];
+        $hasMore = false;
+        $batchSize = max(100, min(1000, $needed * 2));
+        $dbCursor = null;
+        $isNewer = $direction === 'newer';
+
+        // Widen SQL timestamp bound by 1 hour to stay safe across DST fall-back ambiguity;
+        // exact UTC unix timestamp + dedupKey filtering is enforced in PHP below.
+        $sqlBound = null;
+        if ($cursor !== null) {
+            $sqlBound = date('Y-m-d H:i:s', $isNewer ? ($cursor['ts'] - 3600) : ($cursor['ts'] + 3600));
+        }
+
+        while (true) {
+            $q = WebSshAuditEvent::query();
+            self::applySqlFilters($q, $filters, $viewer);
+            if ($sqlBound !== null) {
+                $q->where('occurred_at', $isNewer ? '>=' : '<=', $sqlBound);
+            }
+            if ($dbCursor !== null) {
+                $op = $isNewer ? '>' : '<';
+                $q->where(static function ($sub) use ($dbCursor, $op): void {
+                    $sub->where('occurred_at', $op, $dbCursor['occurred_at'])
+                        ->orWhere(static function ($tie) use ($dbCursor, $op): void {
+                            $tie->where('occurred_at', '=', $dbCursor['occurred_at'])
+                                ->where('id', $op, $dbCursor['id']);
+                        });
+                });
+            }
+            if ($isNewer) {
+                $q->orderBy('occurred_at', 'asc')->orderBy('id', 'asc');
+            } else {
+                $q->orderByDesc('occurred_at')->orderByDesc('id');
+            }
+
+            $rawModels = $q->limit($batchSize)->get();
+            $models = is_array($rawModels) ? $rawModels : $rawModels->all();
+            if ($models === []) {
+                break;
+            }
+
+            foreach ($models as $model) {
+                $entry = is_array($model->payload) ? $model->payload : $model->toArray();
+                $tsRaw = (string) ($entry['started_at'] ?? $entry['at'] ?? '');
+                $ts = $tsRaw !== '' ? (strtotime($tsRaw) ?: 0) : 0;
+                $key = self::dedupKey($entry);
+                if (isset($model->occurred_at, $model->id)) {
+                    $dbCursor = ['occurred_at' => (string) $model->occurred_at, 'id' => (int) $model->id];
+                }
+
+                if ($cursor !== null) {
+                    $cmp = ($ts <=> $cursor['ts']) ?: strcmp($key, $cursor['k']);
+                    if ($isNewer ? ($cmp <= 0) : ($cmp >= 0)) {
+                        continue;
+                    }
+                }
+                if (isset($seen[$key]) || isset($excludeKeys[$key])) {
+                    continue;
+                }
+                $seen[$key] = true;
+
+                // Verify exact PHP-level filters too (covers JSON/timezone edge cases).
+                if (! AuditLogReader::matchesFilters($entry, $filters, $viewer)) {
+                    continue;
+                }
+
+                $items[] = ['ts' => $ts, 'key' => $key, 'entry' => $entry];
+                if (count($items) > $needed) {
+                    // Keep the best $needed items and mark has_more = true.
+                    usort($items, $isNewer
+                        ? static fn (array $a, array $b): int => ($a['ts'] <=> $b['ts']) ?: strcmp($a['key'], $b['key'])
+                        : static fn (array $a, array $b): int => ($b['ts'] <=> $a['ts']) ?: strcmp($b['key'], $a['key']));
+                    $items = array_slice($items, 0, $needed);
+                    $hasMore = true;
+                }
+            }
+
+            if (count($models) < $batchSize || $dbCursor === null) {
+                break;
+            }
+
+            // Stop early once we have $needed items AND the next SQL row is guaranteed past the worst kept ts
+            // (with 1-hour DST margin).
+            if (count($items) >= $needed) {
+                $worstTs = $items[count($items) - 1]['ts'];
+                $dbCursorTs = strtotime($dbCursor['occurred_at']) ?: 0;
+                if ($isNewer ? ($dbCursorTs > $worstTs + 3600) : ($dbCursorTs < $worstTs - 3600)) {
+                    break;
+                }
+            }
+        }
+
+        usort($items, $isNewer
+            ? static fn (array $a, array $b): int => ($a['ts'] <=> $b['ts']) ?: strcmp($a['key'], $b['key'])
+            : static fn (array $a, array $b): int => ($b['ts'] <=> $a['ts']) ?: strcmp($b['key'], $a['key']));
+
+        return ['items' => $items, 'has_more' => $hasMore];
+    }
+
+    /**
+     * Query audit events from the database with SQL filtering, uid-first access isolation, and cursor pagination.
      *
      * @param array<string, mixed> $filters
      * @return array{rows:list<array<string,mixed>>,has_older:bool,has_newer:bool,next_cursor:?string,prev_cursor:?string,truncated:bool,source:string}
@@ -242,64 +380,25 @@ final class AuditDbStore
         $direction = ($filters['dir'] ?? 'older') === 'newer' ? 'newer' : 'older';
         $cursor = self::decodeCursor(isset($filters['cursor']) ? (string) $filters['cursor'] : null);
 
-        $q = WebSshAuditEvent::query();
-        self::applySqlFilters($q, $filters, $viewer);
-
-        if ($cursor !== null) {
-            if ($direction === 'newer') {
-                $q->where(static function ($sub) use ($cursor): void {
-                    $sub->where('occurred_at', '>', $cursor['occurred_at'])
-                        ->orWhere(static function ($tie) use ($cursor): void {
-                            $tie->where('occurred_at', '=', $cursor['occurred_at'])
-                                ->where('id', '>', $cursor['id']);
-                        });
-                });
-                $q->orderBy('occurred_at', 'asc')->orderBy('id', 'asc');
-            } else {
-                $q->where(static function ($sub) use ($cursor): void {
-                    $sub->where('occurred_at', '<', $cursor['occurred_at'])
-                        ->orWhere(static function ($tie) use ($cursor): void {
-                            $tie->where('occurred_at', '=', $cursor['occurred_at'])
-                                ->where('id', '<', $cursor['id']);
-                        });
-                });
-                $q->orderByDesc('occurred_at')->orderByDesc('id');
-            }
-        } else {
-            $q->orderByDesc('occurred_at')->orderByDesc('id');
-        }
-
-        $rawModels = $q->limit($limit + 1)->get();
-        $models = is_array($rawModels) ? $rawModels : $rawModels->all();
-        $hasMore = count($models) > $limit;
-        if ($hasMore) {
-            $models = array_slice($models, 0, $limit);
+        $fetched = self::fetchCandidates($filters, $viewer, $cursor, $direction, $limit + 1);
+        $items = $fetched['items'];
+        $hasMore = count($items) > $limit || $fetched['has_more'];
+        if (count($items) > $limit) {
+            $items = array_slice($items, 0, $limit);
         }
         if ($direction === 'newer') {
-            $models = array_reverse($models);
+            $items = array_reverse($items);
         }
 
-        $rows = [];
-        foreach ($models as $model) {
-            $payload = is_array($model->payload) ? $model->payload : $model->toArray();
-            $rows[] = $payload;
-        }
-
-        $first = $models[0] ?? null;
-        $last = $models[count($models) - 1] ?? null;
-        $prevCursor = ($first !== null && isset($first->occurred_at, $first->id))
-            ? self::encodeCursor((string) $first->occurred_at, (int) $first->id)
-            : null;
-        $nextCursor = ($last !== null && isset($last->occurred_at, $last->id))
-            ? self::encodeCursor((string) $last->occurred_at, (int) $last->id)
-            : null;
+        $first = $items[0] ?? null;
+        $last = $items[count($items) - 1] ?? null;
 
         return [
-            'rows' => $rows,
-            'has_older' => $direction === 'older' ? $hasMore : ($cursor !== null),
+            'rows' => array_map(static fn (array $x): array => $x['entry'], $items),
+            'has_older' => $direction === 'older' ? $hasMore : true,
             'has_newer' => $direction === 'newer' ? $hasMore : ($cursor !== null),
-            'next_cursor' => $nextCursor,
-            'prev_cursor' => $prevCursor,
+            'prev_cursor' => $first !== null ? self::encodeCursor($first['ts'], $first['key']) : null,
+            'next_cursor' => $last !== null ? self::encodeCursor($last['ts'], $last['key']) : null,
             'truncated' => false,
             'source' => 'db',
         ];
@@ -339,6 +438,7 @@ final class AuditDbStore
             if ($models === []) {
                 break;
             }
+            $lastCursor = $cursor;
             foreach ($models as $model) {
                 if ($count >= $maxRows) {
                     $truncated = true;
@@ -351,12 +451,58 @@ final class AuditDbStore
                     $cursor = ['occurred_at' => (string) $model->occurred_at, 'id' => (int) $model->id];
                 }
             }
-            if (count($models) < $take) {
+            if (count($models) < $take || $cursor === $lastCursor) {
                 break;
             }
         }
 
         return ['count' => $count, 'truncated' => $truncated];
+    }
+
+    /**
+     * Yield matching DB rows ordered newest-first in small keyset batches (used by merged streaming CSV).
+     *
+     * @param array<string, mixed> $filters
+     * @return \Generator<int, array{ts:int,key:string,entry:array<string,mixed>}>
+     */
+    public static function iterateFilteredDesc(array $filters, ?object $viewer): \Generator
+    {
+        if (! self::isAvailable()) {
+            return;
+        }
+        $cursor = null;
+        $batchSize = 500;
+        while (true) {
+            $q = WebSshAuditEvent::query()->orderByDesc('occurred_at')->orderByDesc('id');
+            self::applySqlFilters($q, $filters, $viewer);
+            if ($cursor !== null) {
+                $q->where(static function ($sub) use ($cursor): void {
+                    $sub->where('occurred_at', '<', $cursor['occurred_at'])
+                        ->orWhere(static function ($tie) use ($cursor): void {
+                            $tie->where('occurred_at', '=', $cursor['occurred_at'])
+                                ->where('id', '<', $cursor['id']);
+                        });
+                });
+            }
+            $rawModels = $q->limit($batchSize)->get();
+            $models = is_array($rawModels) ? $rawModels : $rawModels->all();
+            if ($models === []) {
+                break;
+            }
+            $prevCursor = $cursor;
+            foreach ($models as $model) {
+                $entry = is_array($model->payload) ? $model->payload : $model->toArray();
+                $tsRaw = (string) ($entry['started_at'] ?? $entry['at'] ?? '');
+                $ts = $tsRaw !== '' ? (strtotime($tsRaw) ?: 0) : 0;
+                yield ['ts' => $ts, 'key' => self::dedupKey($entry), 'entry' => $entry];
+                if (isset($model->occurred_at, $model->id)) {
+                    $cursor = ['occurred_at' => (string) $model->occurred_at, 'id' => (int) $model->id];
+                }
+            }
+            if (count($models) < $batchSize || $cursor === $prevCursor) {
+                break;
+            }
+        }
     }
 
     /** @param mixed $q @param array<string, mixed> $filters */
@@ -369,10 +515,10 @@ final class AuditDbStore
             if (ctype_digit($dev)) {
                 $q->where('device_id', (int) $dev);
             } else {
-                $like = '%'.self::escapeLike($dev).'%';
+                $like = '%'.self::escapeLike(strtolower($dev)).'%';
                 $q->where(static function ($sub) use ($like): void {
-                    $sub->whereRaw('hostname LIKE ? ESCAPE \'\\\'', [$like])
-                        ->orWhereRaw('host LIKE ? ESCAPE \'\\\'', [$like]);
+                    $sub->whereRaw("LOWER(hostname) LIKE ? ESCAPE '!'", [$like])
+                        ->orWhereRaw("LOWER(host) LIKE ? ESCAPE '!'", [$like]);
                 });
             }
         }
@@ -382,10 +528,10 @@ final class AuditDbStore
             'session_start' => $q->where('event', 'session_start'),
             'bulk_exec' => $q->whereIn('event', ['bulk_exec', 'bulk_start', 'bulk_cancel']),
             'sftp' => $q->whereIn('event', ['sftp_upload', 'sftp_download']),
-            'collab' => $q->where('event', 'like', 'collab_%'),
+            'collab' => $q->whereRaw("event LIKE ? ESCAPE '!'", ['collab!_%']),
             'hostkey' => $q->whereIn('event', ['hostkey_replaced', 'hostkey_rejected', 'hostkey_scanned', 'hostkey_seeded']),
             'policy' => $q->where('event', 'command_blocked'),
-            'approvals' => $q->where('event', 'like', 'approval_%'),
+            'approvals' => $q->whereRaw("event LIKE ? ESCAPE '!'", ['approval!_%']),
             'watch' => $q->whereIn('event', ['watch_start', 'watch_end']),
             'all' => null,
             default => $q->whereIn('event', ['session_end', '']),
@@ -395,16 +541,16 @@ final class AuditDbStore
             $userNeedle = strtolower(trim((string) $filters['user']));
             $uLike = '%'.self::escapeLike($userNeedle).'%';
             $q->where(static function ($sub) use ($uLike): void {
-                $sub->whereRaw('LOWER(`user`) LIKE ? ESCAPE \'\\\'', [$uLike])
-                    ->orWhereRaw('LOWER(ssh_user) LIKE ? ESCAPE \'\\\'', [$uLike]);
+                $sub->whereRaw("LOWER(`user`) LIKE ? ESCAPE '!'", [$uLike])
+                    ->orWhereRaw("LOWER(ssh_user) LIKE ? ESCAPE '!'", [$uLike]);
             });
         }
 
         if (! empty($filters['from']) && preg_match('/\A\d{4}-\d{2}-\d{2}\z/', (string) $filters['from']) === 1) {
-            $q->where('occurred_at', '>=', $filters['from'].' 00:00:00');
+            $q->where('occurred_at', '>=', self::utcToLocalDateTime($filters['from'].' 00:00:00'));
         }
         if (! empty($filters['to']) && preg_match('/\A\d{4}-\d{2}-\d{2}\z/', (string) $filters['to']) === 1) {
-            $q->where('occurred_at', '<=', $filters['to'].' 23:59:59');
+            $q->where('occurred_at', '<=', self::utcToLocalDateTime($filters['to'].' 23:59:59'));
         }
 
         if (! empty($filters['problems'])) {
@@ -421,15 +567,15 @@ final class AuditDbStore
         if (! empty($filters['q'])) {
             $like = '%'.self::escapeLike(strtolower(trim((string) $filters['q']))).'%';
             $q->where(static function ($sub) use ($like): void {
-                $sub->whereRaw('LOWER(hostname) LIKE ? ESCAPE \'\\\'', [$like])
-                    ->orWhereRaw('LOWER(host) LIKE ? ESCAPE \'\\\'', [$like])
-                    ->orWhereRaw('LOWER(`user`) LIKE ? ESCAPE \'\\\'', [$like])
-                    ->orWhereRaw('LOWER(ssh_user) LIKE ? ESCAPE \'\\\'', [$like])
-                    ->orWhereRaw('LOWER(command) LIKE ? ESCAPE \'\\\'', [$like])
-                    ->orWhereRaw('LOWER(path) LIKE ? ESCAPE \'\\\'', [$like])
-                    ->orWhereRaw('LOWER(event) LIKE ? ESCAPE \'\\\'', [$like])
-                    ->orWhereRaw('LOWER(session_id) LIKE ? ESCAPE \'\\\'', [$like])
-                    ->orWhereRaw('LOWER(payload) LIKE ? ESCAPE \'\\\'', [$like]);
+                $sub->whereRaw("LOWER(hostname) LIKE ? ESCAPE '!'", [$like])
+                    ->orWhereRaw("LOWER(host) LIKE ? ESCAPE '!'", [$like])
+                    ->orWhereRaw("LOWER(`user`) LIKE ? ESCAPE '!'", [$like])
+                    ->orWhereRaw("LOWER(ssh_user) LIKE ? ESCAPE '!'", [$like])
+                    ->orWhereRaw("LOWER(command) LIKE ? ESCAPE '!'", [$like])
+                    ->orWhereRaw("LOWER(path) LIKE ? ESCAPE '!'", [$like])
+                    ->orWhereRaw("LOWER(event) LIKE ? ESCAPE '!'", [$like])
+                    ->orWhereRaw("LOWER(session_id) LIKE ? ESCAPE '!'", [$like])
+                    ->orWhereRaw("LOWER(payload) LIKE ? ESCAPE '!'", [$like]);
             });
         }
 
@@ -482,12 +628,13 @@ final class AuditDbStore
             return null;
         }
         try {
-            $models = WebSshAuditEvent::query()
+            $rawModels = WebSshAuditEvent::query()
                 ->where('session_id', $sessionId)
                 ->orderByDesc('occurred_at')
                 ->orderByDesc('id')
                 ->limit(10)
                 ->get();
+            $models = is_array($rawModels) ? $rawModels : $rawModels->all();
             $fallback = null;
             foreach ($models as $m) {
                 $entry = is_array($m->payload) ? $m->payload : $m->toArray();
@@ -506,24 +653,31 @@ final class AuditDbStore
         }
     }
 
-    /** Delete database audit events older than $retentionDays in small batches. @return array{deleted:int,cutoff:string,error:?string} */
+    /**
+     * Delete database audit events older than $retentionDays in small batches.
+     * Converts the UTC cutoff to PHP's default timezone to match stored occurred_at values.
+     *
+     * @return array{deleted:int,cutoff:string,error:?string}
+     */
     public static function pruneOlderThan(int $retentionDays, int $batchSize = 500, bool $dryRun = false): array
     {
         if (! self::isAvailable()) {
             return ['deleted' => 0, 'cutoff' => '', 'error' => 'Table webssh_audit_events does not exist.'];
         }
-        $cutoff = gmdate('Y-m-d H:i:s', time() - max(1, $retentionDays) * 86400);
+        $cutoffTs = time() - max(1, $retentionDays) * 86400;
+        $cutoffLocal = date('Y-m-d H:i:s', $cutoffTs);
+        $cutoffUtc = gmdate('Y-m-d H:i:s', $cutoffTs).' UTC';
         try {
             if ($dryRun) {
-                $count = (int) WebSshAuditEvent::query()->where('occurred_at', '<', $cutoff)->count();
+                $count = (int) WebSshAuditEvent::query()->where('occurred_at', '<', $cutoffLocal)->count();
 
-                return ['deleted' => $count, 'cutoff' => $cutoff, 'error' => null];
+                return ['deleted' => $count, 'cutoff' => $cutoffUtc, 'error' => null];
             }
             $total = 0;
             $batch = max(10, min(5000, $batchSize));
             while (true) {
                 $ids = WebSshAuditEvent::query()
-                    ->where('occurred_at', '<', $cutoff)
+                    ->where('occurred_at', '<', $cutoffLocal)
                     ->orderBy('id')
                     ->limit($batch)
                     ->pluck('id')
@@ -541,9 +695,9 @@ final class AuditDbStore
                 }
             }
 
-            return ['deleted' => $total, 'cutoff' => $cutoff, 'error' => null];
+            return ['deleted' => $total, 'cutoff' => $cutoffUtc, 'error' => null];
         } catch (Throwable $e) {
-            return ['deleted' => 0, 'cutoff' => $cutoff, 'error' => $e->getMessage()];
+            return ['deleted' => 0, 'cutoff' => $cutoffUtc, 'error' => $e->getMessage()];
         }
     }
 

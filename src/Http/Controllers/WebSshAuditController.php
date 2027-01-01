@@ -65,6 +65,7 @@ final class WebSshAuditController
             'nextCursor' => $result['next_cursor'],
             'prevCursor' => $result['prev_cursor'],
             'truncated' => $result['truncated'],
+            'warnings' => $result['warnings'],
             'source' => $result['source'],
             'retentionDays' => $retentionDays,
             'isAdmin' => AccessGuard::isAdmin($request->user()),

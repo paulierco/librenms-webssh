@@ -38,6 +38,12 @@ return new class extends Migration
             });
         } catch (Throwable) {
         }
+        try {
+            Schema::table('webssh_audit_events', function (Blueprint $table): void {
+                $table->dropUnique('webssh_audit_events_event_id_unique');
+            });
+        } catch (Throwable) {
+        }
         Schema::table('webssh_audit_events', function (Blueprint $table): void {
             if (Schema::hasColumn('webssh_audit_events', 'event_id')) {
                 $table->dropColumn('event_id');

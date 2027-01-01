@@ -64,6 +64,11 @@
                     'all' => 'All events',
                 ];
             @endphp
+            @if(!empty($warnings))
+                @foreach($warnings as $warnMsg)
+                    <div class="alert alert-warning" role="alert" style="margin-bottom:12px">{{ $warnMsg }}</div>
+                @endforeach
+            @endif
             @if(!empty($truncated))
                 <div class="alert alert-warning" role="status" style="margin-bottom:12px">
                     Older log files reached the search limit. Narrow the date range or enable the database audit table to search everything.
@@ -208,8 +213,13 @@
                                     @if(!empty($row['killed_by']))
                                         <br><small class="text-danger">by {{ $row['killed_by'] }}</small>
                                     @endif
-                                    @if(!empty($row['approver']) || !empty($row['approver_user']))
-                                        <br><small class="text-muted">Approved by {{ $row['approver'] ?? $row['approver_user'] }}</small>
+                                    @php
+                                        $approverName = (string) ($row['approver'] ?? $row['approver_user'] ?? '');
+                                    @endphp
+                                    @if($evtName === 'approval_denied' && $approverName !== '')
+                                        <br><small class="text-danger">Denied by {{ $approverName }}</small>
+                                    @elseif($evtName !== 'approval_requested' && $approverName !== '')
+                                        <br><small class="text-muted">Approved by {{ $approverName }}</small>
                                     @endif
                                 </td>
                                 <td><code>{{ $row['ssh_user'] ?? '—' }}</code></td>

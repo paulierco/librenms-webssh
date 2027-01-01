@@ -4,9 +4,16 @@ declare(strict_types=1);
 
 namespace LibreNMS\Plugins\WebSsh\Services;
 
+use Illuminate\Support\Facades\Log;
+use Throwable;
+
 /**
  * Reads append-only JSONL audit records (including rotated .1 and .gz logs)
  * and sanitized session transcripts written by librenms-webssh-proxy.
+ *
+ * Streams files line-by-line (reverse-chunked for plain files, streaming for .gz)
+ * so memory stays bounded even on large logs, and always combines database + file
+ * sources with one unified (UTC timestamp, dedupKey) cursor when the DB table exists.
  */
 final class AuditLogReader
 {
@@ -35,10 +42,10 @@ final class AuditLogReader
     }
 
     /**
-     * Search, filter, and paginate audit records across DB (when migrated) or rotated JSONL/.gz files.
+     * Search, filter, and paginate audit records across DB (when migrated) AND current/rotated log files.
      *
      * @param array<string, mixed> $filters
-     * @return array{rows:list<array<string,mixed>>,has_older:bool,has_newer:bool,next_cursor:?string,prev_cursor:?string,truncated:bool,source:string}
+     * @return array{rows:list<array<string,mixed>>,has_older:bool,has_newer:bool,next_cursor:?string,prev_cursor:?string,truncated:bool,source:string,warnings:list<string>}
      */
     public function queryFiltered(array $filters = [], ?object $viewer = null): array
     {
@@ -50,129 +57,112 @@ final class AuditLogReader
         $filters['event'] = $mode;
         $filters['limit'] = $limit;
 
-        $useDb = ($this->auditDir === null && AuditDbStore::isAvailable());
-        if ($useDb) {
-            $dbRes = AuditDbStore::queryFiltered($filters, $viewer);
-            // On page 1, merge any newer audit.jsonl rows not yet ingested into DB (deduped by event_id/hash).
-            if (empty($filters['cursor'])) {
-                $curFile = $this->baseDir().'/audit.jsonl';
-                $fileRows = [];
-                if (is_file($curFile) && is_readable($curFile)) {
-                    foreach ($this->readFileLines($curFile, 2 * 1024 * 1024) as $line) {
-                        $entry = json_decode($line, true);
-                        if (is_array($entry) && self::matchesFilters($entry, $filters, $viewer)) {
-                            $fileRows[] = $entry;
-                        }
-                    }
-                }
-                if ($fileRows !== []) {
-                    $merged = [];
-                    $seen = [];
-                    foreach (array_merge($dbRes['rows'], array_reverse($fileRows)) as $entry) {
-                        $key = AuditDbStore::dedupKey($entry);
-                        if (isset($seen[$key])) {
-                            continue;
-                        }
-                        $seen[$key] = true;
-                        $merged[] = $entry;
-                    }
-                    usort($merged, static fn (array $a, array $b): int => self::entryTimestamp($b) <=> self::entryTimestamp($a));
-                    $dbRes['rows'] = array_slice($merged, 0, $limit);
-                }
-            }
-
-            return $dbRes;
-        }
-
         $direction = ($filters['dir'] ?? 'older') === 'newer' ? 'newer' : 'older';
-        $cursor = $this->decodeFileCursor(isset($filters['cursor']) ? (string) $filters['cursor'] : null);
+        $isNewer = $direction === 'newer';
+        $cursor = AuditDbStore::decodeCursor(isset($filters['cursor']) ? (string) $filters['cursor'] : null);
+        $needed = $limit + 1;
+        $warnings = [];
+        $truncated = false;
+        $useDb = ($this->auditDir === null && AuditDbStore::isAvailable());
 
-        $loaded = $this->loadAllAcrossRotated();
-        $rows = $loaded['rows'];
-        $truncated = $loaded['truncated'];
+        $combined = []; // dedupKey => ['ts'=>int, 'key'=>string, 'entry'=>array]
+        $fileOk = false;
+        $dbOk = false;
+        $fileHasMore = false;
+        $dbHasMore = false;
 
-        $matched = [];
-        $seen = [];
-        foreach ($rows as $entry) {
-            $dedup = AuditDbStore::dedupKey($entry);
-            if (isset($seen[$dedup])) {
-                continue;
+        // 1. Stream matching candidates from current & rotated JSONL/.gz files (bounded memory).
+        try {
+            $fileRes = $this->collectFileCandidates($filters, $viewer, $cursor, $direction, $needed);
+            $fileOk = true;
+            $truncated = $fileRes['truncated'];
+            $fileHasMore = $fileRes['has_more'];
+            foreach ($fileRes['items'] as $item) {
+                $combined[$item['key']] = $item;
             }
-            $seen[$dedup] = true;
-            if (! self::matchesFilters($entry, $filters, $viewer)) {
-                continue;
-            }
-            $matched[] = [
-                'ts' => self::entryTimestamp($entry),
-                'key' => $dedup,
-                'entry' => $entry,
-            ];
+        } catch (Throwable $e) {
+            self::logSourceError('file', $e);
+            $warnings[] = 'Audit log files could not be read; showing database records only.';
         }
 
-        usort($matched, static function (array $a, array $b): int {
-            return ($b['ts'] <=> $a['ts']) ?: strcmp($b['key'], $a['key']);
-        });
-
-        $startIdx = 0;
-        if ($cursor !== null) {
-            if ($direction === 'older') {
-                foreach ($matched as $i => $item) {
-                    if ($item['ts'] < $cursor['ts'] || ($item['ts'] === $cursor['ts'] && strcmp($item['key'], $cursor['key']) < 0)) {
-                        $startIdx = $i;
-                        break;
-                    }
-                    $startIdx = count($matched);
-                }
-            } else {
-                $before = [];
-                foreach ($matched as $item) {
-                    if ($item['ts'] > $cursor['ts'] || ($item['ts'] === $cursor['ts'] && strcmp($item['key'], $cursor['key']) > 0)) {
-                        $before[] = $item;
-                    } else {
-                        break;
+        // 2. Always combine with database rows when webssh_audit_events exists.
+        if ($useDb) {
+            try {
+                // First pull $needed rows from DB without excluding file keys so sorting is exact.
+                $dbRes = AuditDbStore::fetchCandidates($filters, $viewer, $cursor, $direction, $needed);
+                $dbOk = true;
+                $dbHasMore = $dbRes['has_more'];
+                foreach ($dbRes['items'] as $item) {
+                    if (! isset($combined[$item['key']])) {
+                        $combined[$item['key']] = $item;
                     }
                 }
-                $hasNewer = count($before) > $limit;
-                $slice = array_slice($before, max(0, count($before) - $limit), $limit);
-                $entries = array_map(static fn (array $x): array => $x['entry'], $slice);
-                $first = $slice[0] ?? null;
-                $last = $slice[count($slice) - 1] ?? null;
-
-                return [
-                    'rows' => $entries,
-                    'has_older' => true,
-                    'has_newer' => $hasNewer,
-                    'prev_cursor' => $first !== null ? $this->encodeFileCursor($first['ts'], $first['key']) : null,
-                    'next_cursor' => $last !== null ? $this->encodeFileCursor($last['ts'], $last['key']) : null,
-                    'truncated' => $truncated,
-                    'source' => 'files',
-                ];
+                // If duplicates kept the combined count below $needed and DB might have more rows,
+                // keep pulling DB rows excluding already-collected keys so pages are never shortened!
+                if (count($combined) < $needed && ($dbRes['has_more'] || count($dbRes['items']) >= $needed)) {
+                    $exclude = array_fill_keys(array_keys($combined), true);
+                    $extraDb = AuditDbStore::fetchCandidates($filters, $viewer, $cursor, $direction, $needed - count($combined), $exclude);
+                    $dbHasMore = $dbHasMore || $extraDb['has_more'];
+                    foreach ($extraDb['items'] as $item) {
+                        if (! isset($combined[$item['key']])) {
+                            $combined[$item['key']] = $item;
+                        }
+                    }
+                }
+                // Same safeguard if files had more unique rows behind duplicates.
+                if ($fileOk && count($combined) < $needed && $fileHasMore) {
+                    $exclude = array_fill_keys(array_keys($combined), true);
+                    $extraFiles = $this->collectFileCandidates($filters, $viewer, $cursor, $direction, $needed - count($combined), $exclude);
+                    $truncated = $truncated || $extraFiles['truncated'];
+                    $fileHasMore = $extraFiles['has_more'];
+                    foreach ($extraFiles['items'] as $item) {
+                        if (! isset($combined[$item['key']])) {
+                            $combined[$item['key']] = $item;
+                        }
+                    }
+                }
+            } catch (Throwable $e) {
+                self::logSourceError('database', $e);
+                $warnings[] = 'Audit database query failed; showing log file records only.';
             }
         }
 
-        $slice = array_slice($matched, $startIdx, $limit);
-        $hasOlder = ($startIdx + $limit) < count($matched);
-        $hasNewer = $cursor !== null;
-        $first = $slice[0] ?? null;
-        $last = $slice[count($slice) - 1] ?? null;
+        $items = array_values($combined);
+        usort($items, $isNewer
+            ? static fn (array $a, array $b): int => ($a['ts'] <=> $b['ts']) ?: strcmp($a['key'], $b['key'])
+            : static fn (array $a, array $b): int => ($b['ts'] <=> $a['ts']) ?: strcmp($b['key'], $a['key']));
+
+        $hasMore = count($items) > $limit || ($dbHasMore && count($items) >= $limit) || ($fileHasMore && count($items) >= $limit);
+        if (count($items) > $limit) {
+            $items = array_slice($items, 0, $limit);
+        }
+        if ($isNewer) {
+            $items = array_reverse($items);
+        }
+
+        $first = $items[0] ?? null;
+        $last = $items[count($items) - 1] ?? null;
+        $source = ($dbOk && $fileOk) ? 'combined' : ($dbOk ? 'db' : 'files');
 
         return [
-            'rows' => array_map(static fn (array $x): array => $x['entry'], $slice),
-            'has_older' => $hasOlder,
-            'has_newer' => $hasNewer,
-            'prev_cursor' => $first !== null ? $this->encodeFileCursor($first['ts'], $first['key']) : null,
-            'next_cursor' => $last !== null ? $this->encodeFileCursor($last['ts'], $last['key']) : null,
+            'rows' => array_map(static fn (array $x): array => $x['entry'], $items),
+            'has_older' => $isNewer ? true : $hasMore,
+            'has_newer' => $isNewer ? $hasMore : ($cursor !== null),
+            'prev_cursor' => $first !== null ? AuditDbStore::encodeCursor($first['ts'], $first['key']) : null,
+            'next_cursor' => $last !== null ? AuditDbStore::encodeCursor($last['ts'], $last['key']) : null,
             'truncated' => $truncated,
-            'source' => 'files',
+            'source' => $source,
+            'warnings' => $warnings,
         ];
     }
 
     /**
-     * Stream matching rows for CSV export (up to $maxRows), using DB when available or rotated logs otherwise.
+     * Stream matching rows for CSV export (up to $maxRows) using a low-memory 2-way merge
+     * across database and current/rotated log files.
      *
      * @param array<string, mixed> $filters
      * @param callable(array<string,mixed>):void $onRow
-     * @return array{count:int,truncated:bool}
+     * @return array{count:int,truncated:bool,warnings:list<string>}
      */
     public function streamFiltered(array $filters, ?object $viewer, callable $onRow, int $maxRows = 50000): array
     {
@@ -182,38 +172,413 @@ final class AuditLogReader
         }
         $filters['event'] = $mode;
 
-        if ($this->auditDir === null && AuditDbStore::isAvailable()) {
-            return AuditDbStore::streamFiltered($filters, $viewer, $onRow, $maxRows);
-        }
-
-        $loaded = $this->loadAllAcrossRotated();
-        $seen = [];
-        $matched = [];
-        foreach ($loaded['rows'] as $entry) {
-            $dedup = AuditDbStore::dedupKey($entry);
-            if (isset($seen[$dedup])) {
-                continue;
-            }
-            $seen[$dedup] = true;
-            if (! self::matchesFilters($entry, $filters, $viewer)) {
-                continue;
-            }
-            $matched[] = ['ts' => self::entryTimestamp($entry), 'key' => $dedup, 'entry' => $entry];
-        }
-        usort($matched, static fn (array $a, array $b): int => ($b['ts'] <=> $a['ts']) ?: strcmp($b['key'], $a['key']));
-
         $count = 0;
-        $truncated = $loaded['truncated'];
-        foreach ($matched as $item) {
+        $truncated = false;
+        $warnings = [];
+        $seenHashes = []; // compact 16-byte binary hash => true
+
+        $emit = static function (array $item) use (&$count, &$seenHashes, $onRow, $maxRows): bool {
+            $bin = substr(hash('sha256', $item['key'], true), 0, 16);
+            if (isset($seenHashes[$bin])) {
+                return true;
+            }
+            if ($count >= $maxRows) {
+                return false;
+            }
+            $seenHashes[$bin] = true;
+            $onRow($item['entry']);
+            $count += 1;
+
+            return true;
+        };
+
+        $useDb = ($this->auditDir === null && AuditDbStore::isAvailable());
+        $dbGen = null;
+        $dbCur = null;
+        if ($useDb) {
+            try {
+                $dbGen = AuditDbStore::iterateFilteredDesc($filters, $viewer);
+                $dbCur = $dbGen->valid() ? $dbGen->current() : null;
+            } catch (Throwable $e) {
+                self::logSourceError('database', $e);
+                $warnings[] = 'Audit database query failed; exported log file records only.';
+                $dbGen = null;
+                $dbCur = null;
+            }
+        }
+
+        // Stream plain files backwards (already newest-first!) and merge with DB cursor.
+        // Any .gz files are streamed forward line-by-line right after plain files (low memory).
+        $gzFiles = [];
+        $totalBytes = 0;
+        $recordsRead = 0;
+        $files = [];
+        try {
+            $files = $this->listAuditFiles();
+        } catch (Throwable $e) {
+            self::logSourceError('file', $e);
+            $warnings[] = 'Audit log files could not be read; exported database records only.';
+        }
+
+        $plainFiles = [];
+        foreach ($files as $f) {
+            if (str_ends_with($f, '.gz')) {
+                $gzFiles[] = $f;
+            } else {
+                $plainFiles[] = $f;
+            }
+        }
+
+        $fileGen = $this->iterateFilesDesc($plainFiles, $filters, $viewer, $totalBytes, $recordsRead, $truncated);
+        try {
+            $fileCur = $fileGen->valid() ? $fileGen->current() : null;
+        } catch (Throwable $e) {
+            self::logSourceError('file', $e);
+            $warnings[] = 'Audit log files could not be read; exported database records only.';
+            $fileGen = null;
+            $fileCur = null;
+        }
+        $advanceFile = static function () use (&$fileGen, &$fileCur): void {
+            if ($fileGen === null) {
+                $fileCur = null;
+                return;
+            }
+            try {
+                $fileGen->next();
+                $fileCur = $fileGen->valid() ? $fileGen->current() : null;
+            } catch (Throwable) {
+                $fileGen = null;
+                $fileCur = null;
+            }
+        };
+
+        while ($dbCur !== null || $fileCur !== null) {
+            if ($dbCur !== null && $fileCur !== null) {
+                $cmp = ($dbCur['ts'] <=> $fileCur['ts']) ?: strcmp($dbCur['key'], $fileCur['key']);
+                if ($cmp >= 0) {
+                    if (! $emit($dbCur)) {
+                        $truncated = true;
+                        break;
+                    }
+                    try {
+                        $dbGen->next();
+                        $dbCur = $dbGen->valid() ? $dbGen->current() : null;
+                    } catch (Throwable $e) {
+                        self::logSourceError('database', $e);
+                        $warnings[] = 'Audit database stream ended early.';
+                        $dbCur = null;
+                    }
+                } else {
+                    if (! $emit($fileCur)) {
+                        $truncated = true;
+                        break;
+                    }
+                    $advanceFile();
+                }
+            } elseif ($dbCur !== null) {
+                if (! $emit($dbCur)) {
+                    $truncated = true;
+                    break;
+                }
+                try {
+                    $dbGen->next();
+                    $dbCur = $dbGen->valid() ? $dbGen->current() : null;
+                } catch (Throwable $e) {
+                    self::logSourceError('database', $e);
+                    $warnings[] = 'Audit database stream ended early.';
+                    $dbCur = null;
+                }
+            } else {
+                if (! $emit($fileCur)) {
+                    $truncated = true;
+                    break;
+                }
+                $advanceFile();
+            }
+        }
+
+        // Stream any rotated .gz files line-by-line (no full decode buffering).
+        foreach ($gzFiles as $gzPath) {
             if ($count >= $maxRows) {
                 $truncated = true;
                 break;
             }
-            $onRow($item['entry']);
-            $count += 1;
+            $skipped = false;
+            foreach ($this->streamGzFile($gzPath, self::MAX_FILE_READ_BYTES - $totalBytes, $totalBytes, $recordsRead, $skipped) as $line) {
+                $entry = json_decode($line, true);
+                if (! is_array($entry) || ! self::matchesFilters($entry, $filters, $viewer)) {
+                    continue;
+                }
+                $item = ['ts' => self::entryTimestamp($entry), 'key' => AuditDbStore::dedupKey($entry), 'entry' => $entry];
+                if (! $emit($item)) {
+                    $truncated = true;
+                    break 2;
+                }
+            }
+            if ($skipped) {
+                $truncated = true;
+                break;
+            }
         }
 
-        return ['count' => $count, 'truncated' => $truncated];
+        return ['count' => $count, 'truncated' => $truncated, 'warnings' => $warnings];
+    }
+
+    /**
+     * Collect up to $needed top matching unique items from current + rotated log files
+     * while streaming line-by-line with bounded memory.
+     *
+     * @param array<string, mixed> $filters
+     * @param array{ts:int,k:string}|null $cursor
+     * @param array<string, true> $excludeKeys
+     * @return array{items:list<array{ts:int,key:string,entry:array<string,mixed>}>,has_more:bool,truncated:bool}
+     */
+    private function collectFileCandidates(
+        array $filters,
+        ?object $viewer,
+        ?array $cursor,
+        string $direction,
+        int $needed,
+        array $excludeKeys = []
+    ): array {
+        $isNewer = $direction === 'newer';
+        $items = [];
+        $seenHashes = [];
+        $hasMore = false;
+        $truncated = false;
+        $totalBytes = 0;
+        $recordsRead = 0;
+
+        $consider = static function (array $entry) use (&$items, &$seenHashes, &$hasMore, $filters, $viewer, $cursor, $isNewer, $needed, $excludeKeys): void {
+            if (! self::matchesFilters($entry, $filters, $viewer)) {
+                return;
+            }
+            $ts = self::entryTimestamp($entry);
+            $key = AuditDbStore::dedupKey($entry);
+            if ($cursor !== null) {
+                $cmp = ($ts <=> $cursor['ts']) ?: strcmp($key, $cursor['k']);
+                if ($isNewer ? ($cmp <= 0) : ($cmp >= 0)) {
+                    return;
+                }
+            }
+            if (isset($excludeKeys[$key])) {
+                return;
+            }
+            $bin = substr(hash('sha256', $key, true), 0, 16);
+            if (isset($seenHashes[$bin])) {
+                return;
+            }
+            $seenHashes[$bin] = true;
+
+            $candidate = ['ts' => $ts, 'key' => $key, 'entry' => $entry];
+            if (count($items) < $needed) {
+                $items[] = $candidate;
+                if (count($items) === $needed) {
+                    usort($items, $isNewer
+                        ? static fn (array $a, array $b): int => ($a['ts'] <=> $b['ts']) ?: strcmp($a['key'], $b['key'])
+                        : static fn (array $a, array $b): int => ($b['ts'] <=> $a['ts']) ?: strcmp($b['key'], $a['key']));
+                }
+
+                return;
+            }
+            $worst = $items[$needed - 1];
+            $cmp = ($candidate['ts'] <=> $worst['ts']) ?: strcmp($candidate['key'], $worst['key']);
+            if ($isNewer ? ($cmp < 0) : ($cmp > 0)) {
+                $items[$needed - 1] = $candidate;
+                usort($items, $isNewer
+                    ? static fn (array $a, array $b): int => ($a['ts'] <=> $b['ts']) ?: strcmp($a['key'], $b['key'])
+                    : static fn (array $a, array $b): int => ($b['ts'] <=> $a['ts']) ?: strcmp($b['key'], $a['key']));
+            }
+            $hasMore = true;
+        };
+
+        foreach ($this->listAuditFiles() as $file) {
+            $remaining = self::MAX_FILE_READ_BYTES - $totalBytes;
+            if ($remaining <= 0 || $recordsRead >= self::MAX_FILE_RECORDS) {
+                $truncated = true;
+                break;
+            }
+            $skipped = false;
+            $gen = str_ends_with($file, '.gz')
+                ? $this->streamGzFile($file, $remaining, $totalBytes, $recordsRead, $skipped)
+                : $this->streamPlainFileReverse($file, $remaining, $totalBytes, $recordsRead, $skipped);
+
+            foreach ($gen as $line) {
+                $entry = json_decode($line, true);
+                if (! is_array($entry)) {
+                    continue;
+                }
+                $consider($entry);
+            }
+            if ($skipped) {
+                $truncated = true;
+                break;
+            }
+        }
+
+        usort($items, $isNewer
+            ? static fn (array $a, array $b): int => ($a['ts'] <=> $b['ts']) ?: strcmp($a['key'], $b['key'])
+            : static fn (array $a, array $b): int => ($b['ts'] <=> $a['ts']) ?: strcmp($b['key'], $a['key']));
+
+        return ['items' => $items, 'has_more' => $hasMore, 'truncated' => $truncated];
+    }
+
+    /**
+     * Yield matching entries from plain audit files newest-first without buffering decoded arrays.
+     *
+     * @param list<string> $plainFiles
+     * @param array<string, mixed> $filters
+     * @return \Generator<int, array{ts:int,key:string,entry:array<string,mixed>}>
+     */
+    private function iterateFilesDesc(array $plainFiles, array $filters, ?object $viewer, int &$totalBytes, int &$recordsRead, bool &$truncated): \Generator
+    {
+        foreach ($plainFiles as $file) {
+            $remaining = self::MAX_FILE_READ_BYTES - $totalBytes;
+            if ($remaining <= 0 || $recordsRead >= self::MAX_FILE_RECORDS) {
+                $truncated = true;
+                break;
+            }
+            $skipped = false;
+            foreach ($this->streamPlainFileReverse($file, $remaining, $totalBytes, $recordsRead, $skipped) as $line) {
+                $entry = json_decode($line, true);
+                if (! is_array($entry) || ! self::matchesFilters($entry, $filters, $viewer)) {
+                    continue;
+                }
+                yield ['ts' => self::entryTimestamp($entry), 'key' => AuditDbStore::dedupKey($entry), 'entry' => $entry];
+            }
+            if ($skipped) {
+                $truncated = true;
+                break;
+            }
+        }
+    }
+
+    /**
+     * Stream a plain JSONL file backwards in 64 KB chunks (newest line first).
+     * Sets $skipped = true explicitly if we could not read all the way back to byte 0.
+     *
+     * @return \Generator<int, string>
+     */
+    private function streamPlainFileReverse(string $file, ?int $maxBytes, int &$totalBytes, int &$recordsRead, bool &$skipped, ?int $maxRecords = self::MAX_FILE_RECORDS): \Generator
+    {
+        $fp = @fopen($file, 'rb');
+        if ($fp === false) {
+            return;
+        }
+        try {
+            $size = filesize($file);
+            if ($size === false || $size <= 0) {
+                return;
+            }
+            $pos = $size;
+            $bytesThisFile = 0;
+            $carry = '';
+            $chunkSize = 65536;
+
+            while ($pos > 0) {
+                if ($maxBytes !== null && $bytesThisFile >= $maxBytes) {
+                    $skipped = true;
+                    break;
+                }
+                if ($maxRecords !== null && $recordsRead >= $maxRecords) {
+                    $skipped = true;
+                    break;
+                }
+                $toRead = min($chunkSize, $pos);
+                if ($maxBytes !== null) {
+                    $left = $maxBytes - $bytesThisFile;
+                    if ($left < $toRead) {
+                        $toRead = $left;
+                    }
+                }
+                $pos -= $toRead;
+                fseek($fp, $pos);
+                $chunk = fread($fp, $toRead);
+                if ($chunk === false || $chunk === '') {
+                    break;
+                }
+                $bytesThisFile += strlen($chunk);
+                $totalBytes += strlen($chunk);
+
+                $buf = $chunk.$carry;
+                $parts = explode("\n", $buf);
+                // If we haven't reached byte 0 yet, the first segment is incomplete; carry it to next iteration.
+                $carry = ($pos > 0) ? (string) array_shift($parts) : '';
+
+                for ($i = count($parts) - 1; $i >= 0; $i--) {
+                    $trimmed = trim($parts[$i]);
+                    if ($trimmed === '') {
+                        continue;
+                    }
+                    $recordsRead += 1;
+                    yield $trimmed;
+                    if ($maxRecords !== null && $recordsRead >= $maxRecords) {
+                        $skipped = ($pos > 0 || $i > 0);
+                        return;
+                    }
+                }
+            }
+
+            if ($pos === 0 && $carry !== '') {
+                $trimmed = trim($carry);
+                if ($trimmed !== '') {
+                    $recordsRead += 1;
+                    yield $trimmed;
+                }
+            } elseif ($pos > 0 && ($maxBytes !== null && $bytesThisFile >= $maxBytes)) {
+                $skipped = true;
+            }
+        } finally {
+            fclose($fp);
+        }
+    }
+
+    /**
+     * Stream an entire .gz JSONL file line-by-line (forward) without loading it into memory,
+     * so the newest part at the end of the archive is always included.
+     *
+     * @return \Generator<int, string>
+     */
+    private function streamGzFile(string $file, ?int $maxBytes, int &$totalBytes, int &$recordsRead, bool &$skipped, ?int $maxRecords = self::MAX_FILE_RECORDS): \Generator
+    {
+        if (! function_exists('gzopen')) {
+            return;
+        }
+        $gz = @gzopen($file, 'rb');
+        if ($gz === false) {
+            return;
+        }
+        try {
+            $bytesThisFile = 0;
+            while (! gzeof($gz)) {
+                $line = gzgets($gz);
+                if ($line === false) {
+                    break;
+                }
+                $len = strlen($line);
+                $bytesThisFile += $len;
+                $totalBytes += $len;
+                $trimmed = trim($line);
+                if ($trimmed === '') {
+                    continue;
+                }
+                $recordsRead += 1;
+                yield $trimmed;
+                if ($maxRecords !== null && $recordsRead >= $maxRecords) {
+                    if (! gzeof($gz)) {
+                        $skipped = true;
+                    }
+                    break;
+                }
+                // For .gz we still stream to the END so the newest lines are never dropped;
+                // only record $skipped when maxBytes is exceeded (caller decides via bounded top-K).
+                if ($maxBytes !== null && $bytesThisFile > $maxBytes) {
+                    $skipped = true;
+                }
+            }
+        } finally {
+            gzclose($gz);
+        }
     }
 
     /** @param array<string,mixed> $entry @param array<string,mixed> $filters */
@@ -346,17 +711,35 @@ final class AuditLogReader
         };
     }
 
-    /** Find the audit record for a specific session UUID across current and rotated logs (and DB). */
+    /**
+     * Find the audit record for a specific session UUID.
+     * Checks DB first when available, then scans current and rotated files line by line
+     * with NO size limit (checking session ID as plain text before JSON decoding).
+     */
     public function findSession(string $sessionId): ?array
     {
         if (! preg_match('/\A[a-f0-9-]{16,64}\z/i', $sessionId)) {
             return null;
         }
+        if ($this->auditDir === null && AuditDbStore::isAvailable()) {
+            $dbHit = AuditDbStore::findSession($sessionId);
+            if ($dbHit !== null) {
+                return $dbHit;
+            }
+        }
         $fallback = null;
+        $dummyBytes = 0;
+        $dummyRecs = 0;
+        $dummySkipped = false;
         foreach ($this->listAuditFiles() as $file) {
-            $lines = $this->readFileLines($file, 4 * 1024 * 1024);
-            for ($i = count($lines) - 1; $i >= 0; $i--) {
-                $entry = json_decode($lines[$i], true);
+            $gen = str_ends_with($file, '.gz')
+                ? $this->streamGzFile($file, null, $dummyBytes, $dummyRecs, $dummySkipped, null)
+                : $this->streamPlainFileReverse($file, null, $dummyBytes, $dummyRecs, $dummySkipped, null);
+            foreach ($gen as $line) {
+                if (! str_contains($line, $sessionId)) {
+                    continue;
+                }
+                $entry = json_decode($line, true);
                 if (! is_array($entry) || ($entry['session_id'] ?? '') !== $sessionId) {
                     continue;
                 }
@@ -369,14 +752,8 @@ final class AuditLogReader
                 }
             }
         }
-        if ($fallback !== null) {
-            return $fallback;
-        }
-        if ($this->auditDir === null && AuditDbStore::isAvailable()) {
-            return AuditDbStore::findSession($sessionId);
-        }
 
-        return null;
+        return $fallback;
     }
 
     /** Check whether a session's transcript (.log) or recording (.cast) file exists on disk. */
@@ -425,95 +802,6 @@ final class AuditLogReader
         return $files;
     }
 
-    /** @return list<string> */
-    private function readFileLines(string $file, int $maxBytes): array
-    {
-        $lines = [];
-        $bytesRead = 0;
-        if (str_ends_with($file, '.gz') && function_exists('gzopen')) {
-            $gz = @gzopen($file, 'rb');
-            if ($gz === false) {
-                return [];
-            }
-            try {
-                while (! gzeof($gz) && $bytesRead < $maxBytes) {
-                    $line = gzgets($gz);
-                    if ($line === false) {
-                        break;
-                    }
-                    $bytesRead += strlen($line);
-                    $trimmed = trim($line);
-                    if ($trimmed !== '') {
-                        $lines[] = $trimmed;
-                    }
-                }
-            } finally {
-                gzclose($gz);
-            }
-
-            return $lines;
-        }
-
-        $fp = @fopen($file, 'rb');
-        if ($fp === false) {
-            return [];
-        }
-        try {
-            $size = filesize($file);
-            if ($size !== false && $size > $maxBytes) {
-                fseek($fp, $size - $maxBytes);
-                fgets($fp); // discard partial first line
-            }
-            while (($line = fgets($fp)) !== false && $bytesRead < $maxBytes) {
-                $bytesRead += strlen($line);
-                $trimmed = trim($line);
-                if ($trimmed !== '') {
-                    $lines[] = $trimmed;
-                }
-            }
-        } finally {
-            fclose($fp);
-        }
-
-        return $lines;
-    }
-
-    /** @return array{rows:list<array<string,mixed>>,truncated:bool} */
-    private function loadAllAcrossRotated(): array
-    {
-        $rows = [];
-        $totalBytes = 0;
-        $truncated = false;
-        foreach ($this->listAuditFiles() as $file) {
-            $remaining = self::MAX_FILE_READ_BYTES - $totalBytes;
-            if ($remaining <= 0 || count($rows) >= self::MAX_FILE_RECORDS) {
-                $truncated = true;
-                break;
-            }
-            $lines = $this->readFileLines($file, $remaining);
-            $bytesThisFile = 0;
-            // Read newest lines first within each file.
-            for ($i = count($lines) - 1; $i >= 0; $i--) {
-                $bytesThisFile += strlen($lines[$i]) + 1;
-                if (count($rows) >= self::MAX_FILE_RECORDS) {
-                    $truncated = true;
-                    break 2;
-                }
-                $entry = json_decode($lines[$i], true);
-                if (is_array($entry)) {
-                    $rows[] = $entry;
-                }
-            }
-            $totalBytes += $bytesThisFile;
-            if ($bytesThisFile >= $remaining) {
-                $truncated = true;
-                break;
-            }
-        }
-
-        return ['rows' => $rows, 'truncated' => $truncated];
-    }
-
     /** @param array<string,mixed> $entry */
     private static function entryTimestamp(array $entry): int
     {
@@ -522,23 +810,17 @@ final class AuditLogReader
         return $raw !== '' ? (strtotime($raw) ?: 0) : 0;
     }
 
-    /** @return array{ts:int,key:string}|null */
-    private function decodeFileCursor(?string $cursor): ?array
+    private static function logSourceError(string $source, Throwable $e): void
     {
-        if ($cursor === null || trim($cursor) === '') {
-            return null;
+        $msg = '[WebSSH] Audit '.$source.' source failed: '.$e->getMessage();
+        try {
+            if (class_exists(Log::class)) {
+                Log::warning($msg);
+                return;
+            }
+        } catch (Throwable) {
         }
-        $decoded = json_decode((string) base64_decode(strtr($cursor, '-_', '+/'), true), true);
-        if (! is_array($decoded) || ! isset($decoded['ts'], $decoded['k']) || ! is_numeric($decoded['ts']) || ! is_string($decoded['k'])) {
-            return null;
-        }
-
-        return ['ts' => (int) $decoded['ts'], 'key' => $decoded['k']];
-    }
-
-    private function encodeFileCursor(int $ts, string $key): string
-    {
-        return rtrim(strtr(base64_encode((string) json_encode(['ts' => $ts, 'k' => $key])), '+/', '-_'), '=');
+        error_log($msg);
     }
 
     /** Safely read a sanitized session transcript by session UUID. */

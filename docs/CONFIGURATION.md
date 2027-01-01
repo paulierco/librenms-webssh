@@ -170,20 +170,24 @@ Recordings can contain confidential data. WebSSH removes common passwords and SN
 
 ### Keep history in the database
 
-History is read from log files. You can also store it in the LibreNMS database, which is better for large installations.
+Session History always works with or without the database. LibreNMS creates the table automatically during its daily update, and History combines both the database and the log files.
 
-1. As `librenms`, from `/opt/librenms`, create the tables and import existing history:
+1. To have the proxy save new sessions into the database, add this to the proxy file (using your LibreNMS address) and restart the proxy:
+
+   ```dotenv
+   WEBSSH_LARAVEL_INGEST_URL=https://librenms.example.com/plugin/webssh/internal/audit-ingest
+   ```
+
+   Without this setting, new sessions are saved only to the log files (approval events are still saved to the database when the table exists).
+
+2. To add older records from `audit.jsonl` into the database, run as `librenms` from `/opt/librenms`:
 
    ```bash
    php artisan migrate --force
    php artisan webssh:import-audit
    ```
 
-2. Add this to the proxy file, using your LibreNMS address, then restart the proxy:
-
-   ```dotenv
-   WEBSSH_LARAVEL_INGEST_URL=https://librenms.example.com/plugin/webssh/internal/audit-ingest
-   ```
+3. To delete old database rows automatically, set `WEBSSH_AUDIT_DB_RETENTION_DAYS` (default `0`, keep forever) and run `php artisan webssh:prune-audit --dry-run` before scheduling it without `--dry-run`.
 
 ## Sensitive devices and approvals
 

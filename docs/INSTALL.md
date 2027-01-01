@@ -185,15 +185,15 @@ If it says `no such user`, stop and follow [Upgrade from 0.28 or earlier](#upgra
 php artisan config:clear && php artisan view:clear && php artisan route:clear
 ```
 
-**2.** Optional database migration (recommended if you use `webssh_audit_events`):
+**2.** Database migration:
 
-As `librenms`, from `/opt/librenms`, run:
+LibreNMS runs `lnms migrate --force` automatically during its daily update, which creates the audit table and adds the new `event_id` column and index. You can also run it right away as `librenms` from `/opt/librenms`:
 
 ```bash
-php artisan migrate
+php artisan migrate --force
 ```
 
-This adds a nullable unique `event_id` column and an `(occurred_at, id)` index to `webssh_audit_events` for duplicate-free live/import writes and faster cursor pagination. The plugin keeps working safely if you haven't run this migration yet. To prune old database audit rows automatically, set `WEBSSH_AUDIT_DB_RETENTION_DAYS` (default `0`, keep forever) and run `php artisan webssh:prune-audit --dry-run` (then without `--dry-run` on a schedule).
+Session History works with or without this table and always reads from both the database and the log files. To store new sessions in the database (and import older ones), see [Keep history in the database](CONFIGURATION.md#keep-history-in-the-database). To delete old database rows, set `WEBSSH_AUDIT_DB_RETENTION_DAYS` (default `0`, keep forever) and run `php artisan webssh:prune-audit --dry-run` before scheduling it.
 
 **3.** As root or with `sudo`:
 

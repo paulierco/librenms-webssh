@@ -2,13 +2,13 @@
 
 ## v0.32.0
 
-- Recorded previously missing audit events: interrupted SFTP uploads/downloads (`error: "interrupted"`), `watch_start`/`watch_end`, `killed_by`/`killed_by_uid` on admin disconnects, `hostkey_rejected`/`hostkey_scanned`/`hostkey_seeded`, `bulk_cancel`, and permanent `approval_requested`/`approval_approved`/`approval_denied`/`approval_used` events (with `approval_id` and `approver` on tickets and sessions).
-- Added asciicast v2 resize events (`"r"`), forwarded live terminal size and resize updates to watchers and collaborators, and added `scaleTermToFit` on replay, watch, and join views.
-- Moved Session History filtering (`q`, `event`, `user`, `device`, `from`/`to`, `problems`) into `AuditDbStore` and `AuditLogReader` with 50-row cursor pagination, rotated `.1`/`.gz` log search, streamed CSV exports (up to 50,000 rows), and strict uid-first non-admin isolation so reused usernames never see deleted users' rows.
-- Added readable labels for `bulk_start`, collaboration owner and guest names, `connect_timeout`, `ki_timeout`, `login_timeout`, `ws_error` ("Connection lost"), `proxy_shutdown` ("Proxy restarted"), `cast_truncated` ("Recording cut at the size limit"), and failed logins ("Login failed").
-- Added UUID `event_id` deduplication (with optional migration and backward-compatible `event_hash` fallback), `WEBSSH_AUDIT_DB_RETENTION_DAYS`, `php artisan webssh:prune-audit`, and notices for recordings deleted by retention.
-- Added "Skip pauses" (on by default, capping gaps at 2s) and text search with "Next" in Session Replay.
-- Cancelling a bulk job now leaves running commands alone, shows waiting devices as `cancelled`, and displays "Cancelled. Commands that had already started may still finish."
+- Session History now records interrupted file transfers, live watch sessions, who disconnected a session, host key rejections and scans, cancelled bulk jobs, and every approval step.
+- Session recordings now follow terminal resizes, and live watchers and collaborators see the session's real size scaled to fit.
+- Session History now searches both the database and rotated log files with filters, 50-row Older/Newer pages, and larger CSV exports, while keeping each user strictly to their own records.
+- Added clearer labels for bulk starts, shared sessions, timeouts, lost connections, proxy restarts, cut recordings, denied approvals, and failed logins.
+- Added duplicate-free record IDs, optional pruning of old database history, and notices when a recording was removed by age.
+- Session Replay now skips pauses longer than 2 seconds by default and supports searching the recording text.
+- Cancelling a bulk job now leaves running commands to finish and lists unstarted devices as cancelled.
 
 ## v0.31.1
 
