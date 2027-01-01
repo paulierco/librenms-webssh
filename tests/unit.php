@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+require_once __DIR__.'/../src/Services/TextLimit.php';
 require_once __DIR__.'/../src/Services/AccessGuard.php';
 require_once __DIR__.'/../src/Services/WebSshPolicy.php';
 require_once __DIR__.'/../src/Services/AdhocPolicyStore.php';
@@ -1032,7 +1033,7 @@ $assetCtrlSrc = (string) file_get_contents($repoRoot.'/src/Http/Controllers/WebS
 ok(str_contains($bulkCtrlSrc, "WebSshPolicy::allows(\$user, 'bulk')")
     && str_contains($bulkCtrlSrc, 'WebSshPolicy::evaluateCommand')
     && str_contains($bulkCtrlSrc, 'require_second_person')
-    && str_contains($bulkCtrlSrc, "0, 80)")
+    && str_contains($bulkCtrlSrc, ", 80)")
     && str_contains($shareCtrlSrc, "WebSshPolicy::allows(\$user, 'share.rw')")
     && str_contains($auditCtrlSrc, "WebSshPolicy::allows(\$request->user(), 'kill')")
     && str_contains($auditCtrlSrc, "WebSshPolicy::allows(\$user, 'watch')")
@@ -1147,5 +1148,69 @@ foreach ($cmdPolicyFixture as $tc) {
     }
 }
 ok($cmdPolicyFixtureOk, 'v0.29.0 Item 3: WebSshPolicy::evaluateCommand matches shared command-policy JSON fixture');
+
+// 38. v0.31.1 PR 1: TextLimit UTF-8-safe truncation (Romanian, Chinese, emoji) & TicketSigner policy length check.
+$roLong = 'CHG-12 '.str_repeat('ș', 80);
+$zhLong = str_repeat('更', 100);
+$emojiLong = str_repeat('🔒', 60);
+foreach ([$roLong, $zhLong, $emojiLong, "bad\x80\xffutf8".str_repeat('é', 50)] as $sample) {
+    $cut = \LibreNMS\Plugins\WebSsh\Services\TextLimit::bytes($sample, 120);
+    $tail = \LibreNMS\Plugins\WebSsh\Services\TextLimit::tailBytes($sample, 120);
+    ok(strlen($cut) <= 120 && mb_check_encoding($cut, 'UTF-8'), 'v0.31.1 1.1: TextLimit::bytes keeps valid UTF-8 <= 120 bytes');
+    ok(strlen($tail) <= 120 && mb_check_encoding($tail, 'UTF-8'), 'v0.31.1 1.1: TextLimit::tailBytes keeps valid UTF-8 <= 120 bytes');
+}
+$longTicket = TicketSigner::issue([
+    'uid' => 1, 'user' => $roLong, 'device_id' => 1, 'hostname' => $zhLong,
+    'host' => '10.0.0.1', 'port' => 22, 'legacy' => false, 'reason' => $roLong,
+    'init_command' => $emojiLong,
+], str_repeat('s', 40), 30, $now);
+$decLong = TicketSigner::verify($longTicket['ticket'], str_repeat('s', 40), $now);
+ok(is_string($decLong['reason'] ?? null) && mb_check_encoding($decLong['reason'], 'UTF-8'),
+    'v0.31.1 1.1: TicketSigner::issue handles long multi-byte UTF-8 fields cleanly');
+$polRefused = false;
+try {
+    TicketSigner::issue([
+        'uid' => 1, 'user' => 'u', 'device_id' => 1, 'hostname' => 'h',
+        'host' => '10.0.0.1', 'port' => 22, 'legacy' => false,
+        'cmd_policy' => ['role' => 'r', 'allow' => '^show\\s+'.str_repeat('a', 260)],
+    ], str_repeat('s', 40), 30, $now);
+} catch (InvalidArgumentException) {
+    $polRefused = true;
+}
+ok($polRefused, 'v0.31.1 1.1: TicketSigner::issue refuses command policy pattern > 256 bytes');
+
+// 39. v0.31.1 PR 1: JumpHostStore survives temporary DNS failure (1.3).
+$GLOBALS['wssh_cfg']['webssh.allow_user_jump_hosts'] = true;
+$GLOBALS['wssh_cfg']['webssh.allowed_ports'] = '22';
+$jumpPrefs = [];
+$jumpUser = new class($jumpPrefs) {
+    public int $user_id = 42;
+    public string $username = 'jtest';
+    public function __construct(public array &$prefs) {}
+};
+// Check real JumpHostStore via UserPref stub only when not already loaded.
+if (! class_exists(\App\Models\UserPref::class)) {
+    eval('namespace App\Models; class User {} class UserPref { public static array $data = []; public static function getPref($u, $k) { return self::$data[$k] ?? null; } public static function setPref($u, $k, $v) { self::$data[$k] = $v; } }');
+}
+JumpHostStore::setDnsResolver(static fn (string $h): array => ['10.20.30.40']);
+$jStore = new JumpHostStore();
+$savedA = $jStore->validate(['name' => 'A', 'host' => 'a.example.test', 'port' => 22], 'user', true);
+$savedB = $jStore->validate(['name' => 'B', 'host' => 'b.example.test', 'port' => 22], 'user', true);
+\App\Models\UserPref::$data[JumpHostStore::PREF_KEY] = [$savedA, $savedB];
+JumpHostStore::setDnsResolver(static fn (string $h): array => $h === 'c.example.test' ? ['10.20.30.50'] : []);
+$listDuringOutage = (new JumpHostStore())->userHosts(new \App\Models\User());
+// Simulate saving C while A and B fail DNS (must keep A, B, AND C).
+$validBundle = SettingsTemplates::validateBundle([
+    'schema' => SettingsTemplates::SCHEMA,
+    'jump_hosts' => [
+        ['name' => 'A', 'host' => 'a.example.test', 'port' => 22],
+        ['name' => 'Bad', 'host' => 'invalid host!', 'port' => 22],
+    ],
+]);
+JumpHostStore::setDnsResolver(null);
+ok(count($listDuringOutage) === 2
+    && count($validBundle['jump_hosts']) === 1
+    && $validBundle['skipped_jump_hosts'] === 1,
+    'v0.31.1 1.3: JumpHostStore keeps saved hosts during DNS failure and SettingsTemplates reports skipped_jump_hosts');
 
 echo "All librenms-webssh PHP unit tests passed.\n";

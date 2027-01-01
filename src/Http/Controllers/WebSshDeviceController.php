@@ -18,6 +18,7 @@ use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
 use LibreNMS\Plugins\WebSsh\Services\KeyVault;
 use LibreNMS\Plugins\WebSsh\Services\SessionInitProfiles;
 use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
+use LibreNMS\Plugins\WebSsh\Services\TextLimit;
 use LibreNMS\Plugins\WebSsh\Services\TicketSigner;
 use LibreNMS\Plugins\WebSsh\Services\UserPreferences;
 use LibreNMS\Plugins\WebSsh\Services\WebSshPolicy;
@@ -128,7 +129,7 @@ final class WebSshDeviceController
 
         $reason = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', (string) $request->input('reason', '')));
         if (strlen($reason) > 120) {
-            $reason = substr($reason, 0, 120);
+            $reason = TextLimit::bytes($reason, 120);
         }
 
         // Sensitive device group change approval / break-glass enforcement (Issues #11, #18, #19).
@@ -150,7 +151,7 @@ final class WebSshDeviceController
                     return response()->json(['error' => 'Break-glass override requires a justification reason.'], 422);
                 }
                 $breakGlass = true;
-                $reason = substr('[BREAK-GLASS] '.$bgReason, 0, 120);
+                $reason = TextLimit::bytes('[BREAK-GLASS] '.$bgReason, 120);
             } else {
                 $pattern = (string) config('webssh.sensitive_reason_pattern', '^CHG-\d+');
                 if (! ChangeApprovalStore::reasonMatchesPattern($reason)) {
@@ -164,22 +165,27 @@ final class WebSshDeviceController
                 if (config('webssh.require_second_person', false)) {
                     $approvalStore = app(ChangeApprovalStore::class);
                     $approvalId = trim((string) $request->input('approval_id', ''));
-                    if (! $approvalStore->isApprovedFor($approvalId, (int) $device->device_id, $approvalUid, $reason)) {
-                        $pending = $approvalStore->createRequest(
-                            (int) $device->device_id,
-                            (string) ($device->hostname ?? $target['host']),
-                            $approvalUid,
-                            (string) ($user?->username ?? 'user'),
-                            $reason
-                        );
+                    try {
+                        $approved = $approvalStore->isApprovedFor($approvalId, (int) $device->device_id, $approvalUid, $reason);
+                        if (! $approved) {
+                            $pending = $approvalStore->createRequest(
+                                (int) $device->device_id,
+                                (string) ($device->hostname ?? $target['host']),
+                                $approvalUid,
+                                (string) ($user?->username ?? 'user'),
+                                $reason
+                            );
 
-                        return response()->json([
-                            'approval_required' => true,
-                            'approval_id' => $pending['id'],
-                            'reused' => ! empty($pending['reused']),
-                            'status' => 'pending',
-                            'message' => (! empty($pending['reused']) ? 'Pending approval already exists' : 'Second-person approval requested').' (ID: '.$pending['id'].'). Ask an administrator to approve at /plugin/webssh/approvals.',
-                        ], 202);
+                            return response()->json([
+                                'approval_required' => true,
+                                'approval_id' => $pending['id'],
+                                'reused' => ! empty($pending['reused']),
+                                'status' => 'pending',
+                                'message' => (! empty($pending['reused']) ? 'Pending approval already exists' : 'Second-person approval requested').' (ID: '.$pending['id'].'). Ask an administrator to approve at /plugin/webssh/approvals.',
+                            ], 202);
+                        }
+                    } catch (RuntimeException) {
+                        return response()->json(['error' => ChangeApprovalStore::STORAGE_ERROR_MESSAGE], 503);
                     }
                     $approvalToConsume = $approvalId;
                 }
@@ -254,7 +260,11 @@ final class WebSshDeviceController
         $brokerUser = null;
         $brokerPass = null;
         if ($wantBroker && $plainKey === null) {
-            $resolvedCred = app(CredentialBroker::class)->resolve($device, $user);
+            try {
+                $resolvedCred = app(CredentialBroker::class)->resolve($device, $user);
+            } catch (RuntimeException $e) {
+                return response()->json(['error' => $e->getMessage()], 502);
+            }
             if ($resolvedCred === null) {
                 return response()->json(['error' => 'Credential broker returned no credentials for this device.'], 404);
             }
@@ -269,11 +279,17 @@ final class WebSshDeviceController
         }
 
         // Consume single-use approval right before minting the ticket (after key/broker checks pass).
-        if ($approvalToConsume !== null && ! app(ChangeApprovalStore::class)->consumeIfApproved($approvalToConsume, (int) $device->device_id, $approvalUid, null, $reason)) {
-            return response()->json([
-                'error' => 'Approval request was already used, expired, or does not match this reason. Request a new approval.',
-                'sensitive_device' => true,
-            ], 422);
+        if ($approvalToConsume !== null) {
+            $consumeStatus = app(ChangeApprovalStore::class)->consumeForTicket($approvalToConsume, (int) $device->device_id, $approvalUid, null, $reason);
+            if ($consumeStatus === 'storage_error') {
+                return response()->json(['error' => ChangeApprovalStore::STORAGE_ERROR_MESSAGE], 503);
+            }
+            if ($consumeStatus !== 'ok') {
+                return response()->json([
+                    'error' => 'Approval request was already used, expired, or does not match this reason. Request a new approval.',
+                    'sensitive_device' => true,
+                ], 422);
+            }
         }
 
         if ($breakGlass) {

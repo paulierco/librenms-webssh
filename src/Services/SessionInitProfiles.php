@@ -61,7 +61,7 @@ final class SessionInitProfiles
             }
             $c = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', (string) $cmd));
             if (strlen($c) > 128) {
-                $c = substr($c, 0, 128);
+                $c = TextLimit::bytes($c, 128);
             }
             $out[$k] = $c;
         }

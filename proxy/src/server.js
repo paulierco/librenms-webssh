@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import { pathToFileURL } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { AuditLogger } from './audit.js';
 import { createBulkJobManager } from './bulk-jobs.js';
@@ -19,6 +20,39 @@ function validInternalSecret(req, token) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
+function readJsonBody(req, res, maxBytes, onBody) {
+  const chunks = [];
+  let total = 0;
+  let tooLarge = false;
+  req.on('data', (c) => {
+    if (tooLarge) return;
+    total += c.length;
+    if (total > maxBytes) {
+      tooLarge = true;
+      chunks.length = 0;
+      if (!res.headersSent) {
+        res.writeHead(413, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Request too large' }));
+      }
+      req.destroy();
+      return;
+    }
+    chunks.push(c);
+  });
+  req.on('end', () => {
+    if (tooLarge) return;
+    let body;
+    try {
+      body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Invalid JSON' }));
+      return;
+    }
+    onBody(body);
+  });
+}
+
 export function createProxyServer(options = {}) {
   const secret = options.secret ?? process.env.WEBSSH_SECRET ?? '';
   const secretPrevious = options.secretPrevious ?? process.env.WEBSSH_SECRET_PREVIOUS ?? '';
@@ -35,7 +69,10 @@ export function createProxyServer(options = {}) {
   const maxCollabsPerSession = Math.max(1, Number(options.maxCollabsPerSession ?? process.env.WEBSSH_MAX_COLLABS_PER_SESSION ?? 4));
   const maxPendingCollabs = Math.max(1, Number(options.maxPendingCollabs ?? process.env.WEBSSH_MAX_PENDING_COLLABS ?? 5));
   const maxConcurrentBulk = Math.max(1, Number(options.maxConcurrentBulk ?? process.env.WEBSSH_MAX_CONCURRENT_BULK ?? 20));
-  let activeBulkCount = 0;
+  const wsPingIntervalMs = Math.max(20, Number(options.wsPingIntervalMs ?? 30000));
+  const connectTimeoutMs = options.connectTimeoutMs;
+  const kiPromptTimeoutMs = options.kiPromptTimeoutMs;
+  const maxLoginMs = options.maxLoginMs;
   // Safe default (Issue #16): honor server-signed ticket.legacy unless explicitly hard-disabled with WEBSSH_ALLOW_LEGACY_CRYPTO=false.
   const allowLegacyCrypto = options.allowLegacyCrypto !== undefined
     ? Boolean(options.allowLegacyCrypto)
@@ -60,7 +97,6 @@ export function createProxyServer(options = {}) {
   });
   const replayGuard = new ReplayGuard();
   const activeSessions = new Map();
-  const activeExecs = new Map();
   let serverClosing = false;
 
   // Adding a host key by scan or seed must never undo an administrator's rejection.
@@ -97,7 +133,7 @@ export function createProxyServer(options = {}) {
         return;
       }
       res.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8' });
-      res.end(metrics.renderPrometheus({ activeSessions: activeSessions.size, bulkActive: activeBulkCount }));
+      res.end(metrics.renderPrometheus({ activeSessions: activeSessions.size, bulkActive: bulkJobs.activeCount?.() ?? 0 }));
       return;
     }
 
@@ -132,185 +168,13 @@ export function createProxyServer(options = {}) {
       return;
     }
 
-    if (reqUrl.pathname === '/internal/exec' && req.method === 'POST') {
-      if (!validInternalSecret(req, internalToken)) {
-        res.writeHead(403, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'Forbidden' }));
-        return;
-      }
-      const chunks = [];
-      let total = 0;
-      req.on('data', (c) => {
-        total += c.length;
-        if (total <= 256 * 1024) chunks.push(c);
-      });
-      req.on('end', async () => {
-        let body;
-        try {
-          body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-        } catch {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: 'Invalid JSON' }));
-          return;
-        }
-        if (serverClosing) {
-          res.writeHead(503, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ ok: false, error: 'Proxy is shutting down.' }));
-          return;
-        }
-        if (activeBulkCount >= maxConcurrentBulk) {
-          res.writeHead(429, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ ok: false, error: `Proxy bulk concurrency limit reached (${maxConcurrentBulk}). Try again shortly.` }));
-          return;
-        }
-        activeBulkCount += 1;
-        metrics.incBulk();
-        const execId = crypto.randomUUID();
-        const execAc = new AbortController();
-        const jumpHostLabel = body.jump && body.jump.host ? `${body.jump.host}:${Number(body.jump.port || 22)}` : null;
-        const reasonLabel = body.reason ? String(body.reason).slice(0, 120) : null;
-        const breakGlass = Boolean(body.break_glass);
-        const execEntry = {
-          ac: execAc,
-          audited: false,
-          shutdown: (recordAudit = true) => {
-            if (execEntry.audited) return;
-            execEntry.audited = true;
-            try { execAc.abort(); } catch {}
-            if (recordAudit) {
-              const emptyHash = crypto.createHash('sha256').update('', 'utf8').digest('hex');
-              audit.record({
-                event: 'bulk_exec',
-                uid: Number(body.uid || 0),
-                user: String(body.actor || 'internal'),
-                ssh_user: String(body.username || ''),
-                device_id: Number(body.device_id || 0),
-                hostname: String(body.hostname || body.host || ''),
-                host: String(body.host || ''),
-                port: Number(body.port || 22),
-                jump_host: jumpHostLabel,
-                reason: reasonLabel,
-                break_glass: breakGlass,
-                command: String(body.command || ''),
-                exec_mode: String(body.mode || 'exec'),
-                ok: false,
-                status: 'proxy_shutdown',
-                exit_code: null,
-                truncated: false,
-                duration_ms: 0,
-                stdout_bytes: 0,
-                stdout_sha256: emptyHash,
-                stderr_sha256: emptyHash,
-                at: new Date().toISOString(),
-              });
-            }
-          },
-        };
-        activeExecs.set(execId, execEntry);
-        audit.record({
-          event: 'bulk_start',
-          uid: Number(body.uid || 0),
-          user: String(body.actor || 'internal'),
-          ssh_user: String(body.username || ''),
-          device_id: Number(body.device_id || 0),
-          hostname: String(body.hostname || body.host || ''),
-          host: String(body.host || ''),
-          port: Number(body.port || 22),
-          jump_host: jumpHostLabel,
-          reason: reasonLabel,
-          break_glass: breakGlass,
-          command: String(body.command || ''),
-          exec_mode: String(body.mode || 'exec'),
-          at: new Date().toISOString(),
-        });
-        try {
-          const result = await execSshCommand(body, { secret, secretPrevious, allowLegacyCrypto, hostKeys, strictHostKey, metrics, signal: execAc.signal });
-          if (!execEntry.audited) {
-            execEntry.audited = true;
-            audit.record({
-              event: 'bulk_exec',
-              uid: Number(body.uid || 0),
-              user: String(body.actor || 'internal'),
-              ssh_user: String(body.username || ''),
-              device_id: Number(body.device_id || 0),
-              hostname: String(body.hostname || body.host || ''),
-              host: String(body.host || ''),
-              port: Number(body.port || 22),
-              jump_host: jumpHostLabel,
-              reason: reasonLabel,
-              break_glass: breakGlass,
-              command: String(body.command || ''),
-              exec_mode: result.exec_mode || String(body.mode || 'exec'),
-              ok: Boolean(result.ok),
-              status: result.status || (result.ok ? 'ok' : 'error'),
-              exit_code: result.exit_code ?? null,
-              truncated: Boolean(result.truncated),
-              duration_ms: Number(result.duration_ms || 0),
-              stdout_bytes: Buffer.byteLength(String(result.stdout || ''), 'utf8'),
-              stdout_sha256: crypto.createHash('sha256').update(String(result.stdout || ''), 'utf8').digest('hex'),
-              stderr_sha256: crypto.createHash('sha256').update(String(result.stderr || ''), 'utf8').digest('hex'),
-              at: new Date().toISOString(),
-            });
-          }
-          if (!res.writableEnded) {
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify(result));
-          }
-        } catch (err) {
-          if (!execEntry.audited) {
-            execEntry.audited = true;
-            audit.record({
-              event: 'bulk_exec',
-              uid: Number(body.uid || 0),
-              user: String(body.actor || 'internal'),
-              ssh_user: String(body.username || ''),
-              device_id: Number(body.device_id || 0),
-              hostname: String(body.hostname || body.host || ''),
-              host: String(body.host || ''),
-              port: Number(body.port || 22),
-              jump_host: jumpHostLabel,
-              reason: reasonLabel,
-              break_glass: breakGlass,
-              command: String(body.command || ''),
-              ok: false,
-              status: 'error',
-              error: err instanceof Error ? err.message : 'Internal exec error',
-              at: new Date().toISOString(),
-            });
-          }
-          if (!res.writableEnded) {
-            res.writeHead(500, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'Internal exec error' }));
-          }
-        } finally {
-          activeExecs.delete(execId);
-          activeBulkCount = Math.max(0, activeBulkCount - 1);
-        }
-      });
-      return;
-    }
-
     if (reqUrl.pathname === '/internal/bulk/jobs' && req.method === 'POST') {
       if (!validInternalSecret(req, internalToken)) {
         res.writeHead(403, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: 'Forbidden' }));
         return;
       }
-      const chunks = [];
-      let total = 0;
-      req.on('data', (c) => {
-        total += c.length;
-        if (total <= 512 * 1024) chunks.push(c);
-      });
-      req.on('end', () => {
-        let body;
-        try {
-          body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-        } catch {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: 'Invalid JSON' }));
-          return;
-        }
+      readJsonBody(req, res, 512 * 1024, (body) => {
         if (serverClosing) {
           res.writeHead(503, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: 'Proxy is shutting down.' }));
@@ -366,16 +230,7 @@ export function createProxyServer(options = {}) {
         res.end(JSON.stringify({ error: 'Forbidden' }));
         return;
       }
-      const chunks = [];
-      let total = 0;
-      req.on('data', (c) => { total += c.length; if (total <= 64 * 1024) chunks.push(c); });
-      req.on('end', async () => {
-        let body;
-        try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: 'Invalid JSON' }));
-          return;
-        }
+      readJsonBody(req, res, 64 * 1024, async (body) => {
         const host = String(body.host || '').trim();
         const port = Math.max(1, Math.min(65535, Number(body.port || 22)));
         const scope = String(body.scope || '').trim();
@@ -415,16 +270,7 @@ export function createProxyServer(options = {}) {
         res.end(JSON.stringify({ error: 'Forbidden' }));
         return;
       }
-      const chunks = [];
-      let total = 0;
-      req.on('data', (c) => { total += c.length; if (total <= 64 * 1024) chunks.push(c); });
-      req.on('end', () => {
-        let body;
-        try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: 'Invalid JSON' }));
-          return;
-        }
+      readJsonBody(req, res, 64 * 1024, (body) => {
         let entry = null;
         if (reqUrl.pathname.endsWith('/approve')) {
           const expectedFp = String(body.fingerprint || '').trim();
@@ -463,13 +309,33 @@ export function createProxyServer(options = {}) {
   });
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
+  const wsPingInterval = setInterval(() => {
+    for (const client of wss.clients) {
+      const curBytesRead = client._socket?.bytesRead ?? 0;
+      const curBuffered = client.bufferedAmount;
+      const alive = Boolean(client._wsshGotPong)
+        || curBytesRead > (client._wsshLastBytesRead ?? 0)
+        || curBuffered < (client._wsshLastBuffered ?? 0);
+      client._wsshGotPong = false;
+      client._wsshLastBytesRead = curBytesRead;
+      client._wsshLastBuffered = curBuffered;
+      if (alive) {
+        client._wsshMissedPings = 0;
+      } else {
+        client._wsshMissedPings = (client._wsshMissedPings || 0) + 1;
+        if (client._wsshMissedPings >= 3) {
+          try { client.terminate(); } catch {}
+          continue;
+        }
+      }
+      try { client.ping(); } catch {}
+    }
+  }, wsPingIntervalMs);
+  if (typeof wsPingInterval.unref === 'function') wsPingInterval.unref();
   const teardownServer = (useShutdownStatus = false) => {
     const flushPromises = [];
+    clearInterval(wsPingInterval);
     try { bulkJobs.shutdown?.(useShutdownStatus); } catch {}
-    for (const execEntry of Array.from(activeExecs.values())) {
-      try { execEntry.shutdown(useShutdownStatus); } catch {}
-    }
-    activeExecs.clear();
     for (const sess of Array.from(activeSessions.values())) {
       try {
         const p = (useShutdownStatus && typeof sess.shutdown === 'function')
@@ -556,6 +422,11 @@ export function createProxyServer(options = {}) {
     wss.handleUpgrade(req, socket, head, (ws) => {
       // Attach an immediate error listener so malformed frames on rejected sockets never crash the proxy.
       ws.on('error', () => {});
+      ws._wsshGotPong = false;
+      ws._wsshMissedPings = 0;
+      ws._wsshLastBytesRead = ws._socket?.bytesRead ?? 0;
+      ws._wsshLastBuffered = ws.bufferedAmount;
+      ws.on('pong', () => { ws._wsshGotPong = true; });
       if (ticket.mode === 'collab') {
         const target = activeSessions.get(ticket.collab_session_id);
         if (!target) {
@@ -595,6 +466,9 @@ export function createProxyServer(options = {}) {
         secretPrevious,
         idleTimeoutSeconds,
         maxSessionSeconds,
+        connectTimeoutMs,
+        kiPromptTimeoutMs,
+        maxLoginMs,
         maxCollabsPerSession,
         maxPendingCollabs,
         allowLegacyCrypto,
@@ -611,8 +485,16 @@ export function createProxyServer(options = {}) {
   return { httpServer, wss, replayGuard, audit, hostKeys, metrics, activeSessions, shutdown };
 }
 
-// Start standalone daemon when executed directly.
-if (import.meta.url === `file://${process.argv[1]}`) {
+// Start standalone daemon when executed directly (including through a symlink).
+function isDirectEntry() {
+  if (!process.argv[1]) return false;
+  try {
+    return import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href;
+  } catch {
+    return false;
+  }
+}
+if (isDirectEntry()) {
   const bind = process.env.WEBSSH_BIND || '127.0.0.1';
   const port = Number(process.env.WEBSSH_PORT || 8765);
   const secret = process.env.WEBSSH_SECRET || '';

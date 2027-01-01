@@ -1,7 +1,7 @@
 @extends('layouts.librenmsv1')
 
 @section('content')
-<link rel="stylesheet" href="{{ route('webssh.asset', ['file' => 'xterm.css']) }}">
+<link rel="stylesheet" href="{{ route('webssh.asset', ['file' => 'xterm.css', 'v' => \LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion()]) }}">
 <div class="container-fluid" style="max-width:1280px;margin:18px auto" data-webssh-collab-page>
     <div class="panel panel-default" style="background:#141821;border-color:#2b3240;color:#dce4f0">
         <div class="panel-heading" style="background:#1b212d;border-color:#2b3240;color:#f1f5f9;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
@@ -25,9 +25,9 @@
     </div>
 </div>
 
-<script src="{{ route('webssh.asset', ['file' => 'xterm.min.js']) }}"></script>
-<script src="{{ route('webssh.asset', ['file' => 'xterm-addon-fit.min.js']) }}"></script>
-<script src="{{ route('webssh.asset', ['file' => 'webssh-common.js']) }}?v=0.16.0"></script>
+<script src="{{ route('webssh.asset', ['file' => 'xterm.min.js', 'v' => \LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion()]) }}"></script>
+<script src="{{ route('webssh.asset', ['file' => 'xterm-addon-fit.min.js', 'v' => \LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion()]) }}"></script>
+<script src="{{ route('webssh.asset', ['file' => 'webssh-common.js', 'v' => \LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion()]) }}"></script>
 <script>
 (function () {
     'use strict';

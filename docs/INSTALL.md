@@ -15,7 +15,7 @@ As the `librenms` user, from `/opt/librenms`:
 
 ```bash
 ./scripts/composer_wrapper.php config --global repositories.librenms-webssh '{"type":"vcs","url":"https://github.com/paulierco/librenms-webssh.git","no-api":true}'
-./lnms plugin:add paulierco/librenms-webssh 0.31.0
+./lnms plugin:add paulierco/librenms-webssh 0.31.1
 ```
 
 The plugin is normally enabled right away. To check, open **Overview → Plugins → Plugin Admin** in LibreNMS and make sure **webssh** is enabled.
@@ -44,10 +44,10 @@ php artisan config:clear && php artisan view:clear && php artisan route:clear
 
 The remaining commands need root or `sudo`.
 
-Install Node.js if `node -v` shows nothing or a version below 20:
+Install Node.js if `node -v` shows nothing or a version below 22:
 
 ```bash
-curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
 sudo apt install -y nodejs rsync
 ```
 
@@ -181,7 +181,7 @@ If it says `no such user`, stop and follow [Upgrade from 0.28 or earlier](#upgra
 **1.** As `librenms`, from `/opt/librenms`:
 
 ```bash
-./lnms plugin:add paulierco/librenms-webssh 0.31.0
+./lnms plugin:add paulierco/librenms-webssh 0.31.1
 php artisan config:clear && php artisan view:clear && php artisan route:clear
 ```
 
@@ -215,7 +215,7 @@ Coming from 0.28 or earlier? Read [the next section](#upgrade-from-028-or-earlie
 
 ```bash
 ./lnms plugin:remove community/librenms-webssh
-./lnms plugin:add paulierco/librenms-webssh 0.31.0
+./lnms plugin:add paulierco/librenms-webssh 0.31.1
 php artisan config:clear && php artisan view:clear && php artisan route:clear
 ```
 

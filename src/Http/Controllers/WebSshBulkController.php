@@ -11,6 +11,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Http;
+use InvalidArgumentException;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore;
 use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
@@ -18,6 +19,7 @@ use LibreNMS\Plugins\WebSsh\Services\KeyVault;
 use LibreNMS\Plugins\WebSsh\Services\SessionInitProfiles;
 use LibreNMS\Plugins\WebSsh\Services\SnapshotStore;
 use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
+use LibreNMS\Plugins\WebSsh\Services\TextLimit;
 use LibreNMS\Plugins\WebSsh\Services\TicketSigner;
 use LibreNMS\Plugins\WebSsh\Services\UserPreferences;
 use LibreNMS\Plugins\WebSsh\Services\WebSshPolicy;
@@ -144,7 +146,15 @@ final class WebSshBulkController
         if (! is_array($rawIds) || count($rawIds) === 0) {
             return response()->json(['error' => 'Select at least one device.'], 422);
         }
-        $deviceIds = array_slice(array_values(array_unique(array_map('intval', $rawIds))), 0, self::MAX_DEVICES);
+        $deviceIds = array_values(array_unique(array_filter(array_map('intval', $rawIds), static fn (int $id): bool => $id > 0)));
+        if (count($deviceIds) === 0) {
+            return response()->json(['error' => 'Select at least one device.'], 422);
+        }
+        if (count($deviceIds) > self::MAX_DEVICES) {
+            return response()->json([
+                'error' => 'You selected '.count($deviceIds).' devices. The limit is '.self::MAX_DEVICES.'.',
+            ], 422);
+        }
 
         $command = trim((string) $request->input('command', ''));
         if ($command === '' || strlen($command) > 1024) {
@@ -220,9 +230,18 @@ final class WebSshBulkController
         $targetDevices = [];
         $sensitiveBlocked = [];
         $sensitiveDevs = [];
+        $skipped = [];
+        $seenIds = [];
 
-        foreach (Device::query()->whereIn('device_id', $deviceIds)->where('disabled', 0)->orderBy('hostname')->get() as $dev) {
+        foreach (Device::query()->whereIn('device_id', $deviceIds)->orderBy('hostname')->get() as $dev) {
+            $devId = (int) $dev->device_id;
+            $seenIds[$devId] = true;
             if (! Gate::allows('view', $dev)) {
+                $skipped[] = ['device_id' => $devId, 'hostname' => '', 'reason' => 'not available'];
+                continue;
+            }
+            if (! empty($dev->disabled)) {
+                $skipped[] = ['device_id' => $devId, 'hostname' => (string) $dev->hostname, 'reason' => 'disabled'];
                 continue;
             }
             if (ChangeApprovalStore::isSensitiveDevice($dev)) {
@@ -234,11 +253,12 @@ final class WebSshBulkController
             }
             $target = $resolver->resolve($dev);
             if ($target === null) {
+                $skipped[] = ['device_id' => $devId, 'hostname' => (string) $dev->hostname, 'reason' => 'no address'];
                 continue;
             }
             $targetDevices[] = $dev;
             $targets[] = [
-                'device_id' => (int) $dev->device_id,
+                'device_id' => $devId,
                 'hostname' => (string) $dev->hostname,
                 'os' => (string) ($dev->os ?? ''),
                 'host' => $target['host'],
@@ -246,6 +266,11 @@ final class WebSshBulkController
                 'legacy' => $legacy || ! empty($target['legacy']),
                 'initCommand' => $autoDisablePaging ? SessionInitProfiles::resolve($dev->os ?? null) : '',
             ];
+        }
+        foreach ($deviceIds as $reqId) {
+            if (! isset($seenIds[$reqId])) {
+                $skipped[] = ['device_id' => $reqId, 'hostname' => '', 'reason' => 'not available'];
+            }
         }
 
         if ($sensitiveBlocked !== []) {
@@ -257,7 +282,7 @@ final class WebSshBulkController
 
         $reason = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', (string) $request->input('reason', '')));
         if (strlen($reason) > 120) {
-            $reason = substr($reason, 0, 120);
+            $reason = TextLimit::bytes($reason, 120);
         }
         $allowTofu = WebSshPolicy::allows($user, 'trust_hostkey')
             && filter_var($request->input('allow_tofu', false), FILTER_VALIDATE_BOOLEAN);
@@ -274,7 +299,7 @@ final class WebSshBulkController
                     ], 422);
                 }
                 $breakGlass = true;
-                $reason = substr('[BULK BREAK-GLASS] '.$bgReason, 0, 120);
+                $reason = TextLimit::bytes('[BULK BREAK-GLASS] '.$bgReason, 120);
             } else {
                 if (! ChangeApprovalStore::reasonMatchesPattern($reason)) {
                     return response()->json([
@@ -286,7 +311,10 @@ final class WebSshBulkController
         }
 
         if ($targets === []) {
-            return response()->json(['error' => 'No accessible resolvable devices selected.'], 422);
+            return response()->json([
+                'error' => 'No accessible resolvable devices selected.',
+                'skipped' => $skipped,
+            ], 422);
         }
 
         // Notify once per sensitive device ONLY after ALL validation has passed.
@@ -313,6 +341,7 @@ final class WebSshBulkController
             'breakGlass' => $breakGlass,
             'targets' => $targets,
             'targetDevices' => $targetDevices,
+            'skipped' => $skipped,
         ];
     }
 
@@ -380,7 +409,7 @@ final class WebSshBulkController
             }
 
             if (config('webssh.eventlog_enabled', true) && class_exists(Eventlog::class)) {
-                $cmdSummary = substr(str_replace("\n", '; ', $command), 0, 120);
+                $cmdSummary = TextLimit::bytes(str_replace("\n", '; ', $command), 120);
                 $reasonPart = $reason !== '' ? ' [Reason: '.$reason.']' : '';
                 foreach ($targetDevices as $dev) {
                     try {
@@ -394,7 +423,13 @@ final class WebSshBulkController
                 }
             }
 
-            return response()->json($resp->json(), 202);
+            $jobBody = $resp->json();
+            if (! is_array($jobBody)) {
+                $jobBody = [];
+            }
+            $jobBody['skipped'] = $prep['skipped'];
+
+            return response()->json($jobBody, 202);
         } catch (Throwable) {
             return response()->json(['error' => 'Proxy unreachable.'], 502);
         }
@@ -485,7 +520,7 @@ final class WebSshBulkController
                 'device_id' => $deviceId,
                 'hostname' => (string) $dev->hostname,
                 'os' => (string) ($dev->os ?? ''),
-                'label' => substr('Bulk: '.((string) ($job['command'] ?? 'command')), 0, 80),
+                'label' => TextLimit::bytes('Bulk: '.((string) ($job['command'] ?? 'command')), 80),
                 'tag' => (string) $request->input('tag', 'baseline'),
                 'uid' => $uid,
                 'user' => (string) ($user->username ?? 'user'),
@@ -493,6 +528,8 @@ final class WebSshBulkController
             ]);
 
             return response()->json(['ok' => true, 'snapshot' => $saved], 201);
+        } catch (InvalidArgumentException $e) {
+            return response()->json(['error' => $e->getMessage()], 422);
         } catch (Throwable) {
             return response()->json(['error' => 'Unable to save snapshot.'], 502);
         }

@@ -54,7 +54,8 @@ final class SettingsTemplates
      *   settings:array<string, mixed>,
      *   custom_theme:array<string, mixed>|null,
      *   os_usernames:list<array{os:string,mode:string,username:string}>,
-     *   jump_hosts:list<array<string, mixed>>
+     *   jump_hosts:list<array<string, mixed>>,
+     *   skipped_jump_hosts:int
      * }
      */
     public static function validateBundle(array $input): array
@@ -88,14 +89,17 @@ final class SettingsTemplates
         $osUsernames = array_slice($osUsernames, 0, UserPreferences::MAX_OS_USERNAMES);
 
         $jumpHosts = [];
+        $skippedJumpHosts = 0;
         if (is_array($input['jump_hosts'] ?? null)) {
             foreach ($input['jump_hosts'] as $item) {
                 if (! is_array($item)) {
+                    $skippedJumpHosts++;
                     continue;
                 }
                 try {
-                    $jumpHosts[] = JumpHostStore::validate($item);
+                    $jumpHosts[] = JumpHostStore::validate($item, 'user', false);
                 } catch (InvalidArgumentException) {
+                    $skippedJumpHosts++;
                     continue;
                 }
             }
@@ -108,6 +112,7 @@ final class SettingsTemplates
             'custom_theme' => UserPreferences::validateCustomTheme($input['custom_theme'] ?? null),
             'os_usernames' => $osUsernames,
             'jump_hosts' => $jumpHosts,
+            'skipped_jump_hosts' => $skippedJumpHosts,
         ];
     }
 
@@ -182,6 +187,7 @@ final class SettingsTemplates
         return [
             'os_usernames' => $finalOsCount,
             'jump_hosts' => $finalJumpCount,
+            'skipped_jump_hosts' => $bundle['skipped_jump_hosts'],
         ];
     }
 
@@ -320,12 +326,14 @@ final class SettingsTemplates
     /** @param list<array<string,mixed>> $templates */
     private function writeTemplates(string $file, array $templates): void
     {
+        $json = json_encode($templates, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
         $dir = dirname($file);
         if (! is_dir($dir) && ! @mkdir($dir, 0750, true) && ! is_dir($dir)) {
             throw new RuntimeException('Unable to create template storage directory.');
         }
-        $json = json_encode($templates, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
-        if (! is_string($json) || @file_put_contents($file, $json."\n", LOCK_EX) === false) {
+        $tmp = $file.'.tmp.'.bin2hex(random_bytes(4));
+        if (@file_put_contents($tmp, $json."\n", LOCK_EX) === false || ! @rename($tmp, $file)) {
+            @unlink($tmp);
             throw new RuntimeException('Unable to write shared templates file.');
         }
     }
