@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.36.0
+
+- Grouped Bulk Runner results in the browser into same, different (with line-by-line diff), cut off, unknown, and failed answers.
+- Added a "Show exact output" toggle so differences and raw output are always visible.
+- Added "Retry failed" for failed devices only, asking for the password again and warning before retrying unknown results.
+- Reorganized Settings into hash-routed sections with an unsaved-changes warning and confirmation dialogs naming deleted items.
+- Added a secret-free System status section for admins that loads proxy status lazily without slowing down the page.
+- Fixed split-view reconnect overwriting a changed username and focused the pane when a one-time code finishes in an inactive pane.
+
 ## v0.35.0
 
 - Replaced the device tab connection bar with a centered sign-in card inside the empty terminal.

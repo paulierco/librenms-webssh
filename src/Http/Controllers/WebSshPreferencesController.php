@@ -35,8 +35,29 @@ final class WebSshPreferencesController
         );
 
         $user = $request->user();
+        $isAdmin = AccessGuard::isAdmin($user);
         $allowSavedKeys = (bool) config('webssh.allow_saved_keys', true);
         $allowUserJumps = (bool) config('webssh.allow_user_jump_hosts', false);
+        $auditEnabled = (bool) config('webssh.audit_enabled', true);
+
+        // Build secret-free local status flags only for admins (no proxy network wait on page load,
+        // no tokens, passwords, or raw config values exposed).
+        $systemStatus = null;
+        if ($isAdmin) {
+            $systemStatus = [
+                'plugin_version' => \LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion(),
+                'audit_enabled' => $auditEnabled,
+                'audit_db_available' => AuditDbStore::isAvailable(),
+                'strict_hostkey' => (bool) config('webssh.strict_hostkey', false),
+                'allow_legacy_crypto' => (bool) config('webssh.allow_legacy_crypto', false),
+                'allow_saved_keys' => $allowSavedKeys,
+                'allow_user_jump_hosts' => $allowUserJumps,
+                'allow_bulk' => (bool) config('webssh.allow_bulk', true),
+                'allow_broadcast' => (bool) config('webssh.allow_broadcast', true),
+                'allow_share_rw' => (bool) config('webssh.allow_share_rw', false),
+                'require_second_person' => (bool) config('webssh.require_second_person', false),
+            ];
+        }
 
         return view('webssh::settings.index', [
             'userSettings' => $prefs->getSettings($user),
@@ -51,13 +72,14 @@ final class WebSshPreferencesController
             'userJumpHosts' => $allowUserJumps ? $jumps->userHosts($user) : [],
             'allowUserJumps' => $allowUserJumps,
             'templates' => $templates->listTemplates(),
-            'adhocPolicy' => app(AdhocPolicyStore::class)->get(),
-            'redactionPolicy' => app(RedactionPolicy::class)->get(),
+            'adhocPolicy' => $isAdmin ? app(AdhocPolicyStore::class)->get() : null,
+            'redactionPolicy' => $isAdmin ? app(RedactionPolicy::class)->get() : null,
+            'systemStatus' => $systemStatus,
             'permissionMatrix' => WebSshPolicy::matrixForUser($user),
             'abilityPolicyStatus' => WebSshPolicy::inspectAbilityRoles(),
             'commandPolicy' => WebSshPolicy::commandPolicyFor($user),
-            'isAdmin' => AccessGuard::isAdmin($user),
-            'auditEnabled' => (bool) config('webssh.audit_enabled', true),
+            'isAdmin' => $isAdmin,
+            'auditEnabled' => $auditEnabled,
         ]);
     }
 
