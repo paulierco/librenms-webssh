@@ -460,6 +460,73 @@ final class AuditDbStore
     }
 
     /**
+     * Yield compact index tuples (ts, key, id) for matching DB rows in keyset batches
+     * without assuming occurred_at order matches UTC started_at order (e.g. DST fall-back hour).
+     *
+     * @param array<string, mixed> $filters
+     * @return \Generator<int, array{ts:int,key:string,id:int}>
+     */
+    public static function iterateFilteredIndex(array $filters, ?object $viewer): \Generator
+    {
+        if (! self::isAvailable()) {
+            return;
+        }
+        $lastId = 0;
+        $batchSize = 500;
+        while (true) {
+            $q = WebSshAuditEvent::query()->orderBy('id');
+            self::applySqlFilters($q, $filters, $viewer);
+            if ($lastId > 0) {
+                $q->where('id', '>', $lastId);
+            }
+            $rawModels = $q->limit($batchSize)->get();
+            $models = is_array($rawModels) ? $rawModels : $rawModels->all();
+            if ($models === []) {
+                break;
+            }
+            $prevLastId = $lastId;
+            foreach ($models as $model) {
+                $id = isset($model->id) ? (int) $model->id : 0;
+                if ($id <= 0) {
+                    continue;
+                }
+                $lastId = $id;
+                $entry = is_array($model->payload) ? $model->payload : $model->toArray();
+                $tsRaw = (string) ($entry['started_at'] ?? $entry['at'] ?? '');
+                $ts = $tsRaw !== '' ? (strtotime($tsRaw) ?: 0) : 0;
+                yield ['ts' => $ts, 'key' => self::dedupKey($entry), 'id' => $id];
+            }
+            if (count($models) < $batchSize || $lastId === $prevLastId) {
+                break;
+            }
+        }
+    }
+
+    /**
+     * Fetch audit event payloads keyed by primary key ID.
+     *
+     * @param list<int> $ids
+     * @return array<int, array<string, mixed>>
+     */
+    public static function fetchByIds(array $ids): array
+    {
+        if ($ids === [] || ! self::isAvailable()) {
+            return [];
+        }
+        $rows = [];
+        $rawModels = WebSshAuditEvent::query()->whereIn('id', $ids)->get();
+        $models = is_array($rawModels) ? $rawModels : $rawModels->all();
+        foreach ($models as $model) {
+            $id = isset($model->id) ? (int) $model->id : 0;
+            if ($id > 0) {
+                $rows[$id] = is_array($model->payload) ? $model->payload : $model->toArray();
+            }
+        }
+
+        return $rows;
+    }
+
+    /**
      * Yield matching DB rows ordered strictly by (ts DESC, key DESC) in small keyset batches,
      * matching queryFiltered() page order even when multiple rows share the same second.
      *

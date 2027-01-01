@@ -2339,6 +2339,48 @@ namespace {
     itOk(! array_key_exists('redact', $tkOmitClaims) && ($tkNonBoolClaims['redact'] ?? null) === true,
         'v0.33.0: TicketSigner omits redact when unset and fails closed to true on non-boolean');
 
+    // PR #42 review item 2: saveRedactionPolicy() accepts ONLY real JSON booleans (missing, null, "", "false", 0, 1, [] -> 422).
+    $redPolicy->save(true, $admin);
+    $badInputs = [
+        'missing' => [],
+        'null' => ['redact_secrets' => null],
+        'empty_string' => ['redact_secrets' => ''],
+        'string_false' => ['redact_secrets' => 'false'],
+        'string_true' => ['redact_secrets' => 'true'],
+        'int_zero' => ['redact_secrets' => 0],
+        'int_one' => ['redact_secrets' => 1],
+        'array' => ['redact_secrets' => [false]],
+    ];
+    $badAllRejected = true;
+    $GLOBALS['wssh_http_calls'] = [];
+    foreach ($badInputs as $bLabel => $bPayload) {
+        $bResp = callCtrl(fn () => $prefCtrl->saveRedactionPolicy(new Request($admin, $bPayload), $redPolicy));
+        if ($bResp['status'] !== 422 || $redPolicy->shouldRedact() !== true) {
+            $badAllRejected = false;
+            fwrite(STDERR, "  bad input '{$bLabel}' got status {$bResp['status']} redacted=".var_export($redPolicy->shouldRedact(), true)."\n");
+        }
+    }
+    $badAuditCalls = array_values(array_filter($GLOBALS['wssh_http_calls'], static fn (array $c): bool => str_ends_with($c['url'], '/internal/audit')));
+    itOk($badAllRejected && $badAuditCalls === [],
+        'v0.33.0 PR #42 item 2: saveRedactionPolicy() rejects missing/null/empty/string/int/array with 422 without changing file or auditing');
+
+    // PR #42 review item 4: "Not redacted" badge renders ONLY when the session has a recording (.log or .cast).
+    $auditBlade = (string) file_get_contents(__DIR__.'/../resources/views/audit/index.blade.php');
+    $condPos = preg_match('/@if\(([^\n]*redacted[^\n]*)\)\s*<br><span[^>]*>Not redacted<\/span>\s*@endif/', $auditBlade, $bm) === 1;
+    // Actually execute the extracted Blade @if condition on real row arrays.
+    $evalNotRedacted = static function (array $row) use ($bm): bool {
+        if (! isset($bm[1])) {
+            return false;
+        }
+        return (bool) eval('return ('.$bm[1].');');
+    };
+    $showNoRec = $condPos && $evalNotRedacted(['redacted' => false, 'has_transcript' => false, 'has_cast' => false]);
+    $showLogOnly = $condPos && $evalNotRedacted(['redacted' => false, 'has_transcript' => true, 'has_cast' => false]);
+    $showCastOnly = $condPos && $evalNotRedacted(['redacted' => false, 'has_transcript' => false, 'has_cast' => true]);
+    $showRedacted = $condPos && $evalNotRedacted(['redacted' => true, 'has_transcript' => true, 'has_cast' => true]);
+    itOk($condPos && ! $showNoRec && $showLogOnly && $showCastOnly && ! $showRedacted,
+        'v0.33.0 PR #42 item 4: "Not redacted" badge shows only when redacted===false and a recording exists');
+
     if ($oldRedFile === null) {
         unset($GLOBALS['wssh_cfg']['webssh.redaction_policy_file']);
     } else {

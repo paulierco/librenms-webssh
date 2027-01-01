@@ -116,10 +116,10 @@ final class WebSshPreferencesController
         );
 
         $raw = $request->input('redact_secrets');
-        $newVal = is_bool($raw) ? $raw : filter_var($raw, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
-        if ($newVal === null) {
+        if (! is_bool($raw)) {
             return response()->json(['error' => 'Invalid value for redact_secrets.'], 422);
         }
+        $newVal = $raw;
 
         $oldState = $store->get();
         $oldVal = $oldState['redact_secrets'];

@@ -273,7 +273,7 @@
                                     @if(!empty($row['cast_truncated']))
                                         <br><small class="text-warning"><i class="fa fa-scissors"></i> Recording cut at the size limit</small>
                                     @endif
-                                    @if(array_key_exists('redacted', $row) && $row['redacted'] === false)
+                                    @if(array_key_exists('redacted', $row) && $row['redacted'] === false && (!empty($row['has_transcript']) || !empty($row['has_cast'])))
                                         <br><span class="label label-warning" title="Saved while hiding secrets was turned off">Not redacted</span>
                                     @endif
                                 </td>
