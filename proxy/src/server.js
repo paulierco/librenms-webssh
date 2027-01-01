@@ -63,6 +63,7 @@ const ALLOWED_INTERNAL_AUDIT_EVENTS = new Set([
   'approval_approved',
   'approval_denied',
   'approval_used',
+  'setting_changed',
 ]);
 
 const SENSITIVE_AUDIT_KEYS = new Set([

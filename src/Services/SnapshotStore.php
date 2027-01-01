@@ -61,7 +61,10 @@ final class SnapshotStore
         $rawText = (string) ($input['text'] ?? '');
         // Check both rendered and v0.30.1 forms when redacting so erased and paged secrets are caught
         // while keeping overwritten non-secret text visible.
-        if (! function_exists('config') || (bool) config('webssh.redact_secrets', true)) {
+        $shouldRedact = class_exists(RedactionPolicy::class)
+            ? (function_exists('app') ? app(RedactionPolicy::class)->shouldRedact() : (new RedactionPolicy())->shouldRedact())
+            : (! function_exists('config') || (bool) config('webssh.redact_secrets', true));
+        if ($shouldRedact) {
             $clean = self::redactSecrets($rawText);
         } else {
             $clean = self::stripAnsiRaw($rawText);

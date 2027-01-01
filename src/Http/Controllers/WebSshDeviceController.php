@@ -16,6 +16,7 @@ use LibreNMS\Plugins\WebSsh\Services\CredentialBroker;
 use LibreNMS\Plugins\WebSsh\Services\DeviceContext;
 use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
 use LibreNMS\Plugins\WebSsh\Services\KeyVault;
+use LibreNMS\Plugins\WebSsh\Services\RedactionPolicy;
 use LibreNMS\Plugins\WebSsh\Services\SessionInitProfiles;
 use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
 use LibreNMS\Plugins\WebSsh\Services\TextLimit;
@@ -320,6 +321,7 @@ final class WebSshDeviceController
                 'break_glass' => $breakGlass,
                 'approval_id' => $approvalToConsume ?? '',
                 'approver' => $approvalApprover,
+                'redact' => app(RedactionPolicy::class)->shouldRedact(),
             ],
             $secret,
             (int) config('webssh.ticket_ttl_seconds', 30)

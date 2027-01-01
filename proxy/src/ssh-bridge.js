@@ -456,6 +456,14 @@ export function attachSshBridge(ws, ticket, options) {
   const sessionId = crypto.randomUUID();
   const startedMs = Date.now();
   const startedAt = new Date(startedMs).toISOString();
+  // Lock redaction choice at session start: ticket claim wins; missing claim falls back to proxy env/config.
+  const sessionRedact = typeof ticket.redact === 'boolean'
+    ? ticket.redact
+    : (options.redactSecrets !== undefined
+        ? Boolean(options.redactSecrets)
+        : (typeof options.audit?.redactSecrets === 'boolean'
+            ? options.audit.redactSecrets
+            : (process.env.WEBSSH_REDACT_SECRETS !== 'false')));
   const idleTimeoutMs = Math.max(60, Number(options.idleTimeoutSeconds || 3600)) * 1000;
   const maxSessionSeconds = Math.max(0, Number(options.maxSessionSeconds ?? process.env.WEBSSH_MAX_SESSION_SECONDS ?? 0));
   const connectTimeoutMs = Math.max(50, Number(options.connectTimeoutMs ?? (Number(options.connectTimeoutSeconds || 15) * 1000)));
@@ -791,6 +799,7 @@ export function attachSshBridge(ws, ticket, options) {
       has_cast: Boolean(transcript.hasCast),
       transcript_truncated: Boolean(transcript.truncated),
       cast_truncated: Boolean(transcript.castTruncated),
+      redacted: sessionRedact,
     });
     return cleanupPromise;
   };
@@ -1151,6 +1160,7 @@ export function attachSshBridge(ws, ticket, options) {
           started_at: startedAt,
           cols,
           rows,
+          redactSecrets: sessionRedact,
         }) || transcript;
 
         options.audit?.record({
@@ -1171,6 +1181,7 @@ export function attachSshBridge(ws, ticket, options) {
           approval_id: ticket.approval_id || null,
           approver: ticket.approver || null,
           auth_method: authMethod,
+          redacted: sessionRedact,
           started_at: startedAt,
           at: new Date().toISOString(),
         });

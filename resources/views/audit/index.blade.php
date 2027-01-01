@@ -5,6 +5,12 @@
 <div class="container-fluid wssh-wrap wssh-page" style="max-width:1350px">
     @if(!empty($isAdmin))
         @include('webssh::partials.proxy-warning')
+        @if(isset($redactionPolicy['redact_secrets']) && $redactionPolicy['redact_secrets'] === false)
+            <div class="alert alert-warning" id="wssh-history-redact-warning" role="alert" style="margin-bottom:12px">
+                <i class="fa fa-exclamation-triangle"></i> <strong>Warning:</strong> Hide secrets in recordings and snapshots is turned off. New recordings may contain readable passwords and SNMP communities.
+                <a href="{{ route('webssh.settings.index') }}#wssh-recordings-policy-card" style="margin-left:6px">Open Settings</a>
+            </div>
+        @endif
     @endif
     {{-- Live Active SSH Sessions panel --}}
     <div class="wssh-card" id="wssh-active-panel">
@@ -186,6 +192,7 @@
                                     $evtName === 'approval_denied' => ['Denied', 'label-danger'],
                                     $evtName === 'approval_used' => ['Approval used', 'label-info'],
                                     $evtName === 'command_blocked' => ['Blocked', 'label-danger'],
+                                    $evtName === 'setting_changed' => ['Setting', 'label-warning'],
                                     str_starts_with($evtName, 'collab_') => [str_replace('collab_', 'Collab ', $evtName), 'label-default'],
                                     default => ['Session', 'label-default'],
                                 };
@@ -256,6 +263,8 @@
                                         @if(!empty($row['error']))<br><small class="text-danger">{{ $row['error'] }}</small>@endif
                                     @elseif(!empty($row['new_fingerprint']) || !empty($row['fingerprint']))
                                         <small><code>{{ substr((string) ($row['new_fingerprint'] ?? $row['fingerprint']), 0, 24) }}</code></small>
+                                    @elseif($evtName === 'setting_changed')
+                                        Hide secrets in recordings: {{ !empty($row['old_value']) ? 'On' : 'Off' }} &rarr; {{ !empty($row['new_value']) ? 'On' : 'Off' }}
                                     @elseif(!empty($row['auth_method']))
                                         {{ $row['auth_method'] }}
                                     @else
@@ -263,6 +272,9 @@
                                     @endif
                                     @if(!empty($row['cast_truncated']))
                                         <br><small class="text-warning"><i class="fa fa-scissors"></i> Recording cut at the size limit</small>
+                                    @endif
+                                    @if(array_key_exists('redacted', $row) && $row['redacted'] === false && (!empty($row['has_transcript']) || !empty($row['has_cast'])))
+                                        <br><span class="label label-warning" title="Saved while hiding secrets was turned off">Not redacted</span>
                                     @endif
                                 </td>
                                 <td class="text-nowrap">{{ $dur > 0 ? $durLabel : (isset($row['duration_ms']) ? ((int) $row['duration_ms']).'ms' : ($evtName === 'session_end' || !isset($row['event']) ? $durLabel : '—')) }}</td>

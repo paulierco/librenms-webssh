@@ -373,6 +373,55 @@ if ($phase === 'post-migration') {
     dbOk(count($csvIds) === 180 && count(array_unique($csvIds)) === 180,
         'Combined CSV streams all 180 unique rows with zero duplicates');
 
+    // 5b. CSV order with DB + plain + .gz (exact match to walking all history pages + 12-row limit)
+    Capsule::table('webssh_audit_events')->truncate();
+    file_put_contents($auditFile, '');
+    $gzPath2 = $auditDirArg.'/audit.jsonl.2.gz';
+    $gz2 = gzopen($gzPath2, 'wb');
+    $plain15 = [];
+    for ($i = 0; $i <= 14; $i++) {
+        $ev = [
+            'event' => 'session_end', 'event_id' => sprintf('c5000000-0000-4000-8000-%012d', $i),
+            'session_id' => sprintf('c6000000-0000-4000-8000-%012d', $i),
+            'uid' => 1, 'user' => 'netadmin', 'device_id' => 10, 'hostname' => 'n'.$i,
+            'host' => '10.4.0.1', 'port' => 22, 'status' => 'client_closed',
+            'started_at' => gmdate('Y-m-d\TH:i:s\Z', strtotime('2026-08-01T10:00:00Z') + $i * 60),
+        ];
+        if ($i <= 4) {
+            gzwrite($gz2, json_encode($ev)."\n");
+        } elseif ($i <= 9) {
+            $plain15[] = json_encode($ev);
+        } else {
+            AuditDbStore::ingest($ev);
+        }
+    }
+    gzclose($gz2);
+    file_put_contents($auditFile, implode("\n", $plain15)."\n");
+
+    $expected15 = array_map(static fn (int $i): string => 'n'.$i, range(14, 0));
+    $csvAll15 = [];
+    $reader->streamFiltered(['event' => 'sessions'], $admin, static function (array $r) use (&$csvAll15): void {
+        $csvAll15[] = $r['hostname'];
+    });
+    $csvLim12 = [];
+    $limRes = $reader->streamFiltered(['event' => 'sessions'], $admin, static function (array $r) use (&$csvLim12): void {
+        $csvLim12[] = $r['hostname'];
+    }, 12);
+    $pageOrder = [];
+    $pCur = null;
+    do {
+        $pg = $reader->queryFiltered(['event' => 'sessions', 'limit' => 4, 'cursor' => $pCur, 'dir' => 'older'], $admin);
+        foreach ($pg['rows'] as $row) {
+            $pageOrder[] = $row['hostname'];
+        }
+        $pCur = $pg['next_cursor'];
+    } while ($pg['has_older']);
+    @unlink($gzPath2);
+    dbOk($csvAll15 === $expected15 && $csvAll15 === $pageOrder,
+        'CSV order across DB + plain + .gz is strictly newest-first and matches history pages: '.implode(' ', $csvAll15));
+    dbOk($csvLim12 === array_slice($expected15, 0, 12) && $limRes['truncated'] === true,
+        'CSV 12-row limit keeps n14..n3 and drops n2..n0: '.implode(' ', $csvLim12));
+
     // 6. Timezone tests: Europe/Bucharest & America/New_York around midnight & DST change
     foreach (['Europe/Bucharest' => ['2026-12-31T22:30:00Z', '2026-03-29T00:30:00Z'], 'America/New_York' => ['2026-12-31T22:30:00Z', '2026-11-01T05:30:00Z']] as $tz => $timestamps) {
         date_default_timezone_set($tz);
@@ -468,6 +517,137 @@ if ($phase === 'memory-and-trunc') {
     $gzPg = $gzReader->queryFiltered(['event' => 'sessions', 'limit' => 5], $admin);
     dbOk(($gzPg['rows'][0]['hostname'] ?? '') === 'gz-sw-5000',
         '.gz streaming reader returns the NEWEST record (gz-sw-5000), not oldest');
+
+    // PR #42 review item 3: overlapping sessions (out-of-order started_at), cross-file long session, and DST fall-back hour.
+    $ovDir = $auditDirArg.'/overlap';
+    mkdir($ovDir, 0700, true);
+    $ovRows = [
+        ['name' => 's1030', 'start' => '2026-10-20T10:30:00Z', 'end' => '2026-10-20T10:35:00Z'],
+        ['name' => 's1100', 'start' => '2026-10-20T11:00:00Z', 'end' => '2026-10-20T11:10:00Z'],
+        ['name' => 's1000', 'start' => '2026-10-20T10:00:00Z', 'end' => '2026-10-20T12:00:00Z'],
+        ['name' => 's1230', 'start' => '2026-10-20T12:30:00Z', 'end' => '2026-10-20T12:35:00Z'],
+    ];
+    $ovLines = '';
+    foreach ($ovRows as $idx => $ov) {
+        $ovLines .= json_encode([
+            'event' => 'session_end', 'event_id' => sprintf('a0000000-0000-4000-8000-%012d', $idx + 1),
+            'session_id' => sprintf('a1000000-0000-4000-8000-%012d', $idx + 1),
+            'uid' => 1, 'user' => 'netadmin', 'device_id' => 1,
+            'hostname' => $ov['name'], 'host' => '10.0.0.1', 'port' => 22,
+            'status' => 'client_closed', 'started_at' => $ov['start'], 'ended_at' => $ov['end'],
+        ])."\n";
+    }
+    file_put_contents($ovDir.'/audit.jsonl', $ovLines);
+    $ovReader = new AuditLogReader($ovDir);
+    $ovHist = array_map(static fn (array $r): string => (string) $r['hostname'], $ovReader->queryFiltered(['event' => 'sessions', 'limit' => 50], $admin)['rows']);
+    $ovCsv = [];
+    $ovReader->streamFiltered(['event' => 'sessions'], $admin, static function (array $r) use (&$ovCsv): void { $ovCsv[] = (string) $r['hostname']; });
+    $ovCsvLim3 = [];
+    $ovReader->streamFiltered(['event' => 'sessions'], $admin, static function (array $r) use (&$ovCsvLim3): void { $ovCsvLim3[] = (string) $r['hostname']; }, 3);
+    dbOk($ovHist === ['s1230', 's1100', 's1030', 's1000']
+        && $ovCsv === $ovHist
+        && $ovCsvLim3 === ['s1230', 's1100', 's1030'],
+        'PR #42 item 3: overlapping sessions CSV matches history order (all: '.implode(' ', $ovCsv).', lim3: '.implode(' ', $ovCsvLim3).')');
+
+    // Cross-file long session: started before neighbors in audit.jsonl.1, ended later in audit.jsonl.
+    $cfDir = $auditDirArg.'/crossfile';
+    mkdir($cfDir, 0700, true);
+    file_put_contents($cfDir.'/audit.jsonl.1',
+        json_encode(['event' => 'session_end', 'event_id' => 'b0000000-0000-4000-8000-000000000001', 'session_id' => 'b1000000-0000-4000-8000-000000000001', 'uid' => 1, 'user' => 'netadmin', 'device_id' => 1, 'hostname' => 'nb-1030', 'host' => '10.0.0.1', 'port' => 22, 'status' => 'client_closed', 'started_at' => '2026-10-20T10:30:00Z', 'ended_at' => '2026-10-20T10:35:00Z'])."\n"
+        .json_encode(['event' => 'session_end', 'event_id' => 'b0000000-0000-4000-8000-000000000002', 'session_id' => 'b1000000-0000-4000-8000-000000000002', 'uid' => 1, 'user' => 'netadmin', 'device_id' => 1, 'hostname' => 'nb-1100', 'host' => '10.0.0.1', 'port' => 22, 'status' => 'client_closed', 'started_at' => '2026-10-20T11:00:00Z', 'ended_at' => '2026-10-20T11:10:00Z'])."\n"
+    );
+    file_put_contents($cfDir.'/audit.jsonl',
+        json_encode(['event' => 'session_end', 'event_id' => 'b0000000-0000-4000-8000-000000000003', 'session_id' => 'b1000000-0000-4000-8000-000000000003', 'uid' => 1, 'user' => 'netadmin', 'device_id' => 1, 'hostname' => 'long-1000', 'host' => '10.0.0.1', 'port' => 22, 'status' => 'client_closed', 'started_at' => '2026-10-20T10:00:00Z', 'ended_at' => '2026-10-20T12:00:00Z'])."\n"
+        .json_encode(['event' => 'session_end', 'event_id' => 'b0000000-0000-4000-8000-000000000004', 'session_id' => 'b1000000-0000-4000-8000-000000000004', 'uid' => 1, 'user' => 'netadmin', 'device_id' => 1, 'hostname' => 'nb-1230', 'host' => '10.0.0.1', 'port' => 22, 'status' => 'client_closed', 'started_at' => '2026-10-20T12:30:00Z', 'ended_at' => '2026-10-20T12:35:00Z'])."\n"
+    );
+    $cfReader = new AuditLogReader($cfDir);
+    $cfHist = array_map(static fn (array $r): string => (string) $r['hostname'], $cfReader->queryFiltered(['event' => 'sessions', 'limit' => 50], $admin)['rows']);
+    $cfCsv = [];
+    $cfReader->streamFiltered(['event' => 'sessions'], $admin, static function (array $r) use (&$cfCsv): void { $cfCsv[] = (string) $r['hostname']; });
+    dbOk($cfHist === ['nb-1230', 'nb-1100', 'nb-1030', 'long-1000'] && $cfCsv === $cfHist,
+        'PR #42 item 3: cross-file long session CSV matches history order ('.implode(' ', $cfCsv).')');
+
+    // DB rows across Europe/Bucharest DST fall-back hour (2026-10-25: 00:30Z -> 03:30 EEST, 01:15Z -> 03:15 EET, 01:45Z -> 03:45 EET).
+    $prevTz = date_default_timezone_get();
+    date_default_timezone_set('Europe/Bucharest');
+    Capsule::table('webssh_audit_events')->truncate();
+    $dstRows = [
+        ['name' => 'dst-0030z', 'ts' => '2026-10-25T00:30:00Z', 'id' => 'c0000000-0000-4000-8000-000000000001'],
+        ['name' => 'dst-0115z', 'ts' => '2026-10-25T01:15:00Z', 'id' => 'c0000000-0000-4000-8000-000000000002'],
+        ['name' => 'dst-0145z', 'ts' => '2026-10-25T01:45:00Z', 'id' => 'c0000000-0000-4000-8000-000000000003'],
+    ];
+    foreach ($dstRows as $dr) {
+        AuditDbStore::ingest([
+            'event' => 'session_end', 'event_id' => $dr['id'], 'session_id' => str_replace('c000', 'c100', $dr['id']),
+            'uid' => 1, 'user' => 'netadmin', 'device_id' => 1,
+            'hostname' => $dr['name'], 'host' => '10.0.0.1', 'port' => 22,
+            'status' => 'client_closed', 'started_at' => $dr['ts'], 'ended_at' => $dr['ts'],
+        ]);
+    }
+    $dstReader = new AuditLogReader(null);
+    $dstHist = array_map(static fn (array $r): string => (string) $r['hostname'], $dstReader->queryFiltered(['event' => 'sessions', 'from' => '2026-10-25', 'to' => '2026-10-25', 'limit' => 50], $admin)['rows']);
+    $dstCsv = [];
+    $dstReader->streamFiltered(['event' => 'sessions', 'from' => '2026-10-25', 'to' => '2026-10-25'], $admin, static function (array $r) use (&$dstCsv): void { $dstCsv[] = (string) $r['hostname']; });
+    date_default_timezone_set($prevTz);
+    dbOk($dstHist === ['dst-0145z', 'dst-0115z', 'dst-0030z'] && $dstCsv === $dstHist,
+        'PR #42 item 3: DST fall-back DB CSV matches history order ('.implode(' ', $dstCsv).')');
+
+    // Clean up extra test dirs
+    foreach ([$ovDir, $cfDir] as $d) {
+        foreach (glob($d.'/*') ?: [] as $f) { @unlink($f); }
+        @rmdir($d);
+    }
+
+    // PR #42 review item 1: php -S early disconnect and 1s max_execution_time leave 0 temp files.
+    $leakDir = $auditDirArg.'/leaktest';
+    $leakTmp = $leakDir.'/tmp';
+    mkdir($leakTmp, 0700, true);
+    $leakRouter = $leakDir.'/router.php';
+    $rootDir = dirname(__DIR__);
+    file_put_contents($leakRouter, "<?php\n"
+        ."function config(string \$k, mixed \$d = null): mixed { return \$k === 'webssh.secret' ? str_repeat('s', 40) : \$d; }\n"
+        .'require '.var_export($rootDir.'/src/Services/TextLimit.php', true).";\n"
+        .'require '.var_export($rootDir.'/src/Services/AccessGuard.php', true).";\n"
+        .'require '.var_export($rootDir.'/src/Services/AuditDbStore.php', true).";\n"
+        .'require '.var_export($rootDir.'/src/Services/AuditLogReader.php', true).";\n"
+        .'$r = new \\LibreNMS\\Plugins\\WebSsh\\Services\\AuditLogReader('.var_export($gzDir, true).");\n"
+        ."header('Content-Type: text/csv');\n"
+        ."\$slow = isset(\$_GET['slow']);\n"
+        ."if (\$slow) { set_time_limit(1); }\n"
+        ."\$admin = new class { public int \$user_id = 1; public string \$username = 'netadmin'; public function hasRole(string \$r): bool { return \$r === 'admin'; } };\n"
+        ."\$res = \$r->streamFiltered(['event' => 'sessions'], \$admin, function (\$row) use (\$slow): void {\n"
+        ."    echo \$row['hostname'].\"\\n\"; @ob_flush(); @flush();\n"
+        ."    if (\$slow) { \$t = microtime(true); while (microtime(true) - \$t < 0.005) {} }\n"
+        ."});\n"
+        .'file_put_contents('.var_export($leakDir.'/done.txt', true).", json_encode(\$res));\n");
+    $leakEnv = array_merge($_ENV, ['TMPDIR' => $leakTmp, 'PATH' => (string) getenv('PATH')]);
+    $leakPort = 18940 + random_int(0, 40);
+    $leakProc = proc_open([PHP_BINARY, '-d', 'max_execution_time=1', '-S', '127.0.0.1:'.$leakPort, $leakRouter], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $leakPipes, null, $leakEnv);
+    if (is_resource($leakProc)) {
+        usleep(400000);
+        $sock = @stream_socket_client('tcp://127.0.0.1:'.$leakPort, $en, $es, 2);
+        if (is_resource($sock)) {
+            fwrite($sock, "GET / HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n");
+            fread($sock, 512);
+            fclose($sock);
+        }
+        usleep(600000);
+        $leftDisc = array_values(array_diff(scandir($leakTmp) ?: [], ['.', '..']));
+        @unlink($leakDir.'/done.txt');
+        @file_get_contents('http://127.0.0.1:'.$leakPort.'/?slow=1', false, stream_context_create(['http' => ['timeout' => 5]]));
+        usleep(400000);
+        $leftTime = array_values(array_diff(scandir($leakTmp) ?: [], ['.', '..']));
+        $leakFinished = file_exists($leakDir.'/done.txt');
+        proc_terminate($leakProc);
+        proc_close($leakProc);
+        dbOk(count($leftDisc) === 0 && count($leftTime) === 0 && ! $leakFinished,
+            'PR #42 item 1: php -S leaves 0 temp files on early disconnect and 1s max_execution_time abort');
+    }
+    foreach (glob($leakTmp.'/*') ?: [] as $f) { @unlink($f); }
+    @unlink($leakDir.'/done.txt');
+    @unlink($leakRouter);
+    @rmdir($leakTmp);
+    @rmdir($leakDir);
 
     @unlink($bigFile);
     @rmdir($bigDir);

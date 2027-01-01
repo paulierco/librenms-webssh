@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.33.0
+
+- Added an admin switch in Settings (**Recordings**) to turn hiding secrets in new recordings and snapshots on or off without restarting the proxy.
+- Each session locks its setting when it starts; existing recordings do not change, and the live terminal always shows everything.
+- Turning it off asks for confirmation and shows a warning in Settings and at the top of Session History. Every change is logged with who changed it and when, and unredacted recordings are marked in Session History.
+- If the setting file cannot be read or is damaged, secrets stay hidden automatically.
+- Fixed CSV exports so records from compressed log files appear in newest-first order matching Session History.
+
 ## v0.32.0
 
 - Session History now records interrupted file transfers, live watch sessions, who disconnected a session, host key rejections and scans, cancelled bulk jobs, and every approval step.

@@ -19,6 +19,7 @@ use LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore;
 use LibreNMS\Plugins\WebSsh\Services\DeviceContext;
 use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
 use LibreNMS\Plugins\WebSsh\Services\KeyVault;
+use LibreNMS\Plugins\WebSsh\Services\RedactionPolicy;
 use LibreNMS\Plugins\WebSsh\Services\SnapshotStore;
 use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
 use LibreNMS\Plugins\WebSsh\Services\TextLimit;
@@ -779,6 +780,7 @@ final class WebSshWorkspaceController
                 'allow_trust_new_hostkey' => WebSshPolicy::allows($user, 'trust_hostkey'),
                 'abilities' => WebSshPolicy::ticketAbilities($user),
                 'cmd_policy' => $cmdPolicy,
+                'redact' => app(RedactionPolicy::class)->shouldRedact(),
             ],
             $secret,
             (int) config('webssh.ticket_ttl_seconds', 30)

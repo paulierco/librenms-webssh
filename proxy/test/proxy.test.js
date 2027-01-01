@@ -4880,3 +4880,169 @@ test('v0.32.0 2.1 & 2.2: watch/collab events & size sync, admin kill metadata, a
   assert.ok(rows.some((r) => r.event === 'hostkey_scanned' && r.user === 'scanner' && r.port === sshPort));
   assert.ok(rows.some((r) => r.event === 'hostkey_rejected' && r.user === 'rejecter' && r.host === '10.1.2.3'));
 });
+
+test('v0.33.0: ticket redact claim controls transcript/.cast per session without proxy restart', async (t) => {
+  const { privateKey: hostKey } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  const secretValue = 'S3cr3tSnmpComm99';
+  const lineWithSecret = `snmp-server community ${secretValue} RO\r\n`;
+
+  const sshServer = new SshServer({ hostKeys: [hostKey] }, (client) => {
+    client.on('error', () => {});
+    client.on('authentication', (ctx) => ctx.accept());
+    client.on('ready', () => {
+      client.on('session', (accept) => {
+        const session = accept();
+        session.on('pty', (acceptPty) => acceptPty?.());
+        session.on('shell', (acceptShell) => {
+          const stream = acceptShell();
+          stream.write('sw1# ');
+          stream.on('data', (chunk) => {
+            const text = chunk.toString('utf8');
+            if (text.includes('DUMP_SECRET')) {
+              stream.write(lineWithSecret);
+              stream.write('sw1# ');
+            } else if (text.includes('EXIT_NOW')) {
+              stream.end();
+              client.end();
+            }
+          });
+        });
+      });
+    });
+  });
+  await new Promise((resolve) => sshServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => sshServer.close());
+  const sshPort = sshServer.address().port;
+
+  // Ticket-level verification: omitted -> null, non-boolean -> true (fail closed), tampered -> rejected.
+  const now0 = Math.floor(Date.now() / 1000);
+  const omitTok = signTicket({
+    typ: 'ssh', jti: 'jti-v330-omit-01', uid: 1, user: 'alice', device_id: 1, hostname: 'sw1',
+    host: '127.0.0.1', port: sshPort, legacy: false, iat: now0, exp: now0 + 30,
+  }, SECRET);
+  assert.equal(verifyTicket(omitTok, SECRET, new ReplayGuard(), now0).redact, null);
+
+  for (const [label, badVal] of [['str', 'false'], ['num', 0], ['null', null], ['obj', {}]]) {
+    const badTok = signTicket({
+      typ: 'ssh', jti: `jti-v330-bad-${label}`, uid: 1, user: 'alice', device_id: 1, hostname: 'sw1',
+      host: '127.0.0.1', port: sshPort, legacy: false, redact: badVal, iat: now0, exp: now0 + 30,
+    }, SECRET);
+    assert.equal(verifyTicket(badTok, SECRET, new ReplayGuard(), now0).redact, true, `non-boolean redact (${label}) must fail closed to true`);
+  }
+
+  const origTok = signTicket({
+    typ: 'ssh', jti: 'jti-v330-tamper-01', uid: 1, user: 'alice', device_id: 1, hostname: 'sw1',
+    host: '127.0.0.1', port: sshPort, legacy: false, redact: true, iat: now0, exp: now0 + 30,
+  }, SECRET);
+  const [encPart, sigPart] = origTok.split('.');
+  const tamperedPayload = JSON.parse(Buffer.from(encPart, 'base64url').toString('utf8'));
+  tamperedPayload.redact = false;
+  const tamperedTok = `${Buffer.from(JSON.stringify(tamperedPayload)).toString('base64url')}.${sigPart}`;
+  assert.throws(() => verifyTicket(tamperedTok, SECRET, new ReplayGuard(), now0), /signature/i);
+
+  // Real proxy server with env/default redactSecrets: true. No restart between sessions.
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wssh-v330-'));
+  const audit = new AuditLogger({ auditDir: tmpDir, recordTranscripts: true, redactSecrets: true });
+  const { httpServer } = createProxyServer({
+    secret: SECRET,
+    auditDir: tmpDir,
+    audit,
+    recordTranscripts: true,
+    redactSecrets: true,
+    strictHostKey: false,
+  });
+  await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+  const proxyPort = httpServer.address().port;
+  t.after(() => {
+    httpServer.close();
+    sshServer.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  // /internal/audit must accept setting_changed.
+  const scResp = await fetch(`http://127.0.0.1:${proxyPort}/internal/audit`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-WebSSH-Internal-Token': SECRET },
+    body: JSON.stringify({ event: 'setting_changed', setting: 'redact_secrets', old_value: true, new_value: false, user: 'netadmin', uid: 1 }),
+  });
+  assert.equal(scResp.status, 201, '/internal/audit must accept setting_changed');
+
+  const runSession = async (jti, redactClaim, mutateBeforeDump = null) => {
+    const now = Math.floor(Date.now() / 1000);
+    const payload = {
+      typ: 'ssh', jti, uid: 1, user: 'netadmin', device_id: 1, hostname: 'sw1',
+      host: '127.0.0.1', port: sshPort, legacy: false, iat: now, exp: now + 30,
+    };
+    if (redactClaim !== undefined) payload.redact = redactClaim;
+    const tok = signTicket(payload, SECRET);
+    const ws = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(tok)}`);
+    let sid = '';
+    await new Promise((resolve) => {
+      ws.on('message', (raw) => {
+        const m = JSON.parse(raw.toString('utf8'));
+        if (m.type === 'ready') ws.send(JSON.stringify({ type: 'auth', username: 'admin', password: 'pw', cols: 100, rows: 30 }));
+        if (m.type === 'connected') { sid = m.session_id; resolve(); }
+      });
+    });
+    if (mutateBeforeDump) mutateBeforeDump();
+    let seenPromptAfter = false;
+    ws.on('message', (raw) => {
+      const m = JSON.parse(raw.toString('utf8'));
+      if (m.type === 'output' && String(m.data || '').includes(secretValue)) {
+        seenPromptAfter = true;
+      }
+    });
+    ws.send(JSON.stringify({ type: 'input', data: 'DUMP_SECRET\r' }));
+    await waitForCondition(() => seenPromptAfter, 3000, 15, 'live terminal always receives real secret');
+    ws.send(JSON.stringify({ type: 'input', data: 'EXIT_NOW\r' }));
+    await waitForCondition(() => {
+      const f = path.join(tmpDir, 'audit.jsonl');
+      return fs.existsSync(f) && fs.readFileSync(f, 'utf8').includes(`"session_end"`) && fs.readFileSync(f, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).some((r) => r.event === 'session_end' && r.session_id === sid);
+    }, 3000, 15, `session_end recorded for ${jti}`);
+    ws.close();
+    const log = fs.readFileSync(path.join(tmpDir, 'transcripts', `${sid}.log`), 'utf8');
+    const cast = fs.readFileSync(path.join(tmpDir, 'transcripts', `${sid}.cast`), 'utf8');
+    const events = fs.readFileSync(path.join(tmpDir, 'audit.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((r) => r.session_id === sid);
+    return {
+      sid,
+      log,
+      cast,
+      start: events.find((e) => e.event === 'session_start'),
+      end: events.find((e) => e.event === 'session_end'),
+    };
+  };
+
+  // Session 1: redact: false -> secret saved in readable text in .log and .cast
+  const sOff = await runSession('jti-v330-off-01', false);
+  assert.ok(sOff.log.includes(secretValue), 'redact:false must keep secret in .log');
+  assert.ok(sOff.cast.includes(secretValue), 'redact:false must keep secret in .cast');
+  assert.equal(sOff.start.redacted, false);
+  assert.equal(sOff.end.redacted, false);
+
+  // Session 2: redact: true (no proxy restart!) -> secret redacted in .log and .cast
+  const sOn = await runSession('jti-v330-on-01', true);
+  assert.ok(!sOn.log.includes(secretValue) && sOn.log.includes('[REDACTED]'), 'redact:true must redact .log');
+  assert.ok(!sOn.cast.includes(secretValue) && sOn.cast.includes('[REDACTED]'), 'redact:true must redact .cast');
+  assert.equal(sOn.start.redacted, true);
+  assert.equal(sOn.end.redacted, true);
+
+  // Session 3: omitted redact claim -> falls back to proxy's default (true)
+  const sOmit = await runSession('jti-v330-omit-02', undefined);
+  assert.ok(!sOmit.log.includes(secretValue) && sOmit.log.includes('[REDACTED]'), 'omitted redact uses proxy env (true) for .log');
+  assert.ok(!sOmit.cast.includes(secretValue) && sOmit.cast.includes('[REDACTED]'), 'omitted redact uses proxy env (true) for .cast');
+  assert.equal(sOmit.start.redacted, true);
+  assert.equal(sOmit.end.redacted, true);
+
+  // Session 4: started with redact: true, audit.redactSecrets flipped mid-session -> still redacts
+  const sMid = await runSession('jti-v330-mid-01', true, () => { audit.redactSecrets = false; });
+  assert.ok(!sMid.log.includes(secretValue) && sMid.log.includes('[REDACTED]'), 'mid-session change must not alter open session .log');
+  assert.ok(!sMid.cast.includes(secretValue) && sMid.cast.includes('[REDACTED]'), 'mid-session change must not alter open session .cast');
+  assert.equal(sMid.start.redacted, true);
+  assert.equal(sMid.end.redacted, true);
+
+  // Confirm setting_changed was persisted.
+  const allRows = fs.readFileSync(path.join(tmpDir, 'audit.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.ok(allRows.some((r) => r.event === 'setting_changed' && r.setting === 'redact_secrets' && r.old_value === true && r.new_value === false));
+});

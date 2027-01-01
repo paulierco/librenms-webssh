@@ -374,6 +374,43 @@
                     <span id="wssh-adhoc-msg" style="font-size:12px"></span>
                 </form>
             </div>
+
+            {{-- 8. Admin: Recordings redaction policy --}}
+            @php
+                $redPol = $redactionPolicy ?? ['redact_secrets' => true, 'updated_by' => null, 'updated_at' => null, 'storage_error' => false];
+                $redactOn = ! array_key_exists('redact_secrets', $redPol) || $redPol['redact_secrets'] !== false;
+            @endphp
+            <div class="wssh-settings-card" id="wssh-recordings-policy-card">
+                <h4>Recordings</h4>
+                <p class="text-muted" style="font-size:12px;margin-bottom:10px">
+                    Replaces known passwords, SNMP communities and keys with <code>[REDACTED]</code> before they are saved. The live terminal always shows everything. Existing recordings do not change.
+                </p>
+                @if(!empty($redPol['storage_error']))
+                    <div class="alert alert-danger" id="wssh-redact-storage-error" style="padding:8px 12px;margin-bottom:10px;font-size:12px">
+                        {{ \LibreNMS\Plugins\WebSsh\Services\RedactionPolicy::STORAGE_ERROR_MESSAGE }}
+                    </div>
+                @endif
+                <div class="alert alert-warning" id="wssh-redact-off-warning" style="padding:8px 12px;margin-bottom:10px;font-size:12px;{{ $redactOn ? 'display:none;' : '' }}">
+                    <i class="fa fa-exclamation-triangle"></i> <strong>Warning:</strong> Passwords and SNMP communities are currently saved in readable text in new recordings and snapshots.
+                </div>
+                <form id="wssh-redaction-policy-form" class="form-inline" style="display:flex;flex-wrap:wrap;gap:12px;align-items:center">
+                    <div class="checkbox" style="margin:0">
+                        <label style="font-size:12px;font-weight:600">
+                            <input id="wssh-redact-secrets" type="checkbox" @checked($redactOn)>
+                            Hide secrets in recordings and snapshots
+                        </label>
+                    </div>
+                    <button type="submit" class="btn btn-primary btn-sm"><i class="fa fa-save"></i> Save</button>
+                    <span id="wssh-redact-msg" style="font-size:12px"></span>
+                </form>
+                <div id="wssh-redact-meta" class="text-muted" style="font-size:11px;margin-top:8px">
+                    @if(!empty($redPol['updated_by']))
+                        Last changed by <strong>{{ $redPol['updated_by'] }}</strong>{{ !empty($redPol['updated_at']) ? ' at '.str_replace(['T', 'Z'], [' ', ''], substr((string) $redPol['updated_at'], 0, 19)).' UTC' : '' }}.
+                    @else
+                        Using default setting.
+                    @endif
+                </div>
+            </div>
             @endif
             @if(!empty($permissionMatrix))
             {{-- Read-only Effective Permissions Matrix (Issue #7) --}}
@@ -436,6 +473,7 @@
     const csrfToken = @json(csrf_token());
     const saveSettingsUrl = @json(route('webssh.settings.save'));
     const saveAdhocPolicyUrl = @json(route('webssh.adhoc_policy.save'));
+    const saveRedactionPolicyUrl = @json(route('webssh.redaction_policy.save'));
     const storeOsUserUrl = @json(route('webssh.os_usernames.store'));
     const deleteOsUserBaseUrl = @json(url('/plugin/webssh/os-usernames'));
     const storeKeyUrl = @json(route('webssh.keys.store'));
@@ -526,6 +564,60 @@
             msgEl.textContent = err.message || 'Error saving policy';
         }
     });
+
+    (function initRedactionPolicyForm() {
+        const form = document.getElementById('wssh-redaction-policy-form');
+        const checkbox = document.getElementById('wssh-redact-secrets');
+        const msgEl = document.getElementById('wssh-redact-msg');
+        const warnEl = document.getElementById('wssh-redact-off-warning');
+        const metaEl = document.getElementById('wssh-redact-meta');
+        if (!form || !checkbox) return;
+        let savedState = Boolean(checkbox.checked);
+
+        form.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const nextState = Boolean(checkbox.checked);
+            if (savedState && !nextState) {
+                const confirmed = window.confirm('Passwords and SNMP communities will be saved in readable text in new recordings and snapshots. Anyone who can open them can read them.');
+                if (!confirmed) {
+                    checkbox.checked = true;
+                    return;
+                }
+            }
+            msgEl.className = 'text-muted';
+            msgEl.textContent = 'Saving…';
+            try {
+                const resp = await fetch(saveRedactionPolicyUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+                    body: JSON.stringify({ redact_secrets: nextState }),
+                });
+                const data = await resp.json();
+                if (!resp.ok || !data.ok) throw new Error(data.error || 'Failed to save setting');
+                savedState = Boolean(data.policy.redact_secrets);
+                checkbox.checked = savedState;
+                if (warnEl) warnEl.style.display = savedState ? 'none' : '';
+                if (metaEl && data.policy.updated_by) {
+                    const when = String(data.policy.updated_at || '').replace('T', ' ').replace('Z', '').slice(0, 19);
+                    metaEl.textContent = '';
+                    metaEl.append('Last changed by ');
+                    const strong = document.createElement('strong');
+                    strong.textContent = String(data.policy.updated_by);
+                    metaEl.append(strong);
+                    if (when) metaEl.append(' at ' + when + ' UTC');
+                    metaEl.append('.');
+                }
+                const storErr = document.getElementById('wssh-redact-storage-error');
+                if (storErr) storErr.style.display = 'none';
+                msgEl.className = 'text-success';
+                msgEl.textContent = savedState ? 'Saved (secrets are hidden in new recordings).' : 'Saved (secrets are not hidden in new recordings).';
+            } catch (err) {
+                checkbox.checked = savedState;
+                msgEl.className = 'text-danger';
+                msgEl.textContent = err.message || 'Error saving setting';
+            }
+        });
+    })();
 
     document.getElementById('wssh-iterm-form')?.addEventListener('submit', async (e) => {
         e.preventDefault();

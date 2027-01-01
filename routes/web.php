@@ -42,6 +42,9 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::post('/plugin/webssh/adhoc-policy', [WebSshPreferencesController::class, 'saveAdhocPolicy'])
         ->name('webssh.adhoc_policy.save');
 
+    Route::post('/plugin/webssh/redaction-policy', [WebSshPreferencesController::class, 'saveRedactionPolicy'])
+        ->name('webssh.redaction_policy.save');
+
     Route::get('/plugin/webssh/settings/export', [WebSshPreferencesController::class, 'export'])
         ->name('webssh.settings.export');
 

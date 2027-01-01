@@ -520,7 +520,7 @@ export class AuditLogger {
     }
 
     const maxBytes = this.maxTranscriptBytes;
-    const doRedact = this.redactSecrets;
+    const doRedact = typeof meta.redactSecrets === 'boolean' ? meta.redactSecrets : this.redactSecrets;
     const MAX_LINE_BUF = 64 * 1024;
     let rawLineBuf = '';
     let lastCols = Number(meta.cols || 120);
