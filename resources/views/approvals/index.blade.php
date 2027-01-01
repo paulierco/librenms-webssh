@@ -9,6 +9,9 @@
             <a href="{{ route('webssh.history') }}" class="btn btn-default btn-xs"><i class="fa fa-history"></i> Session History</a>
         </div>
         <div>
+            @if(!empty($storageError))
+                <div class="alert alert-danger" role="alert" style="margin-bottom:12px">{{ $storageError }}</div>
+            @endif
             <p class="text-muted" style="font-size:12px">
                 Sensitive groups: <code>{{ $sensitiveGroups !== '' ? $sensitiveGroups : 'none configured (WEBSSH_SENSITIVE_GROUPS)' }}</code> ·
                 Reason regex: <code>{{ $reasonPattern }}</code> ·

@@ -73,7 +73,6 @@ export function createProxyServer(options = {}) {
   const connectTimeoutMs = options.connectTimeoutMs;
   const kiPromptTimeoutMs = options.kiPromptTimeoutMs;
   const maxLoginMs = options.maxLoginMs;
-  const activeBulkCount = 0;
   // Safe default (Issue #16): honor server-signed ticket.legacy unless explicitly hard-disabled with WEBSSH_ALLOW_LEGACY_CRYPTO=false.
   const allowLegacyCrypto = options.allowLegacyCrypto !== undefined
     ? Boolean(options.allowLegacyCrypto)
@@ -98,7 +97,6 @@ export function createProxyServer(options = {}) {
   });
   const replayGuard = new ReplayGuard();
   const activeSessions = new Map();
-  const activeExecs = new Map();
   let serverClosing = false;
 
   // Adding a host key by scan or seed must never undo an administrator's rejection.
@@ -135,7 +133,7 @@ export function createProxyServer(options = {}) {
         return;
       }
       res.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8' });
-      res.end(metrics.renderPrometheus({ activeSessions: activeSessions.size, bulkActive: activeBulkCount }));
+      res.end(metrics.renderPrometheus({ activeSessions: activeSessions.size, bulkActive: bulkJobs.activeCount?.() ?? 0 }));
       return;
     }
 
@@ -313,11 +311,23 @@ export function createProxyServer(options = {}) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
   const wsPingInterval = setInterval(() => {
     for (const client of wss.clients) {
-      if (client.isAlive === false) {
-        try { client.terminate(); } catch {}
-        continue;
+      const curBytesRead = client._socket?.bytesRead ?? 0;
+      const curBuffered = client.bufferedAmount;
+      const alive = Boolean(client._wsshGotPong)
+        || curBytesRead > (client._wsshLastBytesRead ?? 0)
+        || curBuffered < (client._wsshLastBuffered ?? 0);
+      client._wsshGotPong = false;
+      client._wsshLastBytesRead = curBytesRead;
+      client._wsshLastBuffered = curBuffered;
+      if (alive) {
+        client._wsshMissedPings = 0;
+      } else {
+        client._wsshMissedPings = (client._wsshMissedPings || 0) + 1;
+        if (client._wsshMissedPings >= 3) {
+          try { client.terminate(); } catch {}
+          continue;
+        }
       }
-      client.isAlive = false;
       try { client.ping(); } catch {}
     }
   }, wsPingIntervalMs);
@@ -326,10 +336,6 @@ export function createProxyServer(options = {}) {
     const flushPromises = [];
     clearInterval(wsPingInterval);
     try { bulkJobs.shutdown?.(useShutdownStatus); } catch {}
-    for (const execEntry of Array.from(activeExecs.values())) {
-      try { execEntry.shutdown(useShutdownStatus); } catch {}
-    }
-    activeExecs.clear();
     for (const sess of Array.from(activeSessions.values())) {
       try {
         const p = (useShutdownStatus && typeof sess.shutdown === 'function')
@@ -416,8 +422,11 @@ export function createProxyServer(options = {}) {
     wss.handleUpgrade(req, socket, head, (ws) => {
       // Attach an immediate error listener so malformed frames on rejected sockets never crash the proxy.
       ws.on('error', () => {});
-      ws.isAlive = true;
-      ws.on('pong', () => { ws.isAlive = true; });
+      ws._wsshGotPong = false;
+      ws._wsshMissedPings = 0;
+      ws._wsshLastBytesRead = ws._socket?.bytesRead ?? 0;
+      ws._wsshLastBuffered = ws.bufferedAmount;
+      ws.on('pong', () => { ws._wsshGotPong = true; });
       if (ticket.mode === 'collab') {
         const target = activeSessions.get(ticket.collab_session_id);
         if (!target) {

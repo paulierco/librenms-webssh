@@ -170,12 +170,30 @@
 
     const WSSH = window.WebSshCommon;
     const esc = WSSH.escHtml;
-    function updateCount() {
-        const checked = root.querySelectorAll('.wssh-bulk-cb:checked');
-        const count = checked.length;
-        if (selCountEl) selCountEl.textContent = String(count);
+    let jobActive = false;
+    function selectedCount() {
+        return root.querySelectorAll('.wssh-bulk-cb:checked').length;
+    }
+    function syncRunButton() {
         const runBtn = document.getElementById('wssh-bulk-run-btn');
-        if (runBtn) runBtn.disabled = count > maxDevices;
+        if (runBtn) runBtn.disabled = jobActive || selectedCount() > maxDevices;
+    }
+    function renderSkipped(skipped) {
+        if (!resultsEl || !Array.isArray(skipped) || skipped.length === 0) return;
+        const skipBox = document.createElement('div');
+        skipBox.className = 'alert alert-warning';
+        skipBox.style.marginBottom = '10px';
+        const items = skipped.map((sk) => {
+            const who = sk.hostname ? esc(sk.hostname) + ' (#' + Number(sk.device_id) + ')' : 'Device #' + Number(sk.device_id);
+            return who + ': ' + esc(sk.reason || 'skipped');
+        });
+        skipBox.innerHTML = '<strong>Skipped ' + skipped.length + ' device(s):</strong> ' + items.join(', ');
+        resultsEl.appendChild(skipBox);
+    }
+    function updateCount() {
+        const count = selectedCount();
+        if (selCountEl) selCountEl.textContent = String(count);
+        syncRunButton();
         if (errEl) {
             if (count > maxDevices) {
                 errEl.textContent = 'You selected ' + count + ' devices. The limit is ' + maxDevices + '.';
@@ -236,8 +254,9 @@
                     }
                 }
                 updateCount();
-                if (statusEl && list.length > maxDevices) {
-                    statusEl.textContent = 'Selected ' + Math.min(added, maxDevices) + ' of ' + list.length + ' devices in this group.';
+                const totalInGroup = Number(data.total ?? list.length);
+                if (statusEl && totalInGroup > maxDevices) {
+                    statusEl.textContent = 'Selected ' + Math.min(added, maxDevices) + ' of ' + totalInGroup + ' devices in this group.';
                 }
                 return;
             }
@@ -386,8 +405,8 @@
             return;
         }
 
-        const runBtn = document.getElementById('wssh-bulk-run-btn');
-        runBtn.disabled = true;
+        jobActive = true;
+        syncRunButton();
         if (cancelBtn) { cancelBtn.hidden = true; cancelBtn.disabled = false; }
         if (statusEl) statusEl.textContent = 'Starting background job for ' + deviceIds.length + ' device(s)…';
         if (resultsEl) resultsEl.innerHTML = '';
@@ -415,20 +434,13 @@
                 }),
             });
             const started = await resp.json();
-            if (!resp.ok || !started.job_id) throw new Error(started.error || 'Failed to start bulk job');
+            if (!resp.ok || !started.job_id) {
+                renderSkipped(started.skipped);
+                throw new Error(started.error || 'Failed to start bulk job');
+            }
             const myJobId = started.job_id;
             activeJobId = myJobId;
-            if (Array.isArray(started.skipped) && started.skipped.length > 0 && resultsEl) {
-                const skipBox = document.createElement('div');
-                skipBox.className = 'alert alert-warning';
-                skipBox.style.marginBottom = '10px';
-                const items = started.skipped.map((sk) => {
-                    const who = sk.hostname ? esc(sk.hostname) + ' (#' + Number(sk.device_id) + ')' : 'Device #' + Number(sk.device_id);
-                    return who + ': ' + esc(sk.reason || 'skipped');
-                });
-                skipBox.innerHTML = '<strong>Skipped ' + started.skipped.length + ' device(s):</strong> ' + items.join(', ');
-                resultsEl.appendChild(skipBox);
-            }
+            renderSkipped(started.skipped);
             if (cancelBtn) cancelBtn.hidden = false;
 
             let retryDelay = 1000;
@@ -446,7 +458,8 @@
                         pollTimer = null;
                         activeJobId = null;
                         if (cancelBtn) cancelBtn.hidden = true;
-                        runBtn.disabled = false;
+                        jobActive = false;
+                        syncRunButton();
                         if (errEl) { errEl.textContent = errBody.error || ('Job tracking stopped (HTTP ' + pr.status + ')'); errEl.hidden = false; }
                         return;
                     }
@@ -470,7 +483,8 @@
                     } else {
                         pollTimer = null;
                         if (cancelBtn) cancelBtn.hidden = true;
-                        runBtn.disabled = false;
+                        jobActive = false;
+                        syncRunButton();
                         if (job.aborted_reason && errEl) {
                             errEl.textContent = job.aborted_reason;
                             errEl.hidden = false;
@@ -490,7 +504,8 @@
             if (errEl) { errEl.textContent = err.message || 'Execution failed'; errEl.hidden = false; }
             if (statusEl) statusEl.textContent = '';
             if (cancelBtn) cancelBtn.hidden = true;
-            runBtn.disabled = false;
+            jobActive = false;
+            syncRunButton();
         } finally {
             ['wssh-bulk-pass', 'wssh-bulk-privkey', 'wssh-bulk-passphrase'].forEach((id) => {
                 const el = document.getElementById(id);

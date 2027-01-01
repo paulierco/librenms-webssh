@@ -9,6 +9,7 @@ use Illuminate\Http\Request;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore;
 use LibreNMS\Plugins\WebSsh\WebSshServiceProvider;
+use RuntimeException;
 
 /** Admin UI for second-person access approvals on sensitive device groups (Issue #11). */
 final class WebSshApprovalController
@@ -18,8 +19,17 @@ final class WebSshApprovalController
         $user = $request->user();
         abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::isAdmin($user), 403);
 
+        $storageError = null;
+        try {
+            $requests = $store->listAll();
+        } catch (RuntimeException) {
+            $requests = [];
+            $storageError = ChangeApprovalStore::STORAGE_ERROR_MESSAGE;
+        }
+
         return view('webssh::approvals.index', [
-            'requests' => $store->listAll(),
+            'requests' => $requests,
+            'storageError' => $storageError,
             'sensitiveGroups' => (string) config('webssh.sensitive_groups', ''),
             'reasonPattern' => (string) config('webssh.sensitive_reason_pattern', '^CHG-\d+'),
             'requireSecondPerson' => (bool) config('webssh.require_second_person', false),

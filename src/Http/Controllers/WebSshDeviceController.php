@@ -165,8 +165,9 @@ final class WebSshDeviceController
                 if (config('webssh.require_second_person', false)) {
                     $approvalStore = app(ChangeApprovalStore::class);
                     $approvalId = trim((string) $request->input('approval_id', ''));
-                    if (! $approvalStore->isApprovedFor($approvalId, (int) $device->device_id, $approvalUid, $reason)) {
-                        try {
+                    try {
+                        $approved = $approvalStore->isApprovedFor($approvalId, (int) $device->device_id, $approvalUid, $reason);
+                        if (! $approved) {
                             $pending = $approvalStore->createRequest(
                                 (int) $device->device_id,
                                 (string) ($device->hostname ?? $target['host']),
@@ -174,17 +175,17 @@ final class WebSshDeviceController
                                 (string) ($user?->username ?? 'user'),
                                 $reason
                             );
-                        } catch (RuntimeException) {
-                            return response()->json(['error' => ChangeApprovalStore::STORAGE_ERROR_MESSAGE], 503);
-                        }
 
-                        return response()->json([
-                            'approval_required' => true,
-                            'approval_id' => $pending['id'],
-                            'reused' => ! empty($pending['reused']),
-                            'status' => 'pending',
-                            'message' => (! empty($pending['reused']) ? 'Pending approval already exists' : 'Second-person approval requested').' (ID: '.$pending['id'].'). Ask an administrator to approve at /plugin/webssh/approvals.',
-                        ], 202);
+                            return response()->json([
+                                'approval_required' => true,
+                                'approval_id' => $pending['id'],
+                                'reused' => ! empty($pending['reused']),
+                                'status' => 'pending',
+                                'message' => (! empty($pending['reused']) ? 'Pending approval already exists' : 'Second-person approval requested').' (ID: '.$pending['id'].'). Ask an administrator to approve at /plugin/webssh/approvals.',
+                            ], 202);
+                        }
+                    } catch (RuntimeException) {
+                        return response()->json(['error' => ChangeApprovalStore::STORAGE_ERROR_MESSAGE], 503);
                     }
                     $approvalToConsume = $approvalId;
                 }
@@ -278,11 +279,17 @@ final class WebSshDeviceController
         }
 
         // Consume single-use approval right before minting the ticket (after key/broker checks pass).
-        if ($approvalToConsume !== null && ! app(ChangeApprovalStore::class)->consumeIfApproved($approvalToConsume, (int) $device->device_id, $approvalUid, null, $reason)) {
-            return response()->json([
-                'error' => 'Approval request was already used, expired, or does not match this reason. Request a new approval.',
-                'sensitive_device' => true,
-            ], 422);
+        if ($approvalToConsume !== null) {
+            $consumeStatus = app(ChangeApprovalStore::class)->consumeForTicket($approvalToConsume, (int) $device->device_id, $approvalUid, null, $reason);
+            if ($consumeStatus === 'storage_error') {
+                return response()->json(['error' => ChangeApprovalStore::STORAGE_ERROR_MESSAGE], 503);
+            }
+            if ($consumeStatus !== 'ok') {
+                return response()->json([
+                    'error' => 'Approval request was already used, expired, or does not match this reason. Request a new approval.',
+                    'sensitive_device' => true,
+                ], 422);
+            }
         }
 
         if ($breakGlass) {

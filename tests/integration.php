@@ -1933,8 +1933,22 @@ namespace {
     $GLOBALS['wssh_http_handler'] = $savedHandler;
     itOk($rWithSkip['status'] === 202 && count($skippedList) === 2
         && count(array_filter($skippedList, static fn ($s): bool => (int) $s['device_id'] === 901 && $s['reason'] === 'disabled')) === 1
-        && count(array_filter($skippedList, static fn ($s): bool => (int) $s['device_id'] === 999999 && $s['hostname'] === '')) === 1,
-        'v0.31.1 1.7: Bulk startJob() reports skipped disabled/missing devices without leaking invisible hostnames');
+        && count(array_filter($skippedList, static fn ($s): bool => (int) $s['device_id'] === 999999 && $s['hostname'] === '' && $s['reason'] === 'not available')) === 1,
+        'v0.31.1 1.7: Bulk startJob() reports skipped disabled/missing devices using "not available" without leaking invisible hostnames');
+
+    // All-skipped 422 includes skipped list and uses "not available" for both missing and forbidden devices.
+    $GLOBALS['wssh_devices'][903] = new Device(903, 'hidden-sw', '10.9.9.3', 'ios', 0);
+    $GLOBALS['wssh_gate'] = static fn (string $ability, object $d): bool => (int) $d->device_id !== 903;
+    $rAllSkip = callCtrl(fn () => $bulkCtrl->startJob(new Request($operator, [
+        'device_ids' => [903, 999998], 'command' => 'show version', 'username' => 'ops', 'password' => 'pw',
+    ]), $resolver, $vault, $jumps));
+    $GLOBALS['wssh_gate'] = null;
+    unset($GLOBALS['wssh_devices'][903]);
+    $allSkipList = $rAllSkip['payload']['skipped'] ?? [];
+    itOk($rAllSkip['status'] === 422 && count($allSkipList) === 2
+        && ($allSkipList[0]['reason'] ?? '') === 'not available' && ($allSkipList[0]['hostname'] ?? '') === ''
+        && ($allSkipList[1]['reason'] ?? '') === 'not available' && ($allSkipList[1]['hostname'] ?? '') === '',
+        'v0.31.1 PR #36 item 5: all-skipped Bulk 422 returns skipped list with identical "not available" reason for forbidden and missing IDs');
 
     // ── 32. v0.31.1 1.8: HostKeyController::scan() pins personal jump host IP for both connection and scope ──
     $GLOBALS['wssh_cfg']['webssh.allow_user_jump_hosts'] = true;
@@ -2007,6 +2021,74 @@ namespace {
         && $rAltOk['status'] === 200
         && $rAltErr['status'] === 503,
         'v0.31.1 1.9: Quick Connect blocks secondary IPv4 and IPv6 addresses of sensitive devices, allows non-sensitive, and fails closed on DB error');
+
+    // ── 35. v0.31.1 PR #36 item 2 & 3: empty/whitespace approvals file, damaged file in ticket()/ApprovalController::index(), read-only consume 503 ──
+    $emptyApFile = $tmpBase.'/approvals-empty.json';
+    file_put_contents($emptyApFile, '');
+    $emptyApStore = new \LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore($emptyApFile);
+    $emptyOk = $emptyApStore->listAll() === [];
+    file_put_contents($emptyApFile, "\n  \t\n");
+    $wsOk = $emptyApStore->listAll() === [];
+    $savedAfterEmpty = $emptyApStore->createRequest(1, 'sw1', 10, 'alice', 'CHG-301');
+    file_put_contents($emptyApFile, '{bad');
+    $badThrew = false;
+    try {
+        $emptyApStore->listAll();
+    } catch (\RuntimeException) {
+        $badThrew = true;
+    }
+    itOk($emptyOk && $wsOk && ! empty($savedAfterEmpty['id']) && $badThrew && file_get_contents($emptyApFile) === '{bad',
+        'v0.31.1 PR #36 item 2: ChangeApprovalStore treats 0-byte and whitespace-only files as empty and still refuses "{bad"');
+
+    // Real controller checks with damaged file and read-only file.
+    $oldApFile = $GLOBALS['wssh_cfg']['webssh.approvals_file'] ?? '';
+    $oldReq2p = $GLOBALS['wssh_cfg']['webssh.require_second_person'] ?? false;
+    $oldAllowBg = $GLOBALS['wssh_cfg']['webssh.allow_break_glass'] ?? true;
+    $GLOBALS['wssh_cfg']['webssh.require_second_person'] = true;
+    $GLOBALS['wssh_cfg']['webssh.allow_break_glass'] = false;
+
+    $badApFile = $tmpBase.'/approvals-ctrl-bad.json';
+    file_put_contents($badApFile, '{bad');
+    $badStore311 = new \LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore($badApFile);
+    $GLOBALS['wssh_cfg']['webssh.approvals_file'] = $badApFile;
+    $GLOBALS['wssh_app'][ChangeApprovalStore::class] = $badStore311;
+    $rTicketBadCheck = callCtrl(fn () => $devCtrl->ticket($sensitiveDev, new Request($operator, [
+        'reason' => 'CHG-400', 'approval_id' => '0123456789abcdef',
+    ]), $resolver));
+    $rTicketBadCreate = callCtrl(fn () => $devCtrl->ticket($sensitiveDev, new Request($operator, [
+        'reason' => 'CHG-401',
+    ]), $resolver));
+    $apCtrl311 = new \LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshApprovalController();
+    $apIdxBad = $apCtrl311->index(new Request($admin), $badStore311);
+    itOk($rTicketBadCheck['status'] === 503
+        && ($rTicketBadCheck['payload']['error'] ?? '') === \LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore::STORAGE_ERROR_MESSAGE
+        && $rTicketBadCreate['status'] === 503
+        && ($rTicketBadCreate['payload']['error'] ?? '') === \LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore::STORAGE_ERROR_MESSAGE
+        && is_array($apIdxBad)
+        && ($apIdxBad['data']['requests'] ?? null) === []
+        && ($apIdxBad['data']['storageError'] ?? '') === \LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore::STORAGE_ERROR_MESSAGE,
+        'v0.31.1 PR #36 item 3: ticket() returns 503 on damaged approvals file (check & create) and Approvals page shows storageError with empty list');
+
+    $roApDir2 = $tmpBase.'/approvals-ctrl-ro';
+    @mkdir($roApDir2, 0755, true);
+    $roApFile2 = $roApDir2.'/approvals.json';
+    $roStore2 = new \LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore($roApFile2);
+    $roReq2 = $roStore2->createRequest(20, 'core-rtr01', 2, 'netop', 'CHG-500');
+    $roStore2->decide($roReq2['id'], 1, 'netadmin', true);
+    $GLOBALS['wssh_cfg']['webssh.approvals_file'] = $roApFile2;
+    $GLOBALS['wssh_app'][ChangeApprovalStore::class] = $roStore2;
+    chmod($roApDir2, 0555);
+    $rTicketRoConsume = callCtrl(fn () => $devCtrl->ticket($sensitiveDev, new Request($operator, [
+        'reason' => 'CHG-500', 'approval_id' => $roReq2['id'],
+    ]), $resolver));
+    chmod($roApDir2, 0755);
+    $GLOBALS['wssh_app'][ChangeApprovalStore::class] = $approvalStore;
+    $GLOBALS['wssh_cfg']['webssh.approvals_file'] = $oldApFile;
+    $GLOBALS['wssh_cfg']['webssh.require_second_person'] = $oldReq2p;
+    $GLOBALS['wssh_cfg']['webssh.allow_break_glass'] = $oldAllowBg;
+    itOk($rTicketRoConsume['status'] === 503
+        && ($rTicketRoConsume['payload']['error'] ?? '') === \LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore::STORAGE_ERROR_MESSAGE,
+        'v0.31.1 PR #36 item 3: ticket() returns 503 STORAGE_ERROR_MESSAGE (not "already used") when consume hits read-only storage');
 
     // Cleanup temp directory.
     foreach (glob($tmpBase.'/*/*') ?: [] as $f) { @unlink($f); }

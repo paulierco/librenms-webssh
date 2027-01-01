@@ -279,13 +279,23 @@ final class ChangeApprovalStore
     /** Atomically validate (including reason binding) and consume an approved request once (when single-use is enabled). */
     public function consumeIfApproved(?string $approvalId, int $deviceId, int $requesterUid, ?bool $singleUse = null, ?string $reason = null): bool
     {
+        return $this->consumeForTicket($approvalId, $deviceId, $requesterUid, $singleUse, $reason) === 'ok';
+    }
+
+    /**
+     * Atomically validate and consume an approval, distinguishing invalid/used approvals from storage errors.
+     *
+     * @return 'ok'|'invalid'|'storage_error'
+     */
+    public function consumeForTicket(?string $approvalId, int $deviceId, int $requesterUid, ?bool $singleUse = null, ?string $reason = null): string
+    {
         if ($approvalId === null || $approvalId === '' || ! preg_match('/\A[a-f0-9]{16}\z/', $approvalId)) {
-            return false;
+            return 'invalid';
         }
         $oneShot = $singleUse ?? (bool) config('webssh.approval_single_use', true);
 
         try {
-            return $this->withLock(function () use ($approvalId, $deviceId, $requesterUid, $oneShot, $reason): bool {
+            return $this->withLock(function () use ($approvalId, $deviceId, $requesterUid, $oneShot, $reason): string {
                 $all = $this->loadUnsafe();
                 $now = time();
                 foreach ($all as &$item) {
@@ -299,7 +309,7 @@ final class ChangeApprovalStore
                         || (int) ($item['expires_at'] ?? 0) < $now
                         || ($reason !== null && strtolower(trim((string) ($item['reason'] ?? ''))) !== strtolower(trim($reason)))
                     ) {
-                        return false;
+                        return 'invalid';
                     }
                     if ($oneShot) {
                         $item['status'] = 'used';
@@ -307,15 +317,15 @@ final class ChangeApprovalStore
                         $this->saveUnsafe($all);
                     }
 
-                    return true;
+                    return 'ok';
                 }
 
-                return false;
+                return 'invalid';
             });
         } catch (Throwable $e) {
             self::logStorageError('consume', $this->path(), $e);
 
-            return false;
+            return 'storage_error';
         }
     }
 
@@ -336,6 +346,10 @@ final class ChangeApprovalStore
         if ($raw === false) {
             self::logStorageError('read', $p, new RuntimeException('Unable to read approvals file.'));
             throw new RuntimeException(self::STORAGE_ERROR_MESSAGE);
+        }
+        // Treat a 0-byte or whitespace-only file (e.g. left by the pre-v0.31.1 UTF-8 bug) as an empty list.
+        if (trim($raw) === '') {
+            return [];
         }
         $decoded = json_decode($raw, true);
         if (json_last_error() !== JSON_ERROR_NONE || ! is_array($decoded)) {

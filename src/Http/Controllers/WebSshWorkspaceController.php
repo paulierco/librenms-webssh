@@ -246,6 +246,22 @@ final class WebSshWorkspaceController
         $librenmsUser = (string) ($user?->username ?? '');
         $jumpHosts = $jumps->allForUser($user);
 
+        // Count all non-disabled devices in the group that this user may view (without the 100-row UI cap).
+        $totalQuery = $grp->devices()->where('devices.disabled', 0);
+        if ($user !== null && ! AccessGuard::isAdmin($user) && method_exists(Device::class, 'scopeHasAccess')) {
+            $totalQuery->hasAccess($user);
+            $totalAccessible = (int) $totalQuery->count();
+        } elseif ($user !== null && ! AccessGuard::isAdmin($user)) {
+            $totalAccessible = 0;
+            foreach ($totalQuery->select(['devices.device_id'])->get() as $d) {
+                if (Gate::allows('view', $d)) {
+                    $totalAccessible++;
+                }
+            }
+        } else {
+            $totalAccessible = (int) $totalQuery->count();
+        }
+
         // Qualify devices.* columns because device_group_device also has device_id.
         $models = $grp->devices()
             ->with('location')
@@ -275,7 +291,7 @@ final class WebSshWorkspaceController
             }
         }
 
-        return response()->json(['devices' => $out]);
+        return response()->json(['devices' => $out, 'total' => $totalAccessible]);
     }
 
     /** Pin or unpin a device in the current user's Favorites sidebar. */

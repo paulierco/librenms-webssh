@@ -407,5 +407,15 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
     }
   }
 
-  return { start, get, cancel, shutdown, count: () => jobs.size };
+  function activeCount() {
+    let active = 0;
+    for (const job of jobs.values()) {
+      for (const entry of job.targetEntries || []) {
+        if (entry.state === 'running') active += 1;
+      }
+    }
+    return active;
+  }
+
+  return { start, get, cancel, shutdown, activeCount, count: () => jobs.size };
 }

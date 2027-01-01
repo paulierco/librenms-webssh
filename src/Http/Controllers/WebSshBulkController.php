@@ -237,7 +237,7 @@ final class WebSshBulkController
             $devId = (int) $dev->device_id;
             $seenIds[$devId] = true;
             if (! Gate::allows('view', $dev)) {
-                $skipped[] = ['device_id' => $devId, 'hostname' => '', 'reason' => 'not permitted'];
+                $skipped[] = ['device_id' => $devId, 'hostname' => '', 'reason' => 'not available'];
                 continue;
             }
             if (! empty($dev->disabled)) {
@@ -269,7 +269,7 @@ final class WebSshBulkController
         }
         foreach ($deviceIds as $reqId) {
             if (! isset($seenIds[$reqId])) {
-                $skipped[] = ['device_id' => $reqId, 'hostname' => '', 'reason' => 'not found'];
+                $skipped[] = ['device_id' => $reqId, 'hostname' => '', 'reason' => 'not available'];
             }
         }
 
@@ -311,7 +311,10 @@ final class WebSshBulkController
         }
 
         if ($targets === []) {
-            return response()->json(['error' => 'No accessible resolvable devices selected.'], 422);
+            return response()->json([
+                'error' => 'No accessible resolvable devices selected.',
+                'skipped' => $skipped,
+            ], 422);
         }
 
         // Notify once per sensitive device ONLY after ALL validation has passed.

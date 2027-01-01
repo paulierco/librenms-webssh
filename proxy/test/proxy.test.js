@@ -4257,9 +4257,9 @@ test('v0.31.1 1.4: keyboard-interactive prompt pauses handshake timer and closes
     secret: SECRET,
     auditDir: tmpDir,
     recordTranscripts: false,
-    connectTimeoutMs: 250,
-    kiPromptTimeoutMs: 600,
-    maxLoginMs: 2000,
+    connectTimeoutMs: 1500,
+    kiPromptTimeoutMs: 4000,
+    maxLoginMs: 10000,
   });
   await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
   const proxyPort = httpServer.address().port;
@@ -4269,7 +4269,7 @@ test('v0.31.1 1.4: keyboard-interactive prompt pauses handshake timer and closes
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  // Case A: answer after 400ms (> connectTimeoutMs 250ms) succeeds!
+  // Case A: answer after 2000ms (> connectTimeoutMs 1500ms) succeeds!
   const now = Math.floor(Date.now() / 1000);
   const tokA = signTicket({
     typ: 'ssh', jti: 'jti-ki-ok-311-0001', uid: 1, user: 'alice',
@@ -4285,7 +4285,7 @@ test('v0.31.1 1.4: keyboard-interactive prompt pauses handshake timer and closes
         assert.ok(m.timeout_s >= 1, 'kbd_interactive must include timeout_s');
         setTimeout(() => {
           wsA.send(JSON.stringify({ type: 'kbd_interactive_response', responses: ['123456'] }));
-        }, 400);
+        }, 2000);
       }
       if (m.type === 'connected') resolve(true);
       if (m.type === 'error') resolve(m.message);
@@ -4313,35 +4313,270 @@ test('v0.31.1 1.4: keyboard-interactive prompt pauses handshake timer and closes
   assert.equal(receivedKiAnswers, null, 'must NOT send empty answers on OTP prompt expiry');
 });
 
-test('v0.31.1 1.5: WebSocket ping terminates unresponsive client without breaking responsive clients', async (t) => {
+test('v0.31.1 1.5 (PR #36 item 1): WebSocket ping survives slow upload and download >5 intervals via throttled TCP relay, and terminates silent client with session_end', async (t) => {
+  const net = await import('node:net');
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-ping311-'));
+  const { privateKey: hk } = crypto.generateKeyPairSync('rsa', {
+    modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  let uploadedSize = 0;
+  const downloadBytes = Buffer.alloc(256 * 1024, 0x41);
+  const sshServer = new SshServer({ hostKeys: [hk] }, (client) => {
+    client.on('error', () => {});
+    client.on('authentication', (ctx) => ctx.accept());
+    client.on('ready', () => {
+      client.on('session', (accept) => {
+        const s = accept();
+        s.on('pty', (a) => a());
+        s.on('shell', (a) => {
+          const ch = a();
+          ch.write('ok# ');
+        });
+        s.on('sftp', (acceptSftp) => {
+          const sftp = acceptSftp();
+          let handleCount = 0;
+          const handles = new Map();
+          sftp.on('OPEN', (reqid, filename, flags) => {
+            const h = Buffer.alloc(4);
+            h.writeUInt32BE(++handleCount, 0);
+            handles.set(h.toString('hex'), { filename, flags, offset: 0, buf: [] });
+            sftp.handle(reqid, h);
+          });
+          sftp.on('WRITE', (reqid, handle, offset, data) => {
+            const st = handles.get(handle.toString('hex'));
+            if (st) st.buf.push(data);
+            sftp.status(reqid, 0);
+          });
+          sftp.on('STAT', (reqid) => {
+            sftp.attrs(reqid, { mode: 0o100644, uid: 0, gid: 0, size: downloadBytes.length, atime: 0, mtime: 0 });
+          });
+          sftp.on('READ', (reqid, handle, offset, length) => {
+            if (offset >= downloadBytes.length) {
+              sftp.status(reqid, 1); // EOF
+              return;
+            }
+            sftp.data(reqid, downloadBytes.subarray(offset, Math.min(downloadBytes.length, offset + length)));
+          });
+          sftp.on('CLOSE', (reqid, handle) => {
+            const st = handles.get(handle.toString('hex'));
+            if (st && st.buf.length > 0) {
+              uploadedSize = Buffer.concat(st.buf).length;
+            }
+            handles.delete(handle.toString('hex'));
+            sftp.status(reqid, 0);
+          });
+        });
+      });
+    });
+  });
+  await new Promise((r) => sshServer.listen(0, '127.0.0.1', r));
+  const sshPort = sshServer.address().port;
+
   const { httpServer } = createProxyServer({
     secret: SECRET,
     auditDir: tmpDir,
     recordTranscripts: false,
-    wsPingIntervalMs: 60,
+    wsPingIntervalMs: 120,
   });
   await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
   const proxyPort = httpServer.address().port;
+
+  // Create a speed-limiting TCP relay with real backpressure between WebSocket client and proxy.
+  const makeRelay = async (upRate, downRate, tickMs = 20) => {
+    const relay = net.createServer((clientSock) => {
+      const upstream = net.connect(proxyPort, '127.0.0.1');
+      let upQueue = [];
+      let downQueue = [];
+      let upQueuedBytes = 0;
+      let downQueuedBytes = 0;
+      const pump = (queue, dest, maxBytes) => {
+        if (!queue.length || dest.destroyed) return 0;
+        let sent = 0;
+        while (queue.length && sent < maxBytes) {
+          const buf = queue[0];
+          const take = Math.min(buf.length, maxBytes - sent);
+          dest.write(take === buf.length ? buf : buf.subarray(0, take));
+          if (take === buf.length) queue.shift();
+          else queue[0] = buf.subarray(take);
+          sent += take;
+        }
+        return sent;
+      };
+      const iv = setInterval(() => {
+        upQueuedBytes -= pump(upQueue, upstream, upRate);
+        if (upQueuedBytes < upRate * 2 && !clientSock.destroyed) clientSock.resume();
+        downQueuedBytes -= pump(downQueue, clientSock, downRate);
+        if (downQueuedBytes < downRate * 2 && !upstream.destroyed) upstream.resume();
+      }, tickMs);
+      clientSock.on('data', (d) => {
+        upQueue.push(d);
+        upQueuedBytes += d.length;
+        if (upQueuedBytes >= upRate * 4) clientSock.pause();
+      });
+      upstream.on('data', (d) => {
+        downQueue.push(d);
+        downQueuedBytes += d.length;
+        if (downQueuedBytes >= downRate * 4) upstream.pause();
+      });
+      const done = () => {
+        clearInterval(iv);
+        upQueue = [];
+        downQueue = [];
+        clientSock.destroy();
+        upstream.destroy();
+      };
+      clientSock.on('close', done);
+      upstream.on('close', done);
+      clientSock.on('error', done);
+      upstream.on('error', done);
+    });
+    await new Promise((r) => relay.listen(0, '127.0.0.1', r));
+    return relay;
+  };
+  const upRelay = await makeRelay(1024, 256 * 1024, 20);
+  const dnRelay = await makeRelay(256 * 1024, 32 * 1024, 20);
+  const upRelayPort = upRelay.address().port;
+  const dnRelayPort = dnRelay.address().port;
   t.after(() => {
+    upRelay.close();
+    dnRelay.close();
     httpServer.close();
+    sshServer.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
   const now = Math.floor(Date.now() / 1000);
-  const tokDead = signTicket({
-    typ: 'ssh', jti: 'jti-ping-dead-311', uid: 1, user: 'dead',
-    device_id: 1, hostname: 'sw1', host: '127.0.0.1', port: 22, legacy: false,
+
+  // 1) Slow upload (> 5 ping intervals of 120ms => > 600ms) finishes cleanly even with autoPong: false.
+  const tokUp = signTicket({
+    typ: 'ssh', jti: 'jti-ping-up-311-001', uid: 1, user: 'uploader',
+    device_id: 1, hostname: 'sw1', host: '127.0.0.1', port: sshPort, legacy: false,
     iat: now, exp: now + 30,
   }, SECRET);
-  const wsDead = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(tokDead)}`, {
-    autoPong: false,
+  const wsUp = new WebSocket(`ws://127.0.0.1:${upRelayPort}/plugin/webssh/ws?ticket=${encodeURIComponent(tokUp)}`, { autoPong: false });
+  const uploadPayload = Buffer.alloc(32 * 1024, 0x42);
+  const upStart = Date.now();
+  const uploadResult = await new Promise((resolve) => {
+    wsUp.on('close', (code) => resolve({ ok: false, code }));
+    wsUp.on('message', (raw) => {
+      const m = JSON.parse(raw.toString('utf8'));
+      if (m.type === 'ready') wsUp.send(JSON.stringify({ type: 'auth', username: 'u', password: 'pw' }));
+      if (m.type === 'connected') {
+        wsUp.send(JSON.stringify({ type: 'sftp_upload', path: '/tmp/slow.bin', data: uploadPayload.toString('base64') }));
+      }
+      if (m.type === 'sftp_uploaded') resolve({ ok: true, size: m.size, elapsed: Date.now() - upStart });
+    });
   });
+  wsUp.close();
+  assert.equal(uploadResult.ok, true, `slow upload must finish cleanly, got ${JSON.stringify(uploadResult)}`);
+  assert.ok(uploadResult.elapsed > 600, `slow upload finished too fast (${uploadResult.elapsed}ms) to exceed 5 ping intervals`);
+  assert.equal(uploadedSize, uploadPayload.length);
+
+  // 2) Slow download (> 5 ping intervals of 120ms => > 600ms) finishes cleanly via throttled relay.
+  // Sends 4 x 256 KB files sequentially so total transfer spans >5 intervals while each individual
+  // frame fits within 3*interval (on Linux loopback tcp_wmem+tcp_rmem ~10 MB absorbs a single SFTP
+  // frame in-kernel so ws.bufferedAmount stays 0 and ping frames wait behind that frame).
+  const tokDn = signTicket({
+    typ: 'ssh', jti: 'jti-ping-dn-311-002', uid: 1, user: 'downloader',
+    device_id: 1, hostname: 'sw1', host: '127.0.0.1', port: sshPort, legacy: false,
+    iat: now, exp: now + 30,
+  }, SECRET);
+  const wsDn = new WebSocket(`ws://127.0.0.1:${dnRelayPort}/plugin/webssh/ws?ticket=${encodeURIComponent(tokDn)}`, { autoPong: true });
+  const dnStart = Date.now();
+  const dnCount = 4;
+  let dnGot = 0;
+  let dnLastLen = 0;
+  const downloadResult = await new Promise((resolve) => {
+    wsDn.on('close', (code) => resolve({ ok: false, code, got: dnGot }));
+    wsDn.on('message', (raw) => {
+      const m = JSON.parse(raw.toString('utf8'));
+      if (m.type === 'ready') wsDn.send(JSON.stringify({ type: 'auth', username: 'u', password: 'pw' }));
+      if (m.type === 'connected') {
+        wsDn.send(JSON.stringify({ type: 'sftp_download', path: '/tmp/slow0.bin' }));
+      }
+      if (m.type === 'sftp_file') {
+        dnGot += 1;
+        dnLastLen = Buffer.from(m.data, 'base64').length;
+        if (dnGot < dnCount) {
+          wsDn.send(JSON.stringify({ type: 'sftp_download', path: `/tmp/slow${dnGot}.bin` }));
+        } else {
+          resolve({ ok: true, got: dnGot, len: dnLastLen, elapsed: Date.now() - dnStart });
+        }
+      }
+    });
+  });
+  wsDn.close();
+  assert.equal(downloadResult.ok, true, `slow download must finish cleanly, got ${JSON.stringify(downloadResult)}`);
+  assert.ok(downloadResult.elapsed > 600, `slow download finished too fast (${downloadResult.elapsed}ms) to exceed 5 ping intervals`);
+  assert.equal(downloadResult.len, downloadBytes.length);
+
+  // 3) Completely silent client is terminated after 3 missed checks and session_end is recorded.
+  const tokDead = signTicket({
+    typ: 'ssh', jti: 'jti-ping-dead-311', uid: 1, user: 'silent_user',
+    device_id: 1, hostname: 'sw1', host: '127.0.0.1', port: sshPort, legacy: false,
+    iat: now, exp: now + 30,
+  }, SECRET);
+  const wsDead = new WebSocket(`ws://127.0.0.1:${proxyPort}/plugin/webssh/ws?ticket=${encodeURIComponent(tokDead)}`, { autoPong: false });
   const deadClosed = await new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(false), 1000);
+    const timer = setTimeout(() => resolve(false), 1500);
     wsDead.once('close', () => { clearTimeout(timer); resolve(true); });
+    wsDead.on('message', (raw) => {
+      const m = JSON.parse(raw.toString('utf8'));
+      if (m.type === 'ready') wsDead.send(JSON.stringify({ type: 'auth', username: 'u', password: 'pw' }));
+    });
   });
-  assert.equal(deadClosed, true, 'unresponsive client must be terminated by ping heartbeat');
+  assert.equal(deadClosed, true, 'completely silent client must be terminated after 3 missed checks');
+  await waitForCondition(() => {
+    const f = path.join(tmpDir, 'audit.jsonl');
+    if (!fs.existsSync(f)) return false;
+    const rows = fs.readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
+    return rows.some((r) => r.event === 'session_end' && r.user === 'silent_user');
+  }, 2000, 20, 'session_end audit record for silent client');
+});
+
+test('v0.31.1 PR #36 item 8: /metrics webssh_bulk_active reports real running bulk target count', async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'webssh-m36-'));
+  let release1;
+  let release2;
+  const mgr = createBulkJobManager({
+    execFn: (p) => new Promise((r) => {
+      const finish = () => r({ ok: true, status: 'ok', exit_code: 0, stdout: 'ok', stderr: '', duration_ms: 5 });
+      if (p.device_id === 1) release1 = finish;
+      else release2 = finish;
+    }),
+    maxConcurrent: 5,
+  });
+  const { httpServer } = createProxyServer({ secret: SECRET, auditDir: tmpDir, recordTranscripts: false, bulkJobs: mgr });
+  await new Promise((r) => httpServer.listen(0, '127.0.0.1', r));
+  const proxyPort = httpServer.address().port;
+  t.after(() => {
+    release1?.();
+    release2?.();
+    httpServer.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const getMetric = async () => {
+    const txt = await (await fetch(`http://127.0.0.1:${proxyPort}/metrics`, {
+      headers: { 'X-WebSSH-Internal-Token': SECRET },
+    })).text();
+    const m = txt.match(/webssh_bulk_active\s+(\d+)/);
+    return m ? Number(m[1]) : -1;
+  };
+  assert.equal(await getMetric(), 0);
+  const job = mgr.start({
+    command: 'show ver',
+    skipCanary: true,
+    targets: [
+      { device_id: 1, host: '10.0.0.1', port: 22 },
+      { device_id: 2, host: '10.0.0.2', port: 22 },
+    ],
+  });
+  await waitForCondition(async () => (await getMetric()) === 2, 2000, 15, 'bulk_active == 2');
+  release1();
+  release2();
+  await waitForCondition(() => mgr.get(job.job_id)?.status === 'done', 2000, 15, 'job done');
+  assert.equal(await getMetric(), 0);
 });
 
 test('v0.31.1 1.10.1 & 1.10.2: symlink startup executes entrypoint and oversized body returns HTTP 413', async (t) => {

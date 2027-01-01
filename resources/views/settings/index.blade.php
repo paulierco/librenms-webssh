@@ -9,6 +9,7 @@
     @if(!empty($isAdmin))
         @include('webssh::partials.proxy-warning')
     @endif
+    <div id="wssh-settings-notice" class="alert alert-warning" role="status" hidden style="margin-bottom:12px"></div>
     <div class="wssh-card">
         <div class="wssh-head">
             <h3><i class="fa fa-sliders wssh-head-icon" aria-hidden="true"></i>WebSSH — My Settings</h3>
@@ -452,6 +453,25 @@
         return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     }
 
+    const noticeEl = document.getElementById('wssh-settings-notice');
+    function showNotice(text) {
+        if (!noticeEl || !text) return;
+        noticeEl.textContent = text;
+        noticeEl.hidden = false;
+    }
+    try {
+        const savedNotice = window.sessionStorage.getItem('wssh_settings_notice');
+        if (savedNotice) {
+            window.sessionStorage.removeItem('wssh_settings_notice');
+            showNotice(savedNotice);
+        }
+    } catch (_) {}
+    function skippedJumpMessage(prefix, skipped) {
+        const n = Number(skipped || 0);
+        if (n <= 0) return '';
+        return prefix + ' ' + n + ' jump ' + (n === 1 ? 'host was' : 'hosts were') + ' skipped because their details are not valid.';
+    }
+
     document.getElementById('wssh-prefs-form')?.addEventListener('submit', async (e) => {
         e.preventDefault();
         const msgEl = document.getElementById('wssh-prefs-msg');
@@ -749,8 +769,13 @@
             });
             const data = await resp.json();
             if (!resp.ok || !data.ok) throw new Error(data.error || 'Import failed');
-            msgEl.className = 'text-success';
-            msgEl.textContent = 'Imported! Reloading…';
+            const skipMsg = skippedJumpMessage('Imported.', data.skipped_jump_hosts);
+            if (skipMsg) {
+                try { window.sessionStorage.setItem('wssh_settings_notice', skipMsg); } catch (_) {}
+                showNotice(skipMsg);
+            }
+            msgEl.className = skipMsg ? 'text-warning' : 'text-success';
+            msgEl.textContent = skipMsg ? (skipMsg + ' Reloading…') : 'Imported! Reloading…';
             setTimeout(() => window.location.reload(), 600);
         } catch (err) {
             msgEl.className = 'text-danger';
@@ -800,6 +825,11 @@
                 });
                 const data = await resp.json();
                 if (!resp.ok || !data.ok) throw new Error(data.error || 'Apply failed');
+                const skipMsg = skippedJumpMessage('Template applied.', data.counts?.skipped_jump_hosts);
+                if (skipMsg) {
+                    try { window.sessionStorage.setItem('wssh_settings_notice', skipMsg); } catch (_) {}
+                    showNotice(skipMsg);
+                }
                 window.location.reload();
             } catch (err) {
                 applyBtn.disabled = false;
