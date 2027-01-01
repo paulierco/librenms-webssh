@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.35.0
+
+- Replaced the device tab connection bar with a centered sign-in card inside the empty terminal.
+- Put port, jump host, reason, and older encryption under an expandable section that opens when needed.
+- Added inline errors and an inline one-time code prompt inside the sign-in card.
+- Never keep or refill passwords, keys, or passphrases after a disconnect or error.
+- Simplified Session History to five columns with local times (UTC on hover) and a one-row filter bar.
+- Clicking a history row now opens a details panel with Replay, Read, Download, and a combined timeline from the database and log files.
+- Linking directly to an open session in Session History now works on reload, and unknown IDs show a short message.
+
 ## v0.34.0
 
 - Added one shared menu across all WebSSH pages, with waiting approvals count for admins.

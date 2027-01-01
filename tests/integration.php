@@ -412,6 +412,7 @@ namespace LibreNMS\Plugins\WebSsh\Models {
                 private array $rows;
                 /** @param list<array<string, mixed>> $rows */
                 public function __construct(array $rows) { $this->rows = $rows; }
+                public function orderBy(string $col, string $dir = 'asc'): self { return $this; }
                 public function orderByDesc(string $col): self { return $this; }
                 public function where(mixed ...$args): self
                 {
@@ -421,6 +422,17 @@ namespace LibreNMS\Plugins\WebSsh\Models {
                         $this->rows = array_values(array_filter(
                             $this->rows,
                             static fn (array $r): bool => ($r[$col] ?? null) === $val
+                        ));
+                    } elseif (count($args) === 3 && is_string($args[0]) && strtolower((string) $args[1]) === 'like') {
+                        $col = $args[0];
+                        $needle = trim((string) $args[2], '%');
+                        $this->rows = array_values(array_filter(
+                            $this->rows,
+                            static function (array $r) use ($col, $needle): bool {
+                                $hay = $col === 'payload' ? (json_encode($r) ?: '') : (string) ($r[$col] ?? '');
+
+                                return $needle === '' || str_contains($hay, $needle);
+                            }
                         ));
                     }
 
@@ -2380,6 +2392,146 @@ namespace {
     $showRedacted = $condPos && $evalNotRedacted(['redacted' => true, 'has_transcript' => true, 'has_cast' => true]);
     itOk($condPos && ! $showNoRec && $showLogOnly && $showCastOnly && ! $showRedacted,
         'v0.33.0 PR #42 item 4: "Not redacted" badge shows only when redacted===false and a recording exists');
+
+    // ── 27. v0.35.0: Session details endpoint permissions, combined DB+file timeline, and sensitive field stripping ──
+    $v350Dir = $tmpBase.'/v350-audit';
+    @mkdir($v350Dir.'/transcripts', 0750, true);
+    $v350Sid = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0035';
+    $v350Aid = '11223344556677889900aabbccddeeff';
+    file_put_contents($v350Dir.'/transcripts/'.$v350Sid.'.log', "sw# show version\n");
+    file_put_contents($v350Dir.'/transcripts/'.$v350Sid.'.cast', "{\"version\":2,\"width\":80,\"height\":24}\n[0.1,\"o\",\"sw# \"]\n");
+
+    $v350Start = [
+        'event' => 'session_start',
+        'event_id' => 'evt-v350-start',
+        'session_id' => $v350Sid,
+        'uid' => 42,
+        'user' => 'alice',
+        'ssh_user' => 'netops',
+        'device_id' => 10,
+        'hostname' => 'core-01.example',
+        'host' => '10.0.0.10',
+        'port' => 22,
+        'auth_method' => 'password',
+        'approval_id' => $v350Aid,
+        'started_at' => '2026-10-01T10:00:05Z',
+        'at' => '2026-10-01T10:00:05Z',
+        'password' => 'MUST-NOT-LEAK',
+    ];
+    $v350End = [
+        'event' => 'session_end',
+        'event_id' => 'evt-v350-end',
+        'session_id' => $v350Sid,
+        'uid' => 42,
+        'user' => 'alice',
+        'ssh_user' => 'netops',
+        'device_id' => 10,
+        'hostname' => 'core-01.example',
+        'host' => '10.0.0.10',
+        'port' => 22,
+        'auth_method' => 'password',
+        'approval_id' => $v350Aid,
+        'started_at' => '2026-10-01T10:00:05Z',
+        'ended_at' => '2026-10-01T10:05:00Z',
+        'duration_s' => 295,
+        'status' => 'client_closed',
+        'has_transcript' => true,
+        'has_cast' => true,
+        'redacted' => true,
+        'input' => 'secret typed input',
+    ];
+    $v350ApprovalReq = [
+        'event' => 'approval_requested',
+        'event_id' => 'evt-v350-app-req',
+        'approval_id' => $v350Aid,
+        'user' => 'alice',
+        'reason' => 'CHG-350',
+        'at' => '2026-10-01T09:58:00Z',
+    ];
+    $v350ApprovalOk = [
+        'event' => 'approval_approved',
+        'event_id' => 'evt-v350-app-ok',
+        'approval_id' => $v350Aid,
+        'user' => 'alice',
+        'approver_user' => 'admin',
+        'at' => '2026-10-01T09:59:00Z',
+    ];
+    $v350Sftp = [
+        'event' => 'sftp_upload',
+        'event_id' => 'evt-v350-sftp',
+        'session_id' => $v350Sid,
+        'user' => 'alice',
+        'path' => '/tmp/cfg.txt',
+        'ok' => true,
+        'at' => '2026-10-01T10:02:00Z',
+    ];
+
+    // Write file-based events (session_end duplicated in DB & file; sftp only in file).
+    file_put_contents(
+        $v350Dir.'/audit.jsonl',
+        json_encode($v350Start)."\n".json_encode($v350Sftp)."\n".json_encode($v350End)."\n"
+    );
+    $v350Reader = new AuditLogReader($v350Dir);
+    $aliceOwner = new \App\Models\User(42, 'alice', false, ['operator']);
+    $aliceReused = new \App\Models\User(99, 'alice', false, ['operator']);
+    $bobOther = new \App\Models\User(77, 'bob', false, ['operator']);
+
+    $rDetAdmin = callCtrl(fn () => $auditCtrl->details($v350Sid, new Request($admin), $v350Reader));
+    $rDetOwner = callCtrl(fn () => $auditCtrl->details($v350Sid, new Request($aliceOwner), $v350Reader));
+    $rDetOther = callCtrl(fn () => $auditCtrl->details($v350Sid, new Request($bobOther), $v350Reader));
+    $rDetReused = callCtrl(fn () => $auditCtrl->details($v350Sid, new Request($aliceReused), $v350Reader));
+    $rDetMissing = callCtrl(fn () => $auditCtrl->details('ffffffff-ffff-4fff-8fff-ffffffffffff', new Request($admin), $v350Reader));
+    $rDetBad = callCtrl(fn () => $auditCtrl->details('not-a-uuid', new Request($admin), $v350Reader));
+
+    $detJson = $rDetOwner['payload'] ?? [];
+    $rawDet = json_encode($detJson) ?: '';
+    itOk($rDetAdmin['status'] === 200
+        && $rDetOwner['status'] === 200
+        && $rDetOther['status'] === 404
+        && $rDetReused['status'] === 404
+        && $rDetMissing['status'] === 404
+        && $rDetBad['status'] === 404
+        && $rDetOther['payload'] === $rDetMissing['payload']
+        && $rDetReused['payload'] === $rDetMissing['payload']
+        && ! str_contains($rawDet, 'MUST-NOT-LEAK')
+        && ! str_contains($rawDet, 'secret typed input')
+        && count($detJson['timeline'] ?? []) === 3
+        && ! empty($detJson['links']['cast'])
+        && ! empty($detJson['links']['transcript'])
+        && ! empty($detJson['links']['download']),
+        'v0.35.0 details() enforces identical 404 for missing/forbidden/reused-username and strips sensitive keys');
+
+    // Also test DB + file merge with duplicate session_end and linked approval events via default auditDir.
+    $oldAuditDir350 = $GLOBALS['wssh_cfg']['webssh.audit_dir'] ?? null;
+    $oldDbRows350 = $GLOBALS['wssh_db_audit_rows'] ?? [];
+    $oldTables350 = $GLOBALS['wssh_tables']['webssh_audit_events'] ?? false;
+    $GLOBALS['wssh_cfg']['webssh.audit_dir'] = $v350Dir;
+    $GLOBALS['wssh_db_audit_rows'] = [$v350ApprovalReq, $v350ApprovalOk, $v350End];
+    $GLOBALS['wssh_tables']['webssh_audit_events'] = true;
+    \LibreNMS\Plugins\WebSsh\Services\AuditDbStore::resetCache();
+
+    $rDetCombined = callCtrl(fn () => $auditCtrl->details($v350Sid, new Request($admin), new AuditLogReader()));
+    $combEvents = array_map(static fn (array $e): string => (string) ($e['event'] ?? ''), $rDetCombined['payload']['timeline'] ?? []);
+    itOk($rDetCombined['status'] === 200
+        && $combEvents === ['approval_requested', 'approval_approved', 'session_start', 'sftp_upload', 'session_end'],
+        'v0.35.0 details() merges DB + file timeline chronologically with linked approvals and zero duplicates');
+
+    // Also test when session events are ONLY in audit.jsonl and approval events are ONLY in DB.
+    $GLOBALS['wssh_db_audit_rows'] = [$v350ApprovalReq, $v350ApprovalOk];
+    $rDetSplit = callCtrl(fn () => $auditCtrl->details($v350Sid, new Request($admin), new AuditLogReader()));
+    $splitEvents = array_map(static fn (array $e): string => (string) ($e['event'] ?? ''), $rDetSplit['payload']['timeline'] ?? []);
+    itOk($rDetSplit['status'] === 200
+        && $splitEvents === ['approval_requested', 'approval_approved', 'session_start', 'sftp_upload', 'session_end'],
+        'v0.35.0 details() pulls linked DB approval events even when session records live only in audit.jsonl');
+
+    $GLOBALS['wssh_db_audit_rows'] = $oldDbRows350;
+    $GLOBALS['wssh_tables']['webssh_audit_events'] = $oldTables350;
+    \LibreNMS\Plugins\WebSsh\Services\AuditDbStore::resetCache();
+    if ($oldAuditDir350 === null) {
+        unset($GLOBALS['wssh_cfg']['webssh.audit_dir']);
+    } else {
+        $GLOBALS['wssh_cfg']['webssh.audit_dir'] = $oldAuditDir350;
+    }
 
     if ($oldRedFile === null) {
         unset($GLOBALS['wssh_cfg']['webssh.redaction_policy_file']);

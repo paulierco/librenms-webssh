@@ -42,7 +42,12 @@
     <div class="col-md-12">
         @include('webssh::partials.styles')
         <style>
-            .wssh-term-shell { border:1px solid #2b3240; border-radius:8px; overflow:hidden; background:#151921; }
+            .wssh-term-shell { border:1px solid #2b3240; border-radius:8px; overflow:hidden; background:#151921; position:relative; }
+            .wssh-term-stage { position:relative; min-height:540px; background:#151921; }
+            .wssh-term-shell.is-connected .wssh-term-stage { min-height:575px; }
+            .wssh-term-shell.is-fullscreen .wssh-term-stage { flex:1; min-height:0; display:flex; flex-direction:column; }
+            .wssh-adv-details .wssh-adv-caret { display:inline-block; transition:transform .15s ease; margin-right:4px; font-size:10px; }
+            .wssh-adv-details[open] .wssh-adv-caret { transform:rotate(90deg); }
             .wssh-term-shell.is-fullscreen { position:fixed; inset:0; z-index:99999; border:0; border-radius:0; display:flex; flex-direction:column; box-shadow:none; }
             .wssh-term-bar { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; padding:7px 12px; background:#1e2430; border-bottom:1px solid #2b3240; color:#c8d3e3; font-size:12px; }
             .wssh-term-bar-actions { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
@@ -135,173 +140,11 @@
                                         <label style="display:inline-flex;align-items:center;gap:6px;margin-top:6px;font-weight:600;cursor:pointer">
                                             <input type="checkbox" id="wssh-notes-ack"> I have read the device notes above and want to connect
                                         </label>
+                                        <div class="wssh-field-err" id="wssh-err-notes" role="alert" aria-live="assertive" hidden></div>
                                     @endif
                                 @endif
                             </div>
                         @endif
-                        <form id="wssh-connect-form" autocomplete="off">
-                            <div class="wssh-connect-bar">
-                                <div>
-                                    <label for="wssh-auth-mode">Auth</label>
-                                    <select id="wssh-auth-mode" class="form-control input-sm">
-                                        <option value="password" selected>Password</option>
-                                        @if($allowSavedKeys)
-                                            <option value="saved_key">Saved SSH Key</option>
-                                        @endif
-                                        <option value="key">SSH Private Key (paste)</option>
-                                    </select>
-                                </div>
-                                <div>
-                                    <label for="wssh-user">SSH Username</label>
-                                    <input id="wssh-user" type="text" class="form-control input-sm" value="{{ $defaultUser }}" placeholder="admin" maxlength="128" required style="width:160px">
-                                </div>
-                                <div data-wssh-pw-wrap>
-                                    <label for="wssh-pass">Password</label>
-                                    <input id="wssh-pass" type="password" class="form-control input-sm" placeholder="Session password" autocomplete="current-password" style="width:180px">
-                                </div>
-                                @if($allowSavedKeys)
-                                    <div data-wssh-saved-key-wrap hidden>
-                                        <label for="wssh-saved-key">Saved key</label>
-                                        <select id="wssh-saved-key" class="form-control input-sm" style="min-width:170px">
-                                            <option value="">Select saved key…</option>
-                                            @foreach($savedKeys as $sk)
-                                                <option value="{{ $sk['id'] }}">{{ $sk['name'] }} ({{ $sk['fingerprint'] }})</option>
-                                            @endforeach
-                                        </select>
-                                    </div>
-                                    <div data-wssh-saved-pass-wrap hidden>
-                                        <label for="wssh-saved-passphrase">Key passphrase (if any)</label>
-                                        <input id="wssh-saved-passphrase" type="password" class="form-control input-sm" placeholder="Optional" style="width:140px">
-                                    </div>
-                                @endif
-                                <div>
-                                    <label for="wssh-port">Port</label>
-                                    <input id="wssh-port" type="number" class="form-control input-sm" min="1" max="65535" value="{{ $target['port'] }}" style="width:80px">
-                                </div>
-                                @if(count($jumpHosts) > 0 || $allowUserJumps)
-                                    <div>
-                                        <label for="wssh-jump">Jump host</label>
-                                        <select id="wssh-jump" class="form-control input-sm" style="min-width:155px">
-                                            <option value="">Direct (no jump)</option>
-                                            @foreach($jumpHosts as $jh)
-                                                <option value="{{ $jh['id'] }}" data-default-user="{{ $jh['username'] ?? '' }}" data-saved-key="{{ $jh['saved_key_id'] ?? '' }}" @selected($defaultJump === $jh['id'])>
-                                                    {{ $jh['name'] }} ({{ $jh['host'] }}:{{ $jh['port'] }})
-                                                </option>
-                                            @endforeach
-                                        </select>
-                                    </div>
-                                @endif
-                                <div>
-                                    <label for="wssh-reason">Reason / Ticket {{ $isSensitiveDevice ? '(required)' : '(optional)' }}</label>
-                                    <input id="wssh-reason" type="text" class="form-control input-sm" maxlength="120" placeholder="{{ $isSensitiveDevice ? 'Matches '.$sensitiveReasonPattern : 'e.g. CHG-1245' }}" style="width:155px">
-                                    <small id="wssh-reason-hint" class="text-warning" style="display:{{ $isSensitiveDevice ? 'block' : 'none' }};font-size:10px">Required pattern: <code>{{ $sensitiveReasonPattern }}</code></small>
-                                </div>
-                                @if($canBreakGlass)
-                                    <div id="wssh-break-glass-wrap" style="display:{{ $isSensitiveDevice ? 'flex' : 'none' }};align-items:flex-end;gap:6px">
-                                        <label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;margin:0 0 6px;color:#c9302c;cursor:pointer" title="Emergency bypass (logged and notifies admins)">
-                                            <input id="wssh-break-glass" type="checkbox" style="margin:0"> Break-glass
-                                        </label>
-                                        <input id="wssh-break-glass-reason" type="text" class="form-control input-sm" maxlength="100" placeholder="Emergency justification" style="width:165px;display:none">
-                                    </div>
-                                @endif
-                                @if($allowLegacy)
-                                    <div class="checkbox" style="margin-bottom:5px">
-                                        <label style="display:inline;font-size:12px" title="Enable legacy SSH KEX/ciphers for older network switches">
-                                            <input id="wssh-legacy" type="checkbox" @checked(!empty($target['legacy']))> Legacy switch crypto
-                                        </label>
-                                    </div>
-                                @endif
-                                <div>
-                                    <button type="submit" id="wssh-btn-connect" class="btn btn-primary btn-sm"><i class="fa fa-plug"></i> Connect</button>
-                                    <button type="button" id="wssh-btn-disconnect" class="btn btn-danger btn-sm" hidden><i class="fa fa-power-off"></i> Disconnect</button>
-                                </div>
-                            </div>
-                            <div class="wssh-key-box" data-wssh-jump-auth-wrap @if($defaultJump === '') hidden @endif>
-                                <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px">
-                                    <strong style="font-size:12px"><i class="fa fa-random"></i> Jump host authentication</strong>
-                                    <label style="font-size:12px;margin:0;font-weight:normal;cursor:pointer">
-                                        <input id="wssh-jump-same" type="checkbox" checked> Reuse target credentials for jump host
-                                    </label>
-                                </div>
-                                <div data-wssh-jump-creds hidden style="margin-top:8px">
-                                    <div class="wssh-connect-bar" style="margin-bottom:6px">
-                                        <div>
-                                            <label for="wssh-jump-auth-mode">Jump Auth</label>
-                                            <select id="wssh-jump-auth-mode" class="form-control input-sm">
-                                                <option value="password" selected>Password</option>
-                                                @if($allowSavedKeys)
-                                                    <option value="saved_key">Saved SSH Key</option>
-                                                @endif
-                                                <option value="key">SSH Private Key (paste)</option>
-                                            </select>
-                                        </div>
-                                        <div>
-                                            <label for="wssh-jump-user">Jump Username</label>
-                                            <input id="wssh-jump-user" type="text" class="form-control input-sm" value="{{ $defaultUser }}" placeholder="bastion-user" maxlength="128" style="width:155px">
-                                        </div>
-                                        <div data-wssh-jump-pw-wrap>
-                                            <label for="wssh-jump-pass">Jump Password</label>
-                                            <input id="wssh-jump-pass" type="password" class="form-control input-sm" placeholder="Jump password" style="width:175px">
-                                        </div>
-                                        @if($allowSavedKeys)
-                                            <div data-wssh-jump-saved-key-wrap hidden>
-                                                <label for="wssh-jump-saved-key">Jump Saved key</label>
-                                                <select id="wssh-jump-saved-key" class="form-control input-sm" style="min-width:170px">
-                                                    <option value="">Select saved key…</option>
-                                                    @foreach($savedKeys as $sk)
-                                                        <option value="{{ $sk['id'] }}">{{ $sk['name'] }} ({{ $sk['fingerprint'] }})</option>
-                                                    @endforeach
-                                                </select>
-                                            </div>
-                                            <div data-wssh-jump-saved-pass-wrap hidden>
-                                                <label for="wssh-jump-saved-passphrase">Key passphrase</label>
-                                                <input id="wssh-jump-saved-passphrase" type="password" class="form-control input-sm" placeholder="Optional" style="width:135px">
-                                            </div>
-                                        @endif
-                                    </div>
-                                    <div data-wssh-jump-key-wrap hidden class="row">
-                                        <div class="col-md-8">
-                                            <label for="wssh-jump-key" style="font-size:11px">Jump Private key (PEM / OpenSSH)</label>
-                                            <textarea id="wssh-jump-key" class="form-control input-sm" rows="3" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
-                                        </div>
-                                        <div class="col-md-4">
-                                            <label for="wssh-jump-passphrase" style="font-size:11px">Jump Key passphrase (optional)</label>
-                                            <input id="wssh-jump-passphrase" type="password" class="form-control input-sm" placeholder="Passphrase">
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                            <div class="wssh-key-box" data-wssh-key-wrap hidden>
-                                <div class="row">
-                                    <div class="col-md-8">
-                                        <label for="wssh-key" style="font-size:11px">Private key (PEM / OpenSSH)</label>
-                                        <textarea id="wssh-key" class="form-control input-sm" rows="4" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
-                                    </div>
-                                    <div class="col-md-4">
-                                        <label for="wssh-passphrase" style="font-size:11px">Key passphrase (optional, never stored)</label>
-                                        <input id="wssh-passphrase" type="password" class="form-control input-sm" placeholder="Passphrase" style="margin-bottom:8px">
-                                        @if($allowSavedKeys)
-                                            <div class="checkbox" style="margin:4px 0">
-                                                <label style="font-size:12px">
-                                                    <input id="wssh-save-key-check" type="checkbox"> Save encrypted key to my account
-                                                </label>
-                                            </div>
-                                            <input id="wssh-save-key-name" type="text" class="form-control input-sm" maxlength="64" placeholder="Key name (e.g. Core switches)" hidden>
-                                        @endif
-                                    </div>
-                                </div>
-                            </div>
-                        </form>
-
-                        <div id="wssh-error" class="alert alert-danger" style="padding:8px 12px;margin-bottom:10px" hidden></div>
-                        <div id="wssh-approval-banner" class="alert alert-warning" style="padding:8px 12px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px" hidden>
-                            <span id="wssh-approval-msg"></span>
-                            <button type="button" id="wssh-approval-retry" class="btn btn-primary btn-xs"><i class="fa fa-refresh"></i> Retry with approval</button>
-                        </div>
-                        <div id="wssh-hostkey-banner" class="alert alert-danger" style="padding:8px 12px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px" hidden>
-                            <span id="wssh-hostkey-msg"></span>
-                            <button type="button" id="wssh-trust-new-key" class="btn btn-warning btn-xs"><i class="fa fa-shield"></i> Trust new key &amp; reconnect</button>
-                        </div>
 
                         <div class="wssh-term-shell" id="wssh-shell">
                             <div class="wssh-session-strip" id="wssh-session-strip">
@@ -357,24 +200,236 @@
                                 <div id="wssh-sftp-status" style="font-size:11px;margin-top:4px;color:#93c5fd"></div>
                                 <div id="wssh-sftp-list"></div>
                             </div>
-                            <div class="wssh-reconnect-bar" id="wssh-reconnect-bar" hidden>
-                                <span><i class="fa fa-plug"></i> <strong id="wssh-reconnect-msg">Session disconnected.</strong></span>
-                                <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap">
-                                    <input type="password" id="wssh-reconnect-pass" class="form-control input-sm" placeholder="Password to reconnect…" style="height:24px;font-size:11px;width:170px;background:#151921;color:#dce4f0;border-color:#5a343b">
-                                    <button type="button" id="wssh-reconnect-go" class="btn btn-primary btn-xs"><i class="fa fa-refresh"></i> Reconnect</button>
-                                </span>
-                            </div>
                             <div class="wssh-search-bar" id="wssh-search-bar" hidden>
                                 <input type="search" id="wssh-search-input" placeholder="Search terminal output…" aria-label="Search terminal output">
                                 <button type="button" class="btn btn-default btn-xs" id="wssh-search-prev" title="Previous match">▲ Prev</button>
                                 <button type="button" class="btn btn-default btn-xs" id="wssh-search-next" title="Next match">▼ Next</button>
                                 <button type="button" class="btn btn-default btn-xs" id="wssh-search-close" title="Close search (Esc)">×</button>
                             </div>
-                            <div id="wssh-terminal" class="wssh-term-viewport"></div>
+                            <div class="wssh-term-stage">
+                                <div id="wssh-terminal" class="wssh-term-viewport"></div>
+                                <div id="wssh-signin-overlay" class="wssh-signin-overlay">
+                                    <form id="wssh-connect-form" class="wssh-signin-card" autocomplete="on" novalidate>
+                                        <h4 class="wssh-signin-title" id="wssh-signin-title">Sign in to {{ $device->hostname }}</h4>
+
+                                        <div id="wssh-error" class="alert alert-danger" role="alert" aria-live="assertive" style="padding:8px 10px;margin-bottom:12px;font-size:12px" hidden></div>
+                                        <div id="wssh-approval-banner" class="alert alert-warning" role="alert" aria-live="assertive" style="padding:8px 10px;margin-bottom:12px;font-size:12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px" hidden>
+                                            <span id="wssh-approval-msg"></span>
+                                            <button type="button" id="wssh-approval-retry" class="btn btn-primary btn-xs"><i class="fa fa-refresh"></i> Retry with approval</button>
+                                        </div>
+                                        <div id="wssh-hostkey-banner" class="alert alert-danger" role="alert" aria-live="assertive" style="padding:8px 10px;margin-bottom:12px;font-size:12px;display:flex;flex-direction:column;align-items:flex-start;gap:8px" hidden>
+                                            <span id="wssh-hostkey-msg" style="word-break:break-word"></span>
+                                            <button type="button" id="wssh-trust-new-key" class="btn btn-warning btn-xs"><i class="fa fa-shield"></i> Trust new key &amp; reconnect</button>
+                                        </div>
+
+                                        <div id="wssh-otp-box" class="wssh-otp-box" role="region" aria-label="One-time verification code" hidden>
+                                            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">
+                                                <strong id="wssh-otp-title" style="font-size:13px">Verification code</strong>
+                                                <span id="wssh-otp-timer" style="font-size:11px;color:var(--wssh-muted);font-variant-numeric:tabular-nums"></span>
+                                            </div>
+                                            <p id="wssh-otp-instructions" style="font-size:12px;margin:0 0 8px;white-space:pre-wrap;color:var(--wssh-muted)" hidden></p>
+                                            <div id="wssh-otp-fields"></div>
+                                            <div style="display:flex;gap:8px;margin-top:8px">
+                                                <button type="button" id="wssh-otp-submit" class="btn btn-primary btn-sm" style="flex:1">Verify</button>
+                                                <button type="button" id="wssh-otp-cancel" class="btn btn-default btn-sm">Cancel</button>
+                                            </div>
+                                        </div>
+
+                                        <div id="wssh-signin-fields">
+                                            <div class="wssh-auth-seg" role="group" aria-label="Sign-in method" style="grid-template-columns:repeat({{ $allowSavedKeys ? 3 : 2 }}, 1fr)">
+                                                <button type="button" data-wssh-auth-btn="password" aria-pressed="true">Password</button>
+                                                @if($allowSavedKeys)
+                                                    <button type="button" data-wssh-auth-btn="saved_key" aria-pressed="false">Saved key</button>
+                                                @endif
+                                                <button type="button" data-wssh-auth-btn="key" aria-pressed="false">Paste key</button>
+                                            </div>
+                                            <select id="wssh-auth-mode" class="form-control input-sm" hidden aria-hidden="true" tabindex="-1">
+                                                <option value="password" selected>Password</option>
+                                                @if($allowSavedKeys)
+                                                    <option value="saved_key">Saved SSH Key</option>
+                                                @endif
+                                                <option value="key">SSH Private Key (paste)</option>
+                                            </select>
+
+                                            <div class="wssh-signin-field">
+                                                <label for="wssh-user">Username</label>
+                                                <input id="wssh-user" name="username" type="text" class="form-control input-sm" value="{{ $defaultUser }}" placeholder="admin" maxlength="128" autocomplete="username" required>
+                                                <div class="wssh-field-err" id="wssh-err-user" role="alert" aria-live="assertive" hidden></div>
+                                            </div>
+
+                                            <div class="wssh-signin-field" data-wssh-pw-wrap>
+                                                <label for="wssh-pass">Password</label>
+                                                <input id="wssh-pass" name="password" type="password" class="form-control input-sm" placeholder="Session password" autocomplete="current-password">
+                                                <div class="wssh-field-err" id="wssh-err-pass" role="alert" aria-live="assertive" hidden></div>
+                                            </div>
+
+                                            @if($allowSavedKeys)
+                                                <div class="wssh-signin-field" data-wssh-saved-key-wrap hidden>
+                                                    <label for="wssh-saved-key">Saved key</label>
+                                                    <select id="wssh-saved-key" class="form-control input-sm">
+                                                        <option value="">Select saved key…</option>
+                                                        @foreach($savedKeys as $sk)
+                                                            <option value="{{ $sk['id'] }}">{{ $sk['name'] }} ({{ $sk['fingerprint'] }})</option>
+                                                        @endforeach
+                                                    </select>
+                                                    <div class="wssh-field-err" id="wssh-err-saved-key" role="alert" aria-live="assertive" hidden></div>
+                                                </div>
+                                                <div class="wssh-signin-field" data-wssh-saved-pass-wrap hidden>
+                                                    <label for="wssh-saved-passphrase">Key passphrase (if any)</label>
+                                                    <input id="wssh-saved-passphrase" type="password" class="form-control input-sm" placeholder="Optional" autocomplete="off">
+                                                </div>
+                                            @endif
+
+                                            <div data-wssh-key-wrap hidden>
+                                                <div class="wssh-signin-field">
+                                                    <label for="wssh-key">Private key (PEM / OpenSSH)</label>
+                                                    <textarea id="wssh-key" class="form-control input-sm" rows="4" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" autocomplete="off"></textarea>
+                                                    <div class="wssh-field-err" id="wssh-err-key" role="alert" aria-live="assertive" hidden></div>
+                                                </div>
+                                                <div class="wssh-signin-field">
+                                                    <label for="wssh-passphrase">Key passphrase (optional)</label>
+                                                    <input id="wssh-passphrase" type="password" class="form-control input-sm" placeholder="Passphrase" autocomplete="off">
+                                                </div>
+                                                @if($allowSavedKeys)
+                                                    <div class="wssh-signin-field">
+                                                        <label style="font-weight:normal;display:inline-flex;align-items:center;gap:6px;cursor:pointer">
+                                                            <input id="wssh-save-key-check" type="checkbox" style="margin:0"> Save encrypted key to my account
+                                                        </label>
+                                                        <input id="wssh-save-key-name" type="text" class="form-control input-sm" maxlength="64" placeholder="Key name (e.g. Core switches)" style="margin-top:6px" hidden>
+                                                    </div>
+                                                @endif
+                                            </div>
+
+                                            @if($isSensitiveDevice)
+                                                <div class="wssh-signin-field" id="wssh-reason-field">
+                                                    <label for="wssh-reason">Reason / Ticket (required)</label>
+                                                    <input id="wssh-reason" type="text" class="form-control input-sm" maxlength="120" placeholder="Matches {{ $sensitiveReasonPattern }}">
+                                                    <small id="wssh-reason-hint" class="text-warning" style="display:block;font-size:10px;margin-top:3px">Required pattern: <code>{{ $sensitiveReasonPattern }}</code></small>
+                                                    <div class="wssh-field-err" id="wssh-err-reason" role="alert" aria-live="assertive" hidden></div>
+                                                </div>
+                                                @if($canBreakGlass)
+                                                    <div class="wssh-signin-field" id="wssh-break-glass-wrap" style="display:flex;flex-direction:column;gap:6px">
+                                                        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;margin:0;color:var(--wssh-err);cursor:pointer" title="Emergency bypass (logged and notifies admins)">
+                                                            <input id="wssh-break-glass" type="checkbox" style="margin:0"> Emergency access (break-glass)
+                                                        </label>
+                                                        <input id="wssh-break-glass-reason" type="text" class="form-control input-sm" maxlength="100" placeholder="Emergency justification" style="display:none">
+                                                    </div>
+                                                @endif
+                                            @endif
+
+                                            <button type="submit" id="wssh-btn-connect" class="btn btn-primary wssh-signin-submit"><i class="fa fa-plug"></i> Connect</button>
+                                            <button type="button" id="wssh-btn-disconnect" class="btn btn-danger wssh-signin-submit" style="margin-top:6px" hidden><i class="fa fa-power-off"></i> Disconnect</button>
+
+                                            <details class="wssh-adv-details" id="wssh-advanced-details" @if($defaultJump !== '') open @endif>
+                                                <summary><i class="fa fa-chevron-right wssh-adv-caret" aria-hidden="true"></i> Port, jump host and reason</summary>
+                                                <div class="wssh-adv-body">
+                                                    <div class="wssh-signin-field">
+                                                        <label for="wssh-port">Port</label>
+                                                        <input id="wssh-port" type="number" class="form-control input-sm" min="1" max="65535" value="{{ $target['port'] }}">
+                                                        <div class="wssh-field-err" id="wssh-err-port" role="alert" aria-live="assertive" hidden></div>
+                                                    </div>
+                                                    @if(count($jumpHosts) > 0 || $allowUserJumps)
+                                                        <div class="wssh-signin-field">
+                                                            <label for="wssh-jump">Jump host</label>
+                                                            <select id="wssh-jump" class="form-control input-sm">
+                                                                <option value="">Direct (no jump)</option>
+                                                                @foreach($jumpHosts as $jh)
+                                                                    <option value="{{ $jh['id'] }}" data-default-user="{{ $jh['username'] ?? '' }}" data-saved-key="{{ $jh['saved_key_id'] ?? '' }}" @selected($defaultJump === $jh['id'])>
+                                                                        {{ $jh['name'] }} ({{ $jh['host'] }}:{{ $jh['port'] }})
+                                                                    </option>
+                                                                @endforeach
+                                                            </select>
+                                                            <div class="wssh-field-err" id="wssh-err-jump" role="alert" aria-live="assertive" hidden></div>
+                                                        </div>
+                                                        <div class="wssh-key-box" data-wssh-jump-auth-wrap @if($defaultJump === '') hidden @endif style="margin-top:0">
+                                                            <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px">
+                                                                <strong style="font-size:12px"><i class="fa fa-random"></i> Jump host login</strong>
+                                                                <label style="font-size:11px;margin:0;font-weight:normal;cursor:pointer">
+                                                                    <input id="wssh-jump-same" type="checkbox" checked> Reuse device login
+                                                                </label>
+                                                            </div>
+                                                            <div data-wssh-jump-creds hidden style="margin-top:8px">
+                                                                <div class="wssh-signin-field">
+                                                                    <label for="wssh-jump-auth-mode">Jump auth</label>
+                                                                    <select id="wssh-jump-auth-mode" class="form-control input-sm">
+                                                                        <option value="password" selected>Password</option>
+                                                                        @if($allowSavedKeys)
+                                                                            <option value="saved_key">Saved SSH Key</option>
+                                                                        @endif
+                                                                        <option value="key">SSH Private Key (paste)</option>
+                                                                    </select>
+                                                                </div>
+                                                                <div class="wssh-signin-field">
+                                                                    <label for="wssh-jump-user">Jump username</label>
+                                                                    <input id="wssh-jump-user" type="text" class="form-control input-sm" value="{{ $defaultUser }}" placeholder="bastion-user" maxlength="128" autocomplete="off">
+                                                                </div>
+                                                                <div class="wssh-signin-field" data-wssh-jump-pw-wrap>
+                                                                    <label for="wssh-jump-pass">Jump password</label>
+                                                                    <input id="wssh-jump-pass" type="password" class="form-control input-sm" placeholder="Jump password" autocomplete="off">
+                                                                </div>
+                                                                @if($allowSavedKeys)
+                                                                    <div class="wssh-signin-field" data-wssh-jump-saved-key-wrap hidden>
+                                                                        <label for="wssh-jump-saved-key">Jump saved key</label>
+                                                                        <select id="wssh-jump-saved-key" class="form-control input-sm">
+                                                                            <option value="">Select saved key…</option>
+                                                                            @foreach($savedKeys as $sk)
+                                                                                <option value="{{ $sk['id'] }}">{{ $sk['name'] }} ({{ $sk['fingerprint'] }})</option>
+                                                                            @endforeach
+                                                                        </select>
+                                                                    </div>
+                                                                    <div class="wssh-signin-field" data-wssh-jump-saved-pass-wrap hidden>
+                                                                        <label for="wssh-jump-saved-passphrase">Key passphrase</label>
+                                                                        <input id="wssh-jump-saved-passphrase" type="password" class="form-control input-sm" placeholder="Optional" autocomplete="off">
+                                                                    </div>
+                                                                @endif
+                                                                <div data-wssh-jump-key-wrap hidden>
+                                                                    <div class="wssh-signin-field">
+                                                                        <label for="wssh-jump-key">Jump private key (PEM / OpenSSH)</label>
+                                                                        <textarea id="wssh-jump-key" class="form-control input-sm" rows="3" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" autocomplete="off"></textarea>
+                                                                    </div>
+                                                                    <div class="wssh-signin-field">
+                                                                        <label for="wssh-jump-passphrase">Jump key passphrase (optional)</label>
+                                                                        <input id="wssh-jump-passphrase" type="password" class="form-control input-sm" placeholder="Passphrase" autocomplete="off">
+                                                                    </div>
+                                                                </div>
+                                                                <div class="wssh-field-err" id="wssh-err-jump-creds" role="alert" aria-live="assertive" hidden></div>
+                                                            </div>
+                                                        </div>
+                                                    @endif
+                                                    @if(!$isSensitiveDevice)
+                                                        <div class="wssh-signin-field" id="wssh-reason-field">
+                                                            <label for="wssh-reason">Reason / Ticket (optional)</label>
+                                                            <input id="wssh-reason" type="text" class="form-control input-sm" maxlength="120" placeholder="e.g. CHG-1245">
+                                                            <small id="wssh-reason-hint" class="text-warning" style="display:none;font-size:10px;margin-top:3px">Required pattern: <code>{{ $sensitiveReasonPattern }}</code></small>
+                                                            <div class="wssh-field-err" id="wssh-err-reason" role="alert" aria-live="assertive" hidden></div>
+                                                        </div>
+                                                        @if($canBreakGlass)
+                                                            <div class="wssh-signin-field" id="wssh-break-glass-wrap" style="display:none;flex-direction:column;gap:6px">
+                                                                <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;margin:0;color:var(--wssh-err);cursor:pointer" title="Emergency bypass (logged and notifies admins)">
+                                                                    <input id="wssh-break-glass" type="checkbox" style="margin:0"> Emergency access (break-glass)
+                                                                </label>
+                                                                <input id="wssh-break-glass-reason" type="text" class="form-control input-sm" maxlength="100" placeholder="Emergency justification" style="display:none">
+                                                            </div>
+                                                        @endif
+                                                    @endif
+                                                    @if($allowLegacy)
+                                                        <div class="wssh-signin-field" style="margin-bottom:4px">
+                                                            <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:normal;margin:0;cursor:pointer" title="Enable legacy SSH KEX/ciphers for older network switches">
+                                                                <input id="wssh-legacy" type="checkbox" style="margin:0" @checked(!empty($target['legacy']))> Older encryption (legacy SSH)
+                                                            </label>
+                                                        </div>
+                                                    @endif
+                                                </div>
+                                            </details>
+                                        </div>
+
+                                        <p class="wssh-signin-note">
+                                            Your password is used for this session only. It is never saved. Idle timeout: {{ round(($data['idleTimeout'] ?? 3600) / 60) }} min.
+                                        </p>
+                                    </form>
+                                </div>
+                            </div>
                         </div>
-                        <p class="text-muted" style="font-size:11px;margin:8px 0 0">
-                            Credentials are sent directly over WSS for this session only and are never saved in LibreNMS. Idle timeout: {{ round(($data['idleTimeout'] ?? 3600) / 60) }} min.
-                        </p>
                     @endif
                 </div>
 
@@ -747,6 +802,7 @@
     const escHtml = WSSH.escHtml;
     function clearConnectSecrets() {
         WSSH.clearInputs(['wssh-pass', 'wssh-key', 'wssh-passphrase', 'wssh-saved-passphrase', 'wssh-jump-pass', 'wssh-jump-key', 'wssh-jump-passphrase', 'wssh-jump-saved-passphrase']);
+        document.querySelectorAll('#wssh-otp-fields input').forEach((el) => { el.value = ''; });
     }
     async function refreshHistory() {
         const container = document.getElementById('wssh-history-container');
@@ -795,10 +851,18 @@
     const btnDisconnect = document.getElementById('wssh-btn-disconnect');
     const barDisconnect = document.getElementById('wssh-bar-disconnect');
     const barReconnect = document.getElementById('wssh-bar-reconnect');
-    const reconnectBar = document.getElementById('wssh-reconnect-bar');
-    const reconnectMsgEl = document.getElementById('wssh-reconnect-msg');
-    const reconnectPassEl = document.getElementById('wssh-reconnect-pass');
-    const reconnectGoBtn = document.getElementById('wssh-reconnect-go');
+    const signinOverlay = document.getElementById('wssh-signin-overlay');
+    const signinTitleEl = document.getElementById('wssh-signin-title');
+    const signinFieldsEl = document.getElementById('wssh-signin-fields');
+    const advDetailsEl = document.getElementById('wssh-advanced-details');
+    const otpBox = document.getElementById('wssh-otp-box');
+    const otpTitleEl = document.getElementById('wssh-otp-title');
+    const otpInstrEl = document.getElementById('wssh-otp-instructions');
+    const otpTimerEl = document.getElementById('wssh-otp-timer');
+    const otpFieldsEl = document.getElementById('wssh-otp-fields');
+    const otpSubmitBtn = document.getElementById('wssh-otp-submit');
+    const otpCancelBtn = document.getElementById('wssh-otp-cancel');
+    const authSegBtns = Array.from(root.querySelectorAll('[data-wssh-auth-btn]'));
     const sftpToggleBtn = document.getElementById('wssh-sftp-toggle');
     const sftpDrawer = document.getElementById('wssh-sftp-drawer');
     const sftpPathInput = document.getElementById('wssh-sftp-path');
@@ -1246,6 +1310,8 @@
             jumpBadgeText: '',
             jumpBadgeTitle: '',
             watchersText: '',
+            lastUsername: '',
+            otpPending: null,
             everConnected: false,
         };
 
@@ -1335,6 +1401,127 @@
         });
     }
 
+    let otpTimerId = null;
+    function stopOtpTimer() {
+        if (otpTimerId) { clearInterval(otpTimerId); otpTimerId = null; }
+    }
+    function hideOtpPrompt() {
+        stopOtpTimer();
+        if (otpBox) otpBox.hidden = true;
+        if (signinFieldsEl) signinFieldsEl.hidden = false;
+        if (otpFieldsEl) {
+            otpFieldsEl.querySelectorAll('input').forEach((el) => { el.value = ''; });
+            otpFieldsEl.textContent = '';
+        }
+    }
+    function showOtpPrompt(s, msg) {
+        if (!otpBox || !otpFieldsEl) return;
+        stopOtpTimer();
+        const timeoutSec = Math.max(1, Number(msg.timeout_s || 60));
+        const deadline = Date.now() + timeoutSec * 1000;
+        if (otpTitleEl) otpTitleEl.textContent = msg.name || 'Verification code';
+        if (otpInstrEl) {
+            otpInstrEl.textContent = msg.instructions || '';
+            otpInstrEl.hidden = !msg.instructions;
+        }
+        otpFieldsEl.textContent = '';
+        const prompts = Array.isArray(msg.prompts) ? msg.prompts : [];
+        const inputs = [];
+        prompts.forEach((p, idx) => {
+            const wrap = document.createElement('div');
+            wrap.className = 'wssh-signin-field';
+            wrap.style.marginBottom = '8px';
+            const lbl = document.createElement('label');
+            lbl.htmlFor = 'wssh-otp-input-' + idx;
+            lbl.textContent = p.prompt || 'Code';
+            const inp = document.createElement('input');
+            inp.id = 'wssh-otp-input-' + idx;
+            inp.type = p.echo ? 'text' : 'password';
+            inp.className = 'form-control input-sm';
+            inp.autocomplete = 'one-time-code';
+            inp.addEventListener('keydown', (ev) => {
+                if (ev.key === 'Enter') {
+                    ev.preventDefault();
+                    if (idx < inputs.length - 1) inputs[idx + 1].focus();
+                    else otpSubmitBtn?.click();
+                } else if (ev.key === 'Escape') {
+                    ev.preventDefault();
+                    otpCancelBtn?.click();
+                }
+            });
+            wrap.appendChild(lbl);
+            wrap.appendChild(inp);
+            otpFieldsEl.appendChild(wrap);
+            inputs.push(inp);
+        });
+        const updateTimer = () => {
+            const rem = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+            if (otpTimerEl) otpTimerEl.textContent = rem + 's left';
+            if (rem <= 0) stopOtpTimer();
+        };
+        updateTimer();
+        otpTimerId = setInterval(updateTimer, 500);
+        if (signinFieldsEl) signinFieldsEl.hidden = true;
+        otpBox.hidden = false;
+        if (signinOverlay) signinOverlay.hidden = false;
+        if (inputs[0]) inputs[0].focus();
+    }
+    otpSubmitBtn?.addEventListener('click', () => {
+        const s = activeSession;
+        const pending = s && s.otpPending;
+        if (!pending || !s.ws || s.ws.readyState !== WebSocket.OPEN) {
+            hideOtpPrompt();
+            return;
+        }
+        const answers = Array.from(otpFieldsEl.querySelectorAll('input')).map((el) => el.value);
+        s.otpPending = null;
+        hideOtpPrompt();
+        s.ws.send(JSON.stringify({ type: 'kbd_interactive_response', responses: answers }));
+    });
+    otpCancelBtn?.addEventListener('click', () => {
+        const s = activeSession;
+        const pending = s && s.otpPending;
+        if (pending && s.ws && s.ws.readyState === WebSocket.OPEN) {
+            const blanks = (pending.prompts || []).map(() => '');
+            s.ws.send(JSON.stringify({ type: 'kbd_interactive_response', responses: blanks }));
+        }
+        if (s) s.otpPending = null;
+        hideOtpPrompt();
+    });
+
+    const FIELD_ERROR_MAP = {
+        user: { errId: 'wssh-err-user', inputId: 'wssh-user', adv: false },
+        pass: { errId: 'wssh-err-pass', inputId: 'wssh-pass', adv: false },
+        key: { errId: 'wssh-err-key', inputId: 'wssh-key', adv: false },
+        saved_key: { errId: 'wssh-err-saved-key', inputId: 'wssh-saved-key', adv: false },
+        port: { errId: 'wssh-err-port', inputId: 'wssh-port', adv: true },
+        jump: { errId: 'wssh-err-jump', inputId: 'wssh-jump', adv: true },
+        jump_creds: { errId: 'wssh-err-jump-creds', inputId: 'wssh-jump-user', adv: true },
+        reason: { errId: 'wssh-err-reason', inputId: 'wssh-reason', adv: !document.getElementById('wssh-reason-field')?.closest('details') ? false : true },
+        notes: { errId: 'wssh-err-notes', inputId: 'wssh-notes-ack', adv: false },
+    };
+    function clearFieldErrors() {
+        Object.values(FIELD_ERROR_MAP).forEach((meta) => {
+            const errNode = document.getElementById(meta.errId);
+            if (errNode) { errNode.hidden = true; errNode.textContent = ''; }
+            const inp = document.getElementById(meta.inputId);
+            if (inp) inp.removeAttribute('aria-invalid');
+        });
+    }
+    function showFieldError(field, msg) {
+        clearFieldErrors();
+        const meta = FIELD_ERROR_MAP[field];
+        if (!meta) { showError(msg); return; }
+        if (meta.adv && advDetailsEl) advDetailsEl.open = true;
+        const errNode = document.getElementById(meta.errId);
+        if (errNode) { errNode.textContent = msg; errNode.hidden = false; }
+        const inp = document.getElementById(meta.inputId);
+        if (inp) {
+            inp.setAttribute('aria-invalid', 'true');
+            inp.focus();
+        }
+    }
+
     function selectSession(s) {
         const wasVisible = !s.pane.hidden;
         if (splitMode && activeSession && activeSession !== s) {
@@ -1346,14 +1533,19 @@
         searchAddon = s.searchAddon;
         ws = s.ws;
         sessionLog = s.log;
+        if (s.lastUsername && userInput) userInput.value = s.lastUsername;
+        if (s.otpPending) showOtpPrompt(s, s.otpPending);
+        else hideOtpPrompt();
         updateSplitLayout();
         applyTheme(currentTheme);
         syncActiveUi();
         renderSessionTabs();
-        if (!wasVisible) {
-            setTimeout(() => { syncResize(); s.term.focus(); }, 25);
-        } else {
-            s.term.focus();
+        if (s.state === 'connected') {
+            if (!wasVisible) {
+                setTimeout(() => { syncResize(); s.term.focus(); }, 25);
+            } else {
+                s.term.focus();
+            }
         }
     }
 
@@ -1380,24 +1572,23 @@
         statusEl.dataset.state = state;
         statusEl.textContent = activeSession.statusText;
         const active = (state === 'connected' || state === 'connecting');
-        btnConnect.hidden = active;
-        btnDisconnect.hidden = !active;
+        btnConnect.hidden = false;
+        btnConnect.disabled = (state === 'connecting');
+        btnConnect.innerHTML = state === 'connecting'
+            ? '<i class="fa fa-spinner fa-spin"></i> Connecting…'
+            : (activeSession.everConnected ? '<i class="fa fa-refresh"></i> Reconnect' : '<i class="fa fa-plug"></i> Connect');
+        btnDisconnect.hidden = (state !== 'connecting');
         if (barDisconnect) barDisconnect.hidden = (state !== 'connected');
         const showReconnect = (!active && activeSession.everConnected);
         if (barReconnect) barReconnect.hidden = !showReconnect;
-        if (reconnectBar) {
-            reconnectBar.hidden = !showReconnect;
-            if (showReconnect) {
-                if (reconnectMsgEl) reconnectMsgEl.textContent = state === 'error' ? 'Session disconnected (error).' : 'Session disconnected.';
-                if (reconnectPassEl) reconnectPassEl.hidden = (authMode.value !== 'password');
-            }
-        }
         if (sftpToggleBtn) sftpToggleBtn.hidden = (state !== 'connected');
         if (sftpDrawer && state !== 'connected') sftpDrawer.hidden = true;
-        const visibleSessions = sessions.filter((x) => !x.pane.hidden);
-        const allVisibleConnected = visibleSessions.length > 0 && visibleSessions.every((x) => x.state === 'connected');
-        const prevFormHidden = form.hidden;
-        form.hidden = splitMode ? allVisibleConnected : (state === 'connected');
+        if (signinTitleEl) signinTitleEl.textContent = 'Sign in to ' + activeSession.hostname;
+        const prevOverlayHidden = signinOverlay ? signinOverlay.hidden : true;
+        if (signinOverlay) {
+            signinOverlay.hidden = (state === 'connected');
+        }
+        form.hidden = false;
         const prevConnected = shellEl.classList.contains('is-connected');
         shellEl.classList.toggle('is-connected', state === 'connected');
         if (hkBadge) {
@@ -1426,7 +1617,8 @@
         if (bcWrap) bcWrap.hidden = sessions.filter((x) => x.state === 'connected').length < 2;
         if (state === 'connected') startTimer();
         else stopTimer();
-        if ((prevFormHidden !== form.hidden || (!splitMode && prevConnected !== (state === 'connected'))) && fitAddon) {
+        const nowHidden = signinOverlay ? signinOverlay.hidden : true;
+        if ((prevOverlayHidden !== nowHidden || (!splitMode && prevConnected !== (state === 'connected'))) && fitAddon) {
             setTimeout(() => syncResize(), 30);
         }
     }
@@ -1538,13 +1730,21 @@
         }
     });
 
-    authMode.addEventListener('change', () => {
-        const mode = authMode.value;
+    function syncAuthSeg(mode) {
+        authMode.value = mode;
+        authSegBtns.forEach((b) => {
+            b.setAttribute('aria-pressed', String(b.getAttribute('data-wssh-auth-btn') === mode));
+        });
         pwWrap.hidden = mode !== 'password';
         keyWrap.hidden = mode !== 'key';
         if (savedKeyWrap) savedKeyWrap.hidden = mode !== 'saved_key';
         if (savedPassWrap) savedPassWrap.hidden = mode !== 'saved_key';
+        clearFieldErrors();
+    }
+    authSegBtns.forEach((b) => {
+        b.addEventListener('click', () => syncAuthSeg(b.getAttribute('data-wssh-auth-btn') || 'password'));
     });
+    authMode.addEventListener('change', () => syncAuthSeg(authMode.value));
 
     function applyJumpDefaults() {
         if (!jumpSelect) return;
@@ -1732,6 +1932,9 @@
 
     function doDisconnect() {
         if (!activeSession) return;
+        activeSession.otpPending = null;
+        hideOtpPrompt();
+        clearConnectSecrets();
         if (activeSession.ws) { activeSession.ws.close(); activeSession.ws = null; }
         ws = null;
         setSessionStatus(activeSession, 'idle', 'Disconnected');
@@ -1740,38 +1943,20 @@
     btnDisconnect.addEventListener('click', doDisconnect);
     barDisconnect?.addEventListener('click', doDisconnect);
     function triggerReconnect() {
-        if (authMode.value === 'saved_key' && savedKeySelect?.value) {
-            form.requestSubmit();
-            return;
+        clearConnectSecrets();
+        if (activeSession && activeSession.lastUsername && userInput) {
+            userInput.value = activeSession.lastUsername;
         }
-        if (authMode.value === 'password') {
-            const inlinePw = reconnectPassEl?.value || '';
-            if (inlinePw) {
-                document.getElementById('wssh-pass').value = inlinePw;
-                reconnectPassEl.value = '';
-                form.requestSubmit();
-                return;
-            }
-            if (reconnectBar && !reconnectBar.hidden && reconnectPassEl && !reconnectPassEl.hidden) {
-                reconnectPassEl.focus();
-                return;
-            }
-        }
-        form.hidden = false;
-        document.getElementById('wssh-pass')?.focus();
+        if (signinOverlay) signinOverlay.hidden = false;
+        if (authMode.value === 'password') document.getElementById('wssh-pass')?.focus();
+        else if (authMode.value === 'saved_key') savedKeySelect?.focus();
+        else document.getElementById('wssh-key')?.focus();
     }
     barReconnect?.addEventListener('click', triggerReconnect);
-    reconnectGoBtn?.addEventListener('click', triggerReconnect);
-    reconnectPassEl?.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
-            e.preventDefault();
-            triggerReconnect();
-        }
-    });
     document.getElementById('wssh-trust-new-key')?.addEventListener('click', () => {
         pendingTrustNewHostKey = true;
         if (hkBanner) hkBanner.hidden = true;
-        form.hidden = false;
+        if (signinOverlay) signinOverlay.hidden = false;
         if (authMode.value === 'saved_key' && savedKeySelect?.value) {
             form.requestSubmit();
         } else {
@@ -1783,10 +1968,10 @@
     form.addEventListener('submit', async (e) => {
         e.preventDefault();
         showError('');
+        clearFieldErrors();
         const notesAckEl = document.getElementById('wssh-notes-ack');
         if (notesAckEl && !notesAckEl.checked) {
-            showError('Please acknowledge the device notes above before connecting.');
-            notesAckEl.focus();
+            showFieldError('notes', 'Please acknowledge the device notes above before connecting.');
             return;
         }
         if (hkBanner) hkBanner.hidden = true;
@@ -1799,7 +1984,7 @@
             ? (document.getElementById('wssh-saved-passphrase')?.value || '')
             : (document.getElementById('wssh-passphrase')?.value || '');
         const savedKeyId = mode === 'saved_key' ? (savedKeySelect?.value || '') : '';
-        const port = Number(document.getElementById('wssh-port').value) || 22;
+        const port = Number(document.getElementById('wssh-port').value) || 0;
         const legacyEl = document.getElementById('wssh-legacy');
         const legacy = legacyEl ? legacyEl.checked : false;
         const reason = (document.getElementById('wssh-reason')?.value || '').trim();
@@ -1816,16 +2001,18 @@
             ? (jumpSavedKeySelect?.value || '')
             : '';
 
-        if (!username) { showError('Enter an SSH username.'); return; }
-        if (mode === 'password' && !password) { showError('Enter a session password.'); return; }
-        if (mode === 'key' && !privateKey) { showError('Paste an SSH private key.'); return; }
-        if (mode === 'saved_key' && !savedKeyId) { showError('Select a saved SSH key (or add one under My settings).'); return; }
+        if (!username) { showFieldError('user', 'Enter an SSH username.'); return; }
+        if (mode === 'password' && !password) { showFieldError('pass', 'Enter a session password.'); return; }
+        if (mode === 'key' && !privateKey) { showFieldError('key', 'Paste an SSH private key.'); return; }
+        if (mode === 'saved_key' && !savedKeyId) { showFieldError('saved_key', 'Select a saved SSH key (or add one under My settings).'); return; }
+        if (!port || port < 1 || port > 65535) { showFieldError('port', 'Enter a valid port (1–65535).'); return; }
         if (jumpId && !jumpSame) {
-            if (!jumpUser) { showError('Enter a jump host SSH username.'); return; }
-            if (jumpMode === 'password' && !jumpPass) { showError('Enter a jump host password.'); return; }
-            if (jumpMode === 'key' && !jumpPrivateKey) { showError('Paste a jump host SSH private key.'); return; }
-            if (jumpMode === 'saved_key' && !savedJumpKeyId) { showError('Select a saved SSH key for the jump host.'); return; }
+            if (!jumpUser) { showFieldError('jump_creds', 'Enter a jump host SSH username.'); return; }
+            if (jumpMode === 'password' && !jumpPass) { showFieldError('jump_creds', 'Enter a jump host password.'); return; }
+            if (jumpMode === 'key' && !jumpPrivateKey) { showFieldError('jump_creds', 'Paste a jump host SSH private key.'); return; }
+            if (jumpMode === 'saved_key' && !savedJumpKeyId) { showFieldError('jump_creds', 'Select a saved SSH key for the jump host.'); return; }
         }
+        s.lastUsername = username;
 
         if (s.ws) { s.ws.close(); s.ws = null; }
         setSessionStatus(s, 'connecting', 'Connecting…');
@@ -1887,6 +2074,10 @@
                     reasonHintEl.style.display = 'block';
                     const bgWrap = document.getElementById('wssh-break-glass-wrap');
                     if (bgWrap && data.can_break_glass) bgWrap.style.display = 'flex';
+                    if (advDetailsEl) advDetailsEl.open = true;
+                    showFieldError('reason', data.error || 'A valid reason/ticket is required for this device.');
+                    setSessionStatus(s, 'idle', 'Disconnected');
+                    return;
                 }
                 throw new Error(data.error || ('Ticket request failed (HTTP ' + resp.status + ')'));
             }
@@ -1929,16 +2120,8 @@
                     sock.send(JSON.stringify(authPayload));
                     clearConnectSecrets();
                 } else if (msg.type === 'kbd_interactive' && Array.isArray(msg.prompts)) {
-                    const timeoutSec = Math.max(1, Number(msg.timeout_s || 60));
-                    const deadline = Date.now() + timeoutSec * 1000;
-                    const header = [msg.name, msg.instructions].filter(Boolean).join('\n');
-                    const answers = msg.prompts.map((p) => {
-                        const rem = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-                        const label = (header ? header + '\n\n' : '') + (p.prompt || 'Authentication prompt:') + ' (' + rem + 's remaining)';
-                        const ans = window.prompt(label, '');
-                        return ans === null ? '' : ans;
-                    });
-                    sock.send(JSON.stringify({ type: 'kbd_interactive_response', responses: answers }));
+                    s.otpPending = msg;
+                    if (s === activeSession) showOtpPrompt(s, msg);
                 } else if (msg.type === 'hostkey') {
                     const badge = window.WebSshTerminal.formatHostKeyBadge(msg.status, msg.fingerprint, msg.error);
                     s.hostKeyText = badge.text;
@@ -1978,6 +2161,9 @@
                         if (count > 0) flashToast(s.watchersText);
                     }
                 } else if (msg.type === 'connected') {
+                    s.otpPending = null;
+                    if (s === activeSession) hideOtpPrompt();
+                    clearConnectSecrets();
                     const jumpOptText = jumpId && jumpSelect ? (jumpSelect.options[jumpSelect.selectedIndex]?.textContent || '').trim() : '';
                     const shortJump = jumpOptText ? jumpOptText.replace(/\s*\([^)]*\)\s*$/, '') : (data.jump ? data.jump.host : '');
                     const via = data.jump ? (' via ' + data.jump.host + ':' + data.jump.port) : '';
@@ -1993,7 +2179,14 @@
                     window.WebSshTerminal.resetPromptState(s);
                     s.lineBuf = '';
                     s.term.reset();
-                    if (s === activeSession) s.term.focus();
+                    if (s === activeSession) {
+                        requestAnimationFrame(() => {
+                            if (s === activeSession) {
+                                syncResize();
+                                s.term.focus();
+                            }
+                        });
+                    }
                 } else if (msg.type === 'output' && typeof msg.data === 'string') {
                     s.term.write(msg.data);
                     window.WebSshTerminal.trackOutput(s, msg.data, 'lineBuf');
@@ -2034,10 +2227,16 @@
                         if (sftpStatusEl) sftpStatusEl.textContent = 'Error: ' + (m.message || 'SFTP error');
                     },
                     error: (m) => {
+                        s.otpPending = null;
+                        if (s === activeSession) hideOtpPrompt();
+                        clearConnectSecrets();
                         showError(m.message || 'SSH session error');
                         setSessionStatus(s, 'error', 'Error');
                     },
                     closed: (m) => {
+                        s.otpPending = null;
+                        if (s === activeSession) hideOtpPrompt();
+                        clearConnectSecrets();
                         s.term.writeln('\r\n\x1b[90m[' + (m.message || 'Session closed') + ']\x1b[0m');
                         setSessionStatus(s, 'idle', 'Disconnected');
                         setTimeout(refreshHistory, 400);
@@ -2059,6 +2258,9 @@
             sock.onclose = () => {
                 if (s.ws !== sock) return;
                 if (s.pingTimer) { clearInterval(s.pingTimer); s.pingTimer = null; }
+                s.otpPending = null;
+                if (s === activeSession) hideOtpPrompt();
+                clearConnectSecrets();
                 if (s.state !== 'error') setSessionStatus(s, 'idle', 'Disconnected');
                 s.ws = null;
                 s.remoteSessionId = null;

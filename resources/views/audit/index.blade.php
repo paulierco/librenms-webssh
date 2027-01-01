@@ -2,7 +2,7 @@
 
 @section('content')
 @include('webssh::partials.styles')
-<div class="container-fluid wssh-wrap wssh-page" style="max-width:1350px">
+<div class="container-fluid wssh-wrap wssh-page" style="max-width:1350px" data-wssh-history-root data-details-base="{{ route('webssh.history.details', ['session' => '__SESSION__']) }}">
     @include('webssh::partials.nav', ['active' => 'history'])
     @if(!empty($isAdmin))
         @include('webssh::partials.proxy-warning')
@@ -25,47 +25,48 @@
     </div>
 
     <div class="wssh-card">
+        @php
+            $evtFilter = $eventFilter ?? 'sessions';
+            $uFilter = $userFilter ?? '';
+            $dFilter = $deviceFilter ?? '';
+            $fFilter = $fromFilter ?? '';
+            $tFilter = $toFilter ?? '';
+            $pOnly = !empty($problemsOnly);
+            $baseParams = array_filter([
+                'q' => $search,
+                'event' => $evtFilter !== 'sessions' ? $evtFilter : '',
+                'user' => $uFilter,
+                'device' => $dFilter,
+                'from' => $fFilter,
+                'to' => $tFilter,
+                'problems' => $pOnly ? '1' : '',
+            ]);
+            $eventOptions = [
+                'sessions' => 'Sessions (completed)',
+                'session_start' => 'Session starts',
+                'bulk_exec' => 'Bulk commands',
+                'sftp' => 'SFTP transfers',
+                'collab' => 'Collaboration events',
+                'watch' => 'Watch events',
+                'approvals' => 'Approvals',
+                'hostkey' => 'Host keys',
+                'policy' => 'Blocked commands',
+                'all' => 'All events',
+            ];
+        @endphp
         <div class="wssh-head">
             <div>
-                <h3><i class="fa fa-history wssh-head-icon" aria-hidden="true"></i>WebSSH — Session History</h3>
+                <h3><i class="fa fa-history wssh-head-icon" aria-hidden="true"></i>Session history</h3>
                 <div class="wssh-sub">Who connected, when, and what happened</div>
             </div>
             <div class="wssh-head-actions">
                 <span class="label {{ !empty($isAdmin) ? 'label-info' : 'label-default' }}">
                     {{ !empty($isAdmin) ? 'Admin view · All users' : 'Your sessions only' }}
                 </span>
+                <a href="{{ route('webssh.history.csv', $baseParams) }}" class="btn btn-default btn-sm"><i class="fa fa-file-excel-o"></i> Export CSV</a>
             </div>
         </div>
         <div>
-            @php
-                $evtFilter = $eventFilter ?? 'sessions';
-                $uFilter = $userFilter ?? '';
-                $dFilter = $deviceFilter ?? '';
-                $fFilter = $fromFilter ?? '';
-                $tFilter = $toFilter ?? '';
-                $pOnly = !empty($problemsOnly);
-                $baseParams = array_filter([
-                    'q' => $search,
-                    'event' => $evtFilter !== 'sessions' ? $evtFilter : '',
-                    'user' => $uFilter,
-                    'device' => $dFilter,
-                    'from' => $fFilter,
-                    'to' => $tFilter,
-                    'problems' => $pOnly ? '1' : '',
-                ]);
-                $eventOptions = [
-                    'sessions' => 'Sessions (completed)',
-                    'session_start' => 'Session starts',
-                    'bulk_exec' => 'Bulk commands',
-                    'sftp' => 'SFTP transfers',
-                    'collab' => 'Collaboration events',
-                    'watch' => 'Watch events',
-                    'approvals' => 'Approvals',
-                    'hostkey' => 'Host keys',
-                    'policy' => 'Blocked commands',
-                    'all' => 'All events',
-                ];
-            @endphp
             @if(!empty($warnings))
                 @foreach($warnings as $warnMsg)
                     <div class="alert alert-warning" role="alert" style="margin-bottom:12px">{{ $warnMsg }}</div>
@@ -76,240 +77,220 @@
                     Older log files reached the search limit. Narrow the date range or enable the database audit table to search everything.
                 </div>
             @endif
-            <form method="GET" action="{{ route('webssh.history') }}" class="form-inline" style="margin-bottom:14px;display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+            <form method="GET" action="{{ route('webssh.history') }}" class="wssh-hist-filters">
+                <label class="sr-only" for="wssh-audit-q">Filter text</label>
+                <input id="wssh-audit-q" type="search" name="q" value="{{ $search }}" maxlength="80" class="form-control input-sm wssh-hf-grow" placeholder="Device, user, command or ID…">
                 <label class="sr-only" for="wssh-audit-event">Event type</label>
-                <select id="wssh-audit-event" name="event" class="form-control input-sm">
+                <select id="wssh-audit-event" name="event" class="form-control input-sm wssh-hf-sel">
                     @foreach($eventOptions as $optVal => $optLabel)
                         <option value="{{ $optVal }}" {{ $evtFilter === $optVal ? 'selected' : '' }}>{{ $optLabel }}</option>
                     @endforeach
                 </select>
-                <label class="sr-only" for="wssh-audit-q">Filter text</label>
-                <input id="wssh-audit-q" type="search" name="q" value="{{ $search }}" maxlength="80" class="form-control input-sm" placeholder="Text, command, path, or ID…" style="min-width:190px">
                 @if(!empty($isAdmin))
                     <label class="sr-only" for="wssh-audit-user">User</label>
-                    <input id="wssh-audit-user" type="text" name="user" value="{{ $uFilter }}" maxlength="64" class="form-control input-sm" placeholder="User" style="width:120px">
+                    <input id="wssh-audit-user" type="text" name="user" value="{{ $uFilter }}" maxlength="64" class="form-control input-sm wssh-hf-sel" placeholder="User" style="width:110px">
                 @endif
                 <label class="sr-only" for="wssh-audit-device">Device</label>
-                <input id="wssh-audit-device" type="text" name="device" value="{{ $dFilter }}" maxlength="80" class="form-control input-sm" placeholder="Device or ID" style="width:130px">
-                <label class="sr-only" for="wssh-audit-from">From date</label>
-                <input id="wssh-audit-from" type="date" name="from" value="{{ $fFilter }}" class="form-control input-sm" title="From date (UTC)">
-                <label class="sr-only" for="wssh-audit-to">To date</label>
-                <input id="wssh-audit-to" type="date" name="to" value="{{ $tFilter }}" class="form-control input-sm" title="To date (UTC)">
-                <label style="font-size:12px;font-weight:normal;margin:0;white-space:nowrap">
+                <input id="wssh-audit-device" type="text" name="device" value="{{ $dFilter }}" maxlength="80" class="form-control input-sm wssh-hf-sel" placeholder="Device or ID" style="width:115px">
+                <label for="wssh-audit-from" class="sr-only">From date (UTC)</label>
+                <input id="wssh-audit-from" type="date" name="from" value="{{ $fFilter }}" class="form-control input-sm wssh-hf-date" title="From date (UTC)" aria-label="From date (UTC)">
+                <label for="wssh-audit-to" class="sr-only">To date (UTC)</label>
+                <input id="wssh-audit-to" type="date" name="to" value="{{ $tFilter }}" class="form-control input-sm wssh-hf-date" title="To date (UTC)" aria-label="To date (UTC)">
+                <span class="text-muted" style="font-size:10px;white-space:nowrap" title="Date filters use UTC">UTC</span>
+                <label style="font-size:12px;font-weight:normal;margin:0;white-space:nowrap;cursor:pointer">
                     <input type="checkbox" name="problems" value="1" {{ $pOnly ? 'checked' : '' }}> Only problems
                 </label>
                 <button type="submit" class="btn btn-primary btn-sm">Filter</button>
                 @if($baseParams !== [])
                     <a href="{{ route('webssh.history') }}" class="btn btn-default btn-sm">Reset</a>
                 @endif
-                <a href="{{ route('webssh.history.csv', $baseParams) }}" class="btn btn-default btn-sm"><i class="fa fa-file-excel-o"></i> Export CSV</a>
             </form>
-            <div class="table-responsive">
-                <table class="wssh-table">
-                    <thead>
-                        <tr>
-                            <th>Timestamp (UTC)</th>
-                            <th>Event</th>
-                            <th>LibreNMS user</th>
-                            <th>SSH user</th>
-                            <th>Device</th>
-                            <th>Target</th>
-                            <th>Details</th>
-                            <th>Duration</th>
-                            <th>Status</th>
-                            <th class="text-right">Transcript</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        @forelse($rows as $row)
-                            @php
-                                $evtName = (string) ($row['event'] ?? 'session_end');
-                                $dur = (int) ($row['duration_s'] ?? 0);
-                                $durLabel = $dur >= 3600
-                                    ? sprintf('%dh %dm', intdiv($dur, 3600), intdiv($dur % 3600, 60))
-                                    : ($dur >= 60 ? sprintf('%dm %ds', intdiv($dur, 60), $dur % 60) : $dur.'s');
-                                $rawStatus = (string) ($row['status'] ?? '');
-                                $statusMap = [
-                                    'client_closed' => ['Closed', 'label-default'],
-                                    'closed' => ['Closed', 'label-default'],
-                                    'connected' => ['Active', 'label-success'],
-                                    'idle_timeout' => ['Idle timeout', 'label-warning'],
-                                    'max_duration' => ['Max duration', 'label-warning'],
-                                    'auth_timeout' => ['Auth timeout', 'label-warning'],
-                                    'connect_timeout' => ['Connect timeout', 'label-warning'],
-                                    'ki_timeout' => ['Code timeout', 'label-warning'],
-                                    'login_timeout' => ['Login timeout', 'label-warning'],
-                                    'ssh_error' => ['SSH error', 'label-danger'],
-                                    'shell_error' => ['Shell error', 'label-danger'],
-                                    'ws_error' => ['Connection lost', 'label-danger'],
-                                    'proxy_shutdown' => ['Proxy restarted', 'label-warning'],
-                                    'admin_killed' => ['Admin killed', 'label-danger'],
-                                    'jump_error' => ['Jump error', 'label-danger'],
-                                    'interrupted' => ['Interrupted', 'label-danger'],
-                                    'cancelled' => ['Cancelled', 'label-default'],
-                                    'aborted' => ['Aborted', 'label-warning'],
-                                    'pending' => ['Pending', 'label-warning'],
-                                    'approved' => ['Approved', 'label-success'],
-                                    'denied' => ['Denied', 'label-danger'],
-                                    'used' => ['Used', 'label-info'],
-                                ];
-                                if (($evtName === 'session_end' || ! isset($row['event'])) && array_key_exists('ssh_authenticated', $row) && $row['ssh_authenticated'] === false) {
-                                    $statusInfo = ['Login failed', 'label-danger'];
-                                } elseif ($rawStatus !== '') {
-                                    $statusInfo = $statusMap[$rawStatus] ?? [$rawStatus, 'label-default'];
-                                } elseif (isset($row['ok'])) {
-                                    $statusInfo = $row['ok'] ? ['OK', 'label-success'] : [(($row['error'] ?? '') === 'interrupted' ? 'Interrupted' : 'Failed'), 'label-danger'];
-                                } elseif ($evtName === 'session_start') {
-                                    $statusInfo = ['Started', 'label-info'];
-                                } elseif ($evtName === 'hostkey_replaced') {
-                                    $statusInfo = ['Replaced', 'label-warning'];
-                                } elseif ($evtName === 'hostkey_rejected') {
-                                    $statusInfo = ['Rejected', 'label-danger'];
-                                } elseif ($evtName === 'hostkey_scanned' || $evtName === 'hostkey_seeded') {
-                                    $statusInfo = ['Added', 'label-info'];
-                                } else {
-                                    $statusInfo = ['—', 'label-default'];
-                                }
-                                $evtBadge = match (true) {
-                                    $evtName === 'bulk_start' => ['Bulk start', 'label-info'],
-                                    $evtName === 'bulk_exec' => ['Bulk', 'label-primary'],
-                                    $evtName === 'bulk_cancel' => ['Bulk cancel', 'label-warning'],
-                                    $evtName === 'sftp_upload' => ['SFTP ↑', 'label-info'],
-                                    $evtName === 'sftp_download' => ['SFTP ↓', 'label-info'],
-                                    $evtName === 'session_start' => ['Start', 'label-info'],
-                                    $evtName === 'watch_start' => ['Watch start', 'label-info'],
-                                    $evtName === 'watch_end' => ['Watch end', 'label-default'],
-                                    $evtName === 'hostkey_replaced' => ['Host key', 'label-warning'],
-                                    $evtName === 'hostkey_rejected' => ['Key rejected', 'label-danger'],
-                                    $evtName === 'hostkey_scanned' => ['Key scanned', 'label-info'],
-                                    $evtName === 'hostkey_seeded' => ['Key added', 'label-info'],
-                                    $evtName === 'approval_requested' => ['Approval req', 'label-warning'],
-                                    $evtName === 'approval_approved' => ['Approved', 'label-success'],
-                                    $evtName === 'approval_denied' => ['Denied', 'label-danger'],
-                                    $evtName === 'approval_used' => ['Approval used', 'label-info'],
-                                    $evtName === 'command_blocked' => ['Blocked', 'label-danger'],
-                                    $evtName === 'setting_changed' => ['Setting', 'label-warning'],
-                                    str_starts_with($evtName, 'collab_') => [str_replace('collab_', 'Collab ', $evtName), 'label-default'],
-                                    default => ['Session', 'label-default'],
-                                };
-                                $rowTone = match (true) {
-                                    $statusInfo[1] === 'label-danger' || $evtBadge[1] === 'label-danger' => 'err',
-                                    $statusInfo[1] === 'label-warning' => 'warn',
-                                    default => '',
-                                };
-                                $tsRaw = (string) ($row['started_at'] ?? $row['at'] ?? '');
-                                $actorDisplay = (string) ($row['user'] ?? '');
-                                if (str_starts_with($evtName, 'collab_')) {
-                                    $ownerU = (string) ($row['owner_user'] ?? '');
-                                    $collabU = (string) ($row['collab_user'] ?? '');
-                                    $actorDisplay = trim(($ownerU !== '' ? $ownerU : '—').' → '.($collabU !== '' ? $collabU : '—'));
-                                } elseif ($evtName === 'watch_start' || $evtName === 'watch_end') {
-                                    $wUser = (string) ($row['watcher_user'] ?? '');
-                                    $actorDisplay = $wUser !== '' ? ($wUser.' watching '.$actorDisplay) : $actorDisplay;
-                                }
-                            @endphp
-                            <tr data-wssh-tone="{{ $rowTone }}">
-                                <td class="text-nowrap">{{ $tsRaw !== '' ? str_replace(['T', 'Z'], [' ', ''], substr($tsRaw, 0, 19)) : '—' }}</td>
-                                <td class="text-nowrap"><span class="label {{ $evtBadge[1] }}">{{ $evtBadge[0] }}</span></td>
-                                <td>
-                                    {{ $actorDisplay !== '' ? $actorDisplay : '—' }}
-                                    @if(!empty($row['killed_by']))
-                                        <br><small class="text-danger">by {{ $row['killed_by'] }}</small>
-                                    @endif
-                                    @php
-                                        $approverName = (string) ($row['approver'] ?? $row['approver_user'] ?? '');
-                                    @endphp
-                                    @if($evtName === 'approval_denied' && $approverName !== '')
-                                        <br><small class="text-danger">Denied by {{ $approverName }}</small>
-                                    @elseif($evtName !== 'approval_requested' && $approverName !== '')
-                                        <br><small class="text-muted">Approved by {{ $approverName }}</small>
-                                    @endif
-                                </td>
-                                <td><code>{{ $row['ssh_user'] ?? '—' }}</code></td>
-                                <td>
-                                    @if(!empty($row['device_id']))
-                                        <a href="{{ route('device.webssh', ['device' => $row['device_id']]) }}">{{ $row['hostname'] ?? ('Device #'.$row['device_id']) }}</a>
-                                    @else
-                                        {{ $row['hostname'] ?? '—' }}
-                                    @endif
-                                    @if(!empty($row['reason']))
-                                        <br><small class="text-muted"><i class="fa fa-tag"></i> {{ $row['reason'] }}</small>
-                                    @endif
-                                    @if(!empty($row['approval_id']))
-                                        <br><small class="text-muted">Approval: <code>{{ $row['approval_id'] }}</code></small>
-                                    @endif
-                                </td>
-                                <td>
-                                    @if(!empty($row['host']))
-                                        <code>{{ $row['host'].':'.($row['port'] ?? 22) }}</code>
-                                    @else
-                                        <span class="text-muted">—</span>
-                                    @endif
-                                    @if(!empty($row['jump_host']))
-                                        <br><small class="text-muted">via {{ $row['jump_host'] }}</small>
-                                    @endif
-                                </td>
-                                <td style="max-width:260px;word-break:break-word">
-                                    @if(in_array($evtName, ['bulk_start', 'bulk_exec', 'bulk_cancel', 'command_blocked'], true) && isset($row['command']))
-                                        <code>{{ \Illuminate\Support\Str::limit((string) $row['command'], 80) }}</code>
-                                        @if($evtName === 'command_blocked' && !empty($row['reason']))<br><small class="text-danger">{{ $row['reason'] }}</small>@endif
-                                    @elseif(($evtName === 'sftp_upload' || $evtName === 'sftp_download') && isset($row['path']))
-                                        <code>{{ (string) $row['path'] }}</code>
-                                        @if(isset($row['size'])) <small class="text-muted">({{ number_format((int) $row['size']) }} B)</small>@endif
-                                        @if(!empty($row['error']))<br><small class="text-danger">{{ $row['error'] }}</small>@endif
-                                    @elseif(!empty($row['new_fingerprint']) || !empty($row['fingerprint']))
-                                        <small><code>{{ substr((string) ($row['new_fingerprint'] ?? $row['fingerprint']), 0, 24) }}</code></small>
-                                    @elseif($evtName === 'setting_changed')
-                                        Hide secrets in recordings: {{ !empty($row['old_value']) ? 'On' : 'Off' }} &rarr; {{ !empty($row['new_value']) ? 'On' : 'Off' }}
-                                    @elseif(!empty($row['auth_method']))
-                                        {{ $row['auth_method'] }}
-                                    @else
-                                        <span class="text-muted">—</span>
-                                    @endif
-                                    @if(!empty($row['cast_truncated']))
-                                        <br><small class="text-warning"><i class="fa fa-scissors"></i> Recording cut at the size limit</small>
-                                    @endif
-                                    @if(array_key_exists('redacted', $row) && $row['redacted'] === false && (!empty($row['has_transcript']) || !empty($row['has_cast'])))
-                                        <br><span class="label label-warning" title="Saved while hiding secrets was turned off">Not redacted</span>
-                                    @endif
-                                </td>
-                                <td class="text-nowrap">{{ $dur > 0 ? $durLabel : (isset($row['duration_ms']) ? ((int) $row['duration_ms']).'ms' : ($evtName === 'session_end' || !isset($row['event']) ? $durLabel : '—')) }}</td>
-                                <td><span class="label {{ $statusInfo[1] }}">{{ $statusInfo[0] }}</span></td>
-                                <td class="text-right text-nowrap">
-                                    @if(!empty($row['has_cast']) && !empty($row['session_id']))
-                                        <button type="button" class="btn btn-primary btn-xs"
-                                                data-wssh-replay
-                                                data-cast-url="{{ route('webssh.cast', ['session' => $row['session_id']]) }}"
-                                                data-label="{{ ($row['hostname'] ?? 'Device').' · '.($row['user'] ?? '').' · '.substr($tsRaw, 0, 19) }}"><i class="fa fa-play"></i> Replay</button>
-                                    @endif
-                                    @if(!empty($row['has_transcript']) && !empty($row['session_id']))
-                                        <button type="button" class="btn btn-default btn-xs"
-                                                data-wssh-view-transcript
-                                                data-url="{{ route('webssh.transcript', ['session' => $row['session_id']]) }}"
-                                                data-download="{{ route('webssh.transcript', ['session' => $row['session_id'], 'download' => 1]) }}"
-                                                data-label="{{ ($row['hostname'] ?? 'Device').' · '.($row['user'] ?? '').' · '.substr($tsRaw, 0, 19) }}">View</button>
-                                        <a class="btn btn-default btn-xs" href="{{ route('webssh.transcript', ['session' => $row['session_id'], 'download' => 1]) }}">Download</a>
-                                    @elseif(!empty($row['recording_deleted_days']))
-                                        <small class="text-muted">Recording deleted after {{ (int) $row['recording_deleted_days'] }} days</small>
-                                    @elseif(empty($row['has_cast']))
-                                        <span class="text-muted">—</span>
-                                    @endif
-                                </td>
+
+            <div id="wssh-hist-layout" class="wssh-hist-layout no-details">
+                <div class="table-responsive">
+                    <table class="wssh-table">
+                        <thead>
+                            <tr>
+                                <th>Started</th>
+                                <th>Device</th>
+                                <th>User</th>
+                                <th>Duration</th>
+                                <th>Result</th>
                             </tr>
-                        @empty
-                            <tr><td colspan="10"><div class="wssh-empty">
-                    <div class="wssh-empty-icon"><i class="fa fa-history" aria-hidden="true"></i></div>
-                    <div>
-                        <div class="wssh-empty-title">No matching sessions</div>
-                        <div class="wssh-empty-body">New sessions appear here. If you set a filter, try resetting it.</div>
+                        </thead>
+                        <tbody>
+                            @forelse($rows as $row)
+                                @php
+                                    $evtName = (string) ($row['event'] ?? 'session_end');
+                                    $rowSessionId = (string) ($row['session_id'] ?? '');
+                                    $dur = (int) ($row['duration_s'] ?? 0);
+                                    $durLabel = $dur >= 3600
+                                        ? sprintf('%dh %dm', intdiv($dur, 3600), intdiv($dur % 3600, 60))
+                                        : ($dur >= 60 ? sprintf('%dm %ds', intdiv($dur, 60), $dur % 60) : $dur.'s');
+                                    $rawStatus = (string) ($row['status'] ?? '');
+                                    $statusMap = [
+                                        'client_closed' => ['Closed', 'label-default'],
+                                        'closed' => ['Closed', 'label-default'],
+                                        'connected' => ['Active', 'label-success'],
+                                        'idle_timeout' => ['Idle timeout', 'label-warning'],
+                                        'max_duration' => ['Max duration', 'label-warning'],
+                                        'auth_timeout' => ['Auth timeout', 'label-warning'],
+                                        'connect_timeout' => ['Connect timeout', 'label-warning'],
+                                        'ki_timeout' => ['Code timeout', 'label-warning'],
+                                        'login_timeout' => ['Login timeout', 'label-warning'],
+                                        'ssh_error' => ['SSH error', 'label-danger'],
+                                        'shell_error' => ['Shell error', 'label-danger'],
+                                        'ws_error' => ['Connection lost', 'label-danger'],
+                                        'proxy_shutdown' => ['Proxy restarted', 'label-warning'],
+                                        'admin_killed' => ['Admin killed', 'label-danger'],
+                                        'jump_error' => ['Jump error', 'label-danger'],
+                                        'interrupted' => ['Interrupted', 'label-danger'],
+                                        'cancelled' => ['Cancelled', 'label-default'],
+                                        'aborted' => ['Aborted', 'label-warning'],
+                                        'pending' => ['Pending', 'label-warning'],
+                                        'approved' => ['Approved', 'label-success'],
+                                        'denied' => ['Denied', 'label-danger'],
+                                        'used' => ['Used', 'label-info'],
+                                    ];
+                                    if (($evtName === 'session_end' || ! isset($row['event'])) && array_key_exists('ssh_authenticated', $row) && $row['ssh_authenticated'] === false) {
+                                        $statusInfo = ['Login failed', 'label-danger'];
+                                    } elseif ($rawStatus !== '') {
+                                        $statusInfo = $statusMap[$rawStatus] ?? [$rawStatus, 'label-default'];
+                                    } elseif (isset($row['ok'])) {
+                                        $statusInfo = $row['ok'] ? ['OK', 'label-success'] : [(($row['error'] ?? '') === 'interrupted' ? 'Interrupted' : 'Failed'), 'label-danger'];
+                                    } elseif ($evtName === 'session_start') {
+                                        $statusInfo = ['Started', 'label-info'];
+                                    } elseif ($evtName === 'hostkey_replaced') {
+                                        $statusInfo = ['Replaced', 'label-warning'];
+                                    } elseif ($evtName === 'hostkey_rejected') {
+                                        $statusInfo = ['Rejected', 'label-danger'];
+                                    } elseif ($evtName === 'hostkey_scanned' || $evtName === 'hostkey_seeded') {
+                                        $statusInfo = ['Added', 'label-info'];
+                                    } else {
+                                        $statusInfo = ['—', 'label-default'];
+                                    }
+                                    $evtBadge = match (true) {
+                                        $evtName === 'bulk_start' => ['Bulk start', 'label-info'],
+                                        $evtName === 'bulk_exec' => ['Bulk', 'label-primary'],
+                                        $evtName === 'bulk_cancel' => ['Bulk cancel', 'label-warning'],
+                                        $evtName === 'sftp_upload' => ['SFTP ↑', 'label-info'],
+                                        $evtName === 'sftp_download' => ['SFTP ↓', 'label-info'],
+                                        $evtName === 'session_start' => ['Start', 'label-info'],
+                                        $evtName === 'watch_start' => ['Watch start', 'label-info'],
+                                        $evtName === 'watch_end' => ['Watch end', 'label-default'],
+                                        $evtName === 'hostkey_replaced' => ['Host key', 'label-warning'],
+                                        $evtName === 'hostkey_rejected' => ['Key rejected', 'label-danger'],
+                                        $evtName === 'hostkey_scanned' => ['Key scanned', 'label-info'],
+                                        $evtName === 'hostkey_seeded' => ['Key added', 'label-info'],
+                                        $evtName === 'approval_requested' => ['Approval req', 'label-warning'],
+                                        $evtName === 'approval_approved' => ['Approved', 'label-success'],
+                                        $evtName === 'approval_denied' => ['Denied', 'label-danger'],
+                                        $evtName === 'approval_used' => ['Approval used', 'label-info'],
+                                        $evtName === 'command_blocked' => ['Blocked', 'label-danger'],
+                                        $evtName === 'setting_changed' => ['Setting', 'label-warning'],
+                                        str_starts_with($evtName, 'collab_') => [str_replace('collab_', 'Collab ', $evtName), 'label-default'],
+                                        default => null,
+                                    };
+                                    $rowTone = match (true) {
+                                        $statusInfo[1] === 'label-danger' || ($evtBadge && $evtBadge[1] === 'label-danger') => 'err',
+                                        $statusInfo[1] === 'label-warning' => 'warn',
+                                        default => '',
+                                    };
+                                    $tsRaw = (string) ($row['started_at'] ?? $row['at'] ?? '');
+                                    $tsUtcText = $tsRaw !== '' ? str_replace(['T', 'Z'], [' ', ''], substr($tsRaw, 0, 19)).' UTC' : '—';
+                                    $actorDisplay = (string) ($row['user'] ?? '');
+                                    if (str_starts_with($evtName, 'collab_')) {
+                                        $ownerU = (string) ($row['owner_user'] ?? '');
+                                        $collabU = (string) ($row['collab_user'] ?? '');
+                                        $actorDisplay = trim(($ownerU !== '' ? $ownerU : '—').' → '.($collabU !== '' ? $collabU : '—'));
+                                    } elseif ($evtName === 'watch_start' || $evtName === 'watch_end') {
+                                        $wUser = (string) ($row['watcher_user'] ?? '');
+                                        $actorDisplay = $wUser !== '' ? ($wUser.' watching '.$actorDisplay) : $actorDisplay;
+                                    }
+                                    $approverName = (string) ($row['approver'] ?? $row['approver_user'] ?? '');
+                                    $durDisplay = $dur > 0 ? $durLabel : (isset($row['duration_ms']) ? ((int) $row['duration_ms']).'ms' : ($evtName === 'session_end' || !isset($row['event']) ? $durLabel : '—'));
+                                @endphp
+                                <tr class="{{ $rowSessionId !== '' ? 'wssh-hist-row' : '' }}" data-wssh-tone="{{ $rowTone }}" @if($rowSessionId !== '') data-session-id="{{ $rowSessionId }}" tabindex="0" aria-selected="false" @endif>
+                                    <td class="text-nowrap">
+                                        @if($tsRaw !== '')
+                                            <time datetime="{{ $tsRaw }}" data-wssh-utc="{{ $tsRaw }}" title="{{ $tsUtcText }}">{{ str_replace(['T', 'Z'], [' ', ''], substr($tsRaw, 0, 19)) }}</time>
+                                        @else
+                                            —
+                                        @endif
+                                    </td>
+                                    <td>
+                                        @if(!empty($row['device_id']))
+                                            <a href="{{ route('device.webssh', ['device' => $row['device_id']]) }}">{{ $row['hostname'] ?? ('Device #'.$row['device_id']) }}</a>
+                                        @else
+                                            {{ $row['hostname'] ?? ($row['host'] ?? '—') }}
+                                        @endif
+                                        @if(!empty($row['reason']))
+                                            <br><small class="text-muted"><i class="fa fa-tag"></i> {{ $row['reason'] }}</small>
+                                        @endif
+                                        @if(!empty($row['jump_host']))
+                                            <br><small class="text-muted">via {{ $row['jump_host'] }}</small>
+                                        @endif
+                                        @if(in_array($evtName, ['bulk_start', 'bulk_exec', 'bulk_cancel', 'command_blocked'], true) && isset($row['command']))
+                                            <br><code>{{ \Illuminate\Support\Str::limit((string) $row['command'], 64) }}</code>
+                                        @elseif(($evtName === 'sftp_upload' || $evtName === 'sftp_download') && isset($row['path']))
+                                            <br><code>{{ (string) $row['path'] }}</code>
+                                        @elseif($evtName === 'setting_changed')
+                                            <br><small class="text-muted">Hide secrets: {{ !empty($row['old_value']) ? 'On' : 'Off' }} &rarr; {{ !empty($row['new_value']) ? 'On' : 'Off' }}</small>
+                                        @endif
+                                    </td>
+                                    <td>
+                                        {{ $actorDisplay !== '' ? $actorDisplay : '—' }}
+                                        @if($evtBadge !== null)
+                                            <span class="label {{ $evtBadge[1] }}" style="margin-left:4px">{{ $evtBadge[0] }}</span>
+                                        @endif
+                                        @if(!empty($row['killed_by']))
+                                            <br><small class="text-danger">by {{ $row['killed_by'] }}</small>
+                                        @elseif($evtName === 'approval_denied' && $approverName !== '')
+                                            <br><small class="text-danger">Denied by {{ $approverName }}</small>
+                                        @elseif($evtName !== 'approval_requested' && $approverName !== '')
+                                            <br><small class="text-muted">Approved by {{ $approverName }}</small>
+                                        @endif
+                                    </td>
+                                    <td class="text-nowrap">{{ $durDisplay }}</td>
+                                    <td>
+                                        <span class="label {{ $statusInfo[1] }}">{{ $statusInfo[0] }}</span>
+                                        @if(!empty($row['cast_truncated']))
+                                            <br><small class="text-warning"><i class="fa fa-scissors"></i> Recording cut</small>
+                                        @endif
+                                        @if(array_key_exists('redacted', $row) && $row['redacted'] === false && (!empty($row['has_transcript']) || !empty($row['has_cast'])))
+                                            <br><span class="label label-warning" title="Saved while hiding secrets was turned off">Not redacted</span>
+                                        @endif
+                                        @if(!empty($row['recording_deleted_days']))
+                                            <br><small class="text-muted">Recording deleted after {{ (int) $row['recording_deleted_days'] }} days</small>
+                                        @endif
+                                    </td>
+                                </tr>
+                            @empty
+                                <tr><td colspan="5"><div class="wssh-empty">
+                                    <div class="wssh-empty-icon"><i class="fa fa-history" aria-hidden="true"></i></div>
+                                    <div>
+                                        <div class="wssh-empty-title">No matching sessions</div>
+                                        <div class="wssh-empty-body">New sessions appear here. If you set a filter, try resetting it.</div>
+                                    </div>
+                                </div></td></tr>
+                            @endforelse
+                        </tbody>
+                    </table>
+                </div>
+
+                <aside id="wssh-hist-details" class="wssh-hist-details" hidden aria-live="polite" aria-label="Session details">
+                    <div class="wssh-hist-details-head">
+                        <h4 id="wssh-hd-title">Session</h4>
+                        <button type="button" id="wssh-hd-close" class="btn btn-default btn-xs" aria-label="Close session details">×</button>
                     </div>
-                </div></td></tr>
-                        @endforelse
-                    </tbody>
-                </table>
+                    <div id="wssh-hd-sub" class="wssh-hist-details-sub"></div>
+                    <div id="wssh-hd-actions" class="wssh-hist-actions"></div>
+                    <div id="wssh-hd-body"></div>
+                </aside>
             </div>
+
             @if(!empty($hasNewer) || !empty($hasOlder))
-                <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px">
+                <div class="wssh-hist-pager">
                     <div>
                         @if(!empty($hasNewer) && !empty($prevCursor))
                             <a href="{{ route('webssh.history', array_merge($baseParams, ['cursor' => $prevCursor, 'dir' => 'newer'])) }}" class="btn btn-default btn-sm">&larr; Newer</a>
@@ -343,6 +324,7 @@
 <script src="{{ route('webssh.asset', ['file' => 'xterm-addon-search.min.js', 'v' => \LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion()]) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'webssh-common.js', 'v' => \LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion()]) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'webssh-core.js', 'v' => \LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion()]) }}"></script>
+<script src="{{ route('webssh.asset', ['file' => 'webssh-history.js', 'v' => \LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion()]) }}"></script>
 <script>
 (function () {
     'use strict';

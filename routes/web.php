@@ -183,6 +183,10 @@ Route::middleware(['web', 'auth'])->group(function (): void {
         ->where('session', '[a-f0-9-]{16,64}')
         ->name('webssh.transcript');
 
+    Route::get('/plugin/webssh/history/{session}/details', [WebSshAuditController::class, 'details'])
+        ->where('session', '[a-f0-9-]{16,64}')
+        ->name('webssh.history.details');
+
     Route::get('/plugin/webssh/history/{session}/cast', [WebSshAuditController::class, 'cast'])
         ->where('session', '[a-f0-9-]{16,64}')
         ->name('webssh.cast');

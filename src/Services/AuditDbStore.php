@@ -785,6 +785,85 @@ final class AuditDbStore
     }
 
     /**
+     * Return all audit events recorded for a single session UUID (plus any linked approval events).
+     *
+     * @return list<array<string, mixed>>
+     */
+    public static function findSessionTimeline(string $sessionId): array
+    {
+        if (! self::isAvailable() || ! preg_match('/\A[a-f0-9-]{16,64}\z/i', $sessionId)) {
+            return [];
+        }
+        try {
+            $rawModels = WebSshAuditEvent::query()
+                ->where('session_id', $sessionId)
+                ->orderBy('occurred_at')
+                ->orderBy('id')
+                ->limit(200)
+                ->get();
+            $models = is_array($rawModels) ? $rawModels : $rawModels->all();
+            $events = [];
+            $approvalIds = [];
+            foreach ($models as $m) {
+                $entry = is_array($m->payload) ? $m->payload : $m->toArray();
+                $events[] = self::stripSensitive($entry);
+                $aid = isset($entry['approval_id']) && is_string($entry['approval_id']) ? trim($entry['approval_id']) : '';
+                if ($aid !== '' && preg_match('/\A[a-f0-9]{16,64}\z/i', $aid) === 1) {
+                    $approvalIds[$aid] = true;
+                }
+            }
+            if ($approvalIds !== []) {
+                foreach (self::findApprovalEvents(array_keys($approvalIds)) as $appEvt) {
+                    $events[] = $appEvt;
+                }
+            }
+
+            return $events;
+        } catch (Throwable) {
+            return [];
+        }
+    }
+
+    /**
+     * Load approval lifecycle events linked to any of the given approval IDs.
+     *
+     * @param list<string> $approvalIds
+     * @return list<array<string, mixed>>
+     */
+    public static function findApprovalEvents(array $approvalIds): array
+    {
+        if (! self::isAvailable() || $approvalIds === []) {
+            return [];
+        }
+        $events = [];
+        try {
+            foreach ($approvalIds as $aid) {
+                if (! preg_match('/\A[a-f0-9]{16,64}\z/i', $aid)) {
+                    continue;
+                }
+                $rawApp = WebSshAuditEvent::query()
+                    ->whereIn('event', ['approval_requested', 'approval_approved', 'approval_denied', 'approval_used'])
+                    ->where('payload', 'like', '%'.$aid.'%')
+                    ->orderBy('occurred_at')
+                    ->orderBy('id')
+                    ->limit(20)
+                    ->get();
+                $appModels = is_array($rawApp) ? $rawApp : $rawApp->all();
+                foreach ($appModels as $am) {
+                    $entry = is_array($am->payload) ? $am->payload : $am->toArray();
+                    if ((string) ($entry['approval_id'] ?? '') === $aid) {
+                        $events[] = self::stripSensitive($entry);
+                    }
+                }
+            }
+        } catch (Throwable) {
+            return [];
+        }
+
+        return $events;
+    }
+
+    /**
      * Delete database audit events older than $retentionDays in small batches.
      * Converts the UTC cutoff to PHP's default timezone to match stored occurred_at values.
      *

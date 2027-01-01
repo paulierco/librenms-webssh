@@ -160,6 +160,46 @@ final class WebSshAuditController
         return response($content, 200, $headers);
     }
 
+    /**
+     * Lazy-loaded JSON details & deduplicated timeline for a single session.
+     * Uses the exact same authorization gate as transcript()/cast(), returning 404
+     * identically whether the session does not exist or the user may not see it.
+     */
+    public function details(string $session, Request $request, AuditLogReader $reader): JsonResponse
+    {
+        $user = $request->user();
+        abort_unless(
+            WebSshServiceProvider::isEnabled()
+            && config('webssh.audit_enabled', true)
+            && WebSshPolicy::allows($user, 'connect'),
+            403
+        );
+
+        if (! preg_match('/\A[a-f0-9-]{16,64}\z/i', $session)) {
+            return response()->json(['error' => 'Session not found.'], 404);
+        }
+
+        $details = $reader->findSessionDetails($session, $user);
+        if ($details === null) {
+            return response()->json(['error' => 'Session not found.'], 404);
+        }
+
+        $rec = $details['session'];
+        $deviceId = (int) ($rec['device_id'] ?? 0);
+
+        return response()->json([
+            'session' => $rec,
+            'timeline' => $details['timeline'],
+            'truncated' => $details['truncated'],
+            'links' => [
+                'cast' => ! empty($rec['has_cast']) ? route('webssh.cast', ['session' => $session]) : null,
+                'transcript' => ! empty($rec['has_transcript']) ? route('webssh.transcript', ['session' => $session]) : null,
+                'download' => ! empty($rec['has_transcript']) ? route('webssh.transcript', ['session' => $session, 'download' => 1]) : null,
+                'device' => $deviceId > 0 ? route('device.webssh', ['device' => $deviceId]) : null,
+            ],
+        ]);
+    }
+
     public function activeSessions(Request $request): JsonResponse
     {
         $user = $request->user();

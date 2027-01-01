@@ -94,4 +94,6 @@ jobs:
         working-directory: proxy
         run: npm ci
       - name: Run real headless Chrome browser tests against real proxy and SSH servers
-        run: node tests/browser/workspace-ui.mjs
+        run: |
+          node tests/browser/workspace-ui.mjs
+          node tests/browser/signin-history.mjs
