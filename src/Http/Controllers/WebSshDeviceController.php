@@ -135,6 +135,7 @@ final class WebSshDeviceController
         // Sensitive device group change approval / break-glass enforcement (Issues #11, #18, #19).
         $breakGlass = false;
         $approvalToConsume = null;
+        $approvalApprover = '';
         $approvalUid = (int) ($user?->user_id ?? $user?->id ?? 0);
         if (ChangeApprovalStore::isSensitiveDevice($device)) {
             $wantBreakGlass = filter_var($request->input('break_glass', false), FILTER_VALIDATE_BOOLEAN);
@@ -188,6 +189,8 @@ final class WebSshDeviceController
                         return response()->json(['error' => ChangeApprovalStore::STORAGE_ERROR_MESSAGE], 503);
                     }
                     $approvalToConsume = $approvalId;
+                    $foundApproval = $approvalStore->find($approvalId);
+                    $approvalApprover = (string) ($foundApproval['approver_user'] ?? '');
                 }
             }
         }
@@ -315,6 +318,8 @@ final class WebSshDeviceController
                 'brokered' => $brokered,
                 'broker_username' => $brokerUser ?? '',
                 'break_glass' => $breakGlass,
+                'approval_id' => $approvalToConsume ?? '',
+                'approver' => $approvalApprover,
             ],
             $secret,
             (int) config('webssh.ticket_ttl_seconds', 30)

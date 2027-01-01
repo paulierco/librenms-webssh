@@ -123,6 +123,18 @@ final class TicketSigner
         if (! empty($claims['break_glass'])) {
             $payload['break_glass'] = true;
         }
+        if (isset($claims['approval_id']) && is_string($claims['approval_id'])) {
+            $aid = trim($claims['approval_id']);
+            if (preg_match('/\A[a-f0-9]{16,64}\z/i', $aid) === 1) {
+                $payload['approval_id'] = $aid;
+            }
+        }
+        if (isset($claims['approver']) && is_string($claims['approver'])) {
+            $ap = trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', $claims['approver']));
+            if ($ap !== '') {
+                $payload['approver'] = TextLimit::bytes($ap, 128);
+            }
+        }
 
         $encoded = self::base64UrlEncode((string) json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
         $sig = self::base64UrlEncode(hash_hmac('sha256', $encoded, $secret, true));

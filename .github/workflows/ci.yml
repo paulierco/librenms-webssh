@@ -29,6 +29,39 @@ jobs:
           composer install --no-interaction --no-scripts --prefer-dist
           vendor/bin/phpstan analyse --no-progress
 
+  database:
+    runs-on: ubuntu-latest
+    services:
+      mariadb:
+        image: mariadb:10.11
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: webssh_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: pdo_mysql, zlib
+      - name: Install dev dependencies
+        run: composer install --no-interaction --no-scripts --prefer-dist
+      - name: Run real MariaDB audit database tests
+        env:
+          DB_CONNECTION: mysql
+          DB_HOST: 127.0.0.1
+          DB_PORT: 3306
+          DB_DATABASE: webssh_test
+          DB_USERNAME: root
+          DB_PASSWORD: root
+        run: php -d zend.assertions=1 -d assert.exception=1 tests/database.php
+
   proxy:
     runs-on: ubuntu-latest
     timeout-minutes: 5

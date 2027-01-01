@@ -8,6 +8,7 @@ require_once __DIR__.'/../src/Services/WebSshPolicy.php';
 require_once __DIR__.'/../src/Services/AdhocPolicyStore.php';
 require_once __DIR__.'/../src/Services/TargetResolver.php';
 require_once __DIR__.'/../src/Services/TicketSigner.php';
+require_once __DIR__.'/../src/Services/AuditDbStore.php';
 require_once __DIR__.'/../src/Services/AuditLogReader.php';
 require_once __DIR__.'/../src/Services/UserPreferences.php';
 require_once __DIR__.'/../src/Services/KeyVault.php';

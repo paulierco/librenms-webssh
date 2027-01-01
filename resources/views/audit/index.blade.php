@@ -37,32 +37,70 @@
         <div>
             @php
                 $evtFilter = $eventFilter ?? 'sessions';
-                $csvParams = array_filter(['q' => $search, 'event' => $evtFilter !== 'sessions' ? $evtFilter : '']);
+                $uFilter = $userFilter ?? '';
+                $dFilter = $deviceFilter ?? '';
+                $fFilter = $fromFilter ?? '';
+                $tFilter = $toFilter ?? '';
+                $pOnly = !empty($problemsOnly);
+                $baseParams = array_filter([
+                    'q' => $search,
+                    'event' => $evtFilter !== 'sessions' ? $evtFilter : '',
+                    'user' => $uFilter,
+                    'device' => $dFilter,
+                    'from' => $fFilter,
+                    'to' => $tFilter,
+                    'problems' => $pOnly ? '1' : '',
+                ]);
                 $eventOptions = [
                     'sessions' => 'Sessions (completed)',
                     'session_start' => 'Session starts',
                     'bulk_exec' => 'Bulk commands',
                     'sftp' => 'SFTP transfers',
                     'collab' => 'Collaboration events',
-                    'hostkey' => 'Host key replacements',
+                    'watch' => 'Watch events',
+                    'approvals' => 'Approvals',
+                    'hostkey' => 'Host keys',
                     'policy' => 'Blocked commands',
                     'all' => 'All events',
                 ];
             @endphp
+            @if(!empty($warnings))
+                @foreach($warnings as $warnMsg)
+                    <div class="alert alert-warning" role="alert" style="margin-bottom:12px">{{ $warnMsg }}</div>
+                @endforeach
+            @endif
+            @if(!empty($truncated))
+                <div class="alert alert-warning" role="status" style="margin-bottom:12px">
+                    Older log files reached the search limit. Narrow the date range or enable the database audit table to search everything.
+                </div>
+            @endif
             <form method="GET" action="{{ route('webssh.history') }}" class="form-inline" style="margin-bottom:14px;display:flex;flex-wrap:wrap;gap:8px;align-items:center">
                 <label class="sr-only" for="wssh-audit-event">Event type</label>
-                <select id="wssh-audit-event" name="event" class="form-control">
+                <select id="wssh-audit-event" name="event" class="form-control input-sm">
                     @foreach($eventOptions as $optVal => $optLabel)
                         <option value="{{ $optVal }}" {{ $evtFilter === $optVal ? 'selected' : '' }}>{{ $optLabel }}</option>
                     @endforeach
                 </select>
-                <label class="sr-only" for="wssh-audit-q">Filter sessions</label>
-                <input id="wssh-audit-q" type="search" name="q" value="{{ $search }}" maxlength="80" class="form-control" placeholder="Filter by device, IP, username, command, or path…" style="min-width:260px">
-                <button type="submit" class="btn btn-primary">Filter</button>
-                @if($search !== '' || $evtFilter !== 'sessions')
-                    <a href="{{ route('webssh.history') }}" class="btn btn-default">Reset</a>
+                <label class="sr-only" for="wssh-audit-q">Filter text</label>
+                <input id="wssh-audit-q" type="search" name="q" value="{{ $search }}" maxlength="80" class="form-control input-sm" placeholder="Text, command, path, or ID…" style="min-width:190px">
+                @if(!empty($isAdmin))
+                    <label class="sr-only" for="wssh-audit-user">User</label>
+                    <input id="wssh-audit-user" type="text" name="user" value="{{ $uFilter }}" maxlength="64" class="form-control input-sm" placeholder="User" style="width:120px">
                 @endif
-                <a href="{{ route('webssh.history.csv', $csvParams) }}" class="btn btn-default"><i class="fa fa-file-excel-o"></i> Export CSV</a>
+                <label class="sr-only" for="wssh-audit-device">Device</label>
+                <input id="wssh-audit-device" type="text" name="device" value="{{ $dFilter }}" maxlength="80" class="form-control input-sm" placeholder="Device or ID" style="width:130px">
+                <label class="sr-only" for="wssh-audit-from">From date</label>
+                <input id="wssh-audit-from" type="date" name="from" value="{{ $fFilter }}" class="form-control input-sm" title="From date (UTC)">
+                <label class="sr-only" for="wssh-audit-to">To date</label>
+                <input id="wssh-audit-to" type="date" name="to" value="{{ $tFilter }}" class="form-control input-sm" title="To date (UTC)">
+                <label style="font-size:12px;font-weight:normal;margin:0;white-space:nowrap">
+                    <input type="checkbox" name="problems" value="1" {{ $pOnly ? 'checked' : '' }}> Only problems
+                </label>
+                <button type="submit" class="btn btn-primary btn-sm">Filter</button>
+                @if($baseParams !== [])
+                    <a href="{{ route('webssh.history') }}" class="btn btn-default btn-sm">Reset</a>
+                @endif
+                <a href="{{ route('webssh.history.csv', $baseParams) }}" class="btn btn-default btn-sm"><i class="fa fa-file-excel-o"></i> Export CSV</a>
             </form>
             <div class="table-responsive">
                 <table class="wssh-table">
@@ -96,28 +134,57 @@
                                     'idle_timeout' => ['Idle timeout', 'label-warning'],
                                     'max_duration' => ['Max duration', 'label-warning'],
                                     'auth_timeout' => ['Auth timeout', 'label-warning'],
+                                    'connect_timeout' => ['Connect timeout', 'label-warning'],
+                                    'ki_timeout' => ['Code timeout', 'label-warning'],
+                                    'login_timeout' => ['Login timeout', 'label-warning'],
                                     'ssh_error' => ['SSH error', 'label-danger'],
                                     'shell_error' => ['Shell error', 'label-danger'],
+                                    'ws_error' => ['Connection lost', 'label-danger'],
+                                    'proxy_shutdown' => ['Proxy restarted', 'label-warning'],
                                     'admin_killed' => ['Admin killed', 'label-danger'],
                                     'jump_error' => ['Jump error', 'label-danger'],
+                                    'interrupted' => ['Interrupted', 'label-danger'],
+                                    'cancelled' => ['Cancelled', 'label-default'],
+                                    'aborted' => ['Aborted', 'label-warning'],
+                                    'pending' => ['Pending', 'label-warning'],
+                                    'approved' => ['Approved', 'label-success'],
+                                    'denied' => ['Denied', 'label-danger'],
+                                    'used' => ['Used', 'label-info'],
                                 ];
-                                if ($rawStatus !== '') {
+                                if (($evtName === 'session_end' || ! isset($row['event'])) && array_key_exists('ssh_authenticated', $row) && $row['ssh_authenticated'] === false) {
+                                    $statusInfo = ['Login failed', 'label-danger'];
+                                } elseif ($rawStatus !== '') {
                                     $statusInfo = $statusMap[$rawStatus] ?? [$rawStatus, 'label-default'];
                                 } elseif (isset($row['ok'])) {
-                                    $statusInfo = $row['ok'] ? ['OK', 'label-success'] : ['Failed', 'label-danger'];
+                                    $statusInfo = $row['ok'] ? ['OK', 'label-success'] : [(($row['error'] ?? '') === 'interrupted' ? 'Interrupted' : 'Failed'), 'label-danger'];
                                 } elseif ($evtName === 'session_start') {
                                     $statusInfo = ['Started', 'label-info'];
                                 } elseif ($evtName === 'hostkey_replaced') {
                                     $statusInfo = ['Replaced', 'label-warning'];
+                                } elseif ($evtName === 'hostkey_rejected') {
+                                    $statusInfo = ['Rejected', 'label-danger'];
+                                } elseif ($evtName === 'hostkey_scanned' || $evtName === 'hostkey_seeded') {
+                                    $statusInfo = ['Added', 'label-info'];
                                 } else {
                                     $statusInfo = ['—', 'label-default'];
                                 }
                                 $evtBadge = match (true) {
+                                    $evtName === 'bulk_start' => ['Bulk start', 'label-info'],
                                     $evtName === 'bulk_exec' => ['Bulk', 'label-primary'],
+                                    $evtName === 'bulk_cancel' => ['Bulk cancel', 'label-warning'],
                                     $evtName === 'sftp_upload' => ['SFTP ↑', 'label-info'],
                                     $evtName === 'sftp_download' => ['SFTP ↓', 'label-info'],
                                     $evtName === 'session_start' => ['Start', 'label-info'],
+                                    $evtName === 'watch_start' => ['Watch start', 'label-info'],
+                                    $evtName === 'watch_end' => ['Watch end', 'label-default'],
                                     $evtName === 'hostkey_replaced' => ['Host key', 'label-warning'],
+                                    $evtName === 'hostkey_rejected' => ['Key rejected', 'label-danger'],
+                                    $evtName === 'hostkey_scanned' => ['Key scanned', 'label-info'],
+                                    $evtName === 'hostkey_seeded' => ['Key added', 'label-info'],
+                                    $evtName === 'approval_requested' => ['Approval req', 'label-warning'],
+                                    $evtName === 'approval_approved' => ['Approved', 'label-success'],
+                                    $evtName === 'approval_denied' => ['Denied', 'label-danger'],
+                                    $evtName === 'approval_used' => ['Approval used', 'label-info'],
                                     $evtName === 'command_blocked' => ['Blocked', 'label-danger'],
                                     str_starts_with($evtName, 'collab_') => [str_replace('collab_', 'Collab ', $evtName), 'label-default'],
                                     default => ['Session', 'label-default'],
@@ -128,11 +195,33 @@
                                     default => '',
                                 };
                                 $tsRaw = (string) ($row['started_at'] ?? $row['at'] ?? '');
+                                $actorDisplay = (string) ($row['user'] ?? '');
+                                if (str_starts_with($evtName, 'collab_')) {
+                                    $ownerU = (string) ($row['owner_user'] ?? '');
+                                    $collabU = (string) ($row['collab_user'] ?? '');
+                                    $actorDisplay = trim(($ownerU !== '' ? $ownerU : '—').' → '.($collabU !== '' ? $collabU : '—'));
+                                } elseif ($evtName === 'watch_start' || $evtName === 'watch_end') {
+                                    $wUser = (string) ($row['watcher_user'] ?? '');
+                                    $actorDisplay = $wUser !== '' ? ($wUser.' watching '.$actorDisplay) : $actorDisplay;
+                                }
                             @endphp
                             <tr data-wssh-tone="{{ $rowTone }}">
                                 <td class="text-nowrap">{{ $tsRaw !== '' ? str_replace(['T', 'Z'], [' ', ''], substr($tsRaw, 0, 19)) : '—' }}</td>
                                 <td class="text-nowrap"><span class="label {{ $evtBadge[1] }}">{{ $evtBadge[0] }}</span></td>
-                                <td>{{ $row['user'] ?? '—' }}</td>
+                                <td>
+                                    {{ $actorDisplay !== '' ? $actorDisplay : '—' }}
+                                    @if(!empty($row['killed_by']))
+                                        <br><small class="text-danger">by {{ $row['killed_by'] }}</small>
+                                    @endif
+                                    @php
+                                        $approverName = (string) ($row['approver'] ?? $row['approver_user'] ?? '');
+                                    @endphp
+                                    @if($evtName === 'approval_denied' && $approverName !== '')
+                                        <br><small class="text-danger">Denied by {{ $approverName }}</small>
+                                    @elseif($evtName !== 'approval_requested' && $approverName !== '')
+                                        <br><small class="text-muted">Approved by {{ $approverName }}</small>
+                                    @endif
+                                </td>
                                 <td><code>{{ $row['ssh_user'] ?? '—' }}</code></td>
                                 <td>
                                     @if(!empty($row['device_id']))
@@ -143,26 +232,37 @@
                                     @if(!empty($row['reason']))
                                         <br><small class="text-muted"><i class="fa fa-tag"></i> {{ $row['reason'] }}</small>
                                     @endif
+                                    @if(!empty($row['approval_id']))
+                                        <br><small class="text-muted">Approval: <code>{{ $row['approval_id'] }}</code></small>
+                                    @endif
                                 </td>
                                 <td>
-                                    <code>{{ ($row['host'] ?? '').':'.($row['port'] ?? 22) }}</code>
+                                    @if(!empty($row['host']))
+                                        <code>{{ $row['host'].':'.($row['port'] ?? 22) }}</code>
+                                    @else
+                                        <span class="text-muted">—</span>
+                                    @endif
                                     @if(!empty($row['jump_host']))
                                         <br><small class="text-muted">via {{ $row['jump_host'] }}</small>
                                     @endif
                                 </td>
                                 <td style="max-width:260px;word-break:break-word">
-                                    @if(($evtName === 'bulk_exec' || $evtName === 'command_blocked') && isset($row['command']))
+                                    @if(in_array($evtName, ['bulk_start', 'bulk_exec', 'bulk_cancel', 'command_blocked'], true) && isset($row['command']))
                                         <code>{{ \Illuminate\Support\Str::limit((string) $row['command'], 80) }}</code>
                                         @if($evtName === 'command_blocked' && !empty($row['reason']))<br><small class="text-danger">{{ $row['reason'] }}</small>@endif
                                     @elseif(($evtName === 'sftp_upload' || $evtName === 'sftp_download') && isset($row['path']))
                                         <code>{{ (string) $row['path'] }}</code>
                                         @if(isset($row['size'])) <small class="text-muted">({{ number_format((int) $row['size']) }} B)</small>@endif
+                                        @if(!empty($row['error']))<br><small class="text-danger">{{ $row['error'] }}</small>@endif
+                                    @elseif(!empty($row['new_fingerprint']) || !empty($row['fingerprint']))
+                                        <small><code>{{ substr((string) ($row['new_fingerprint'] ?? $row['fingerprint']), 0, 24) }}</code></small>
                                     @elseif(!empty($row['auth_method']))
                                         {{ $row['auth_method'] }}
-                                    @elseif(!empty($row['new_fingerprint']))
-                                        <small><code>{{ substr((string) $row['new_fingerprint'], 0, 24) }}</code></small>
                                     @else
                                         <span class="text-muted">—</span>
+                                    @endif
+                                    @if(!empty($row['cast_truncated']))
+                                        <br><small class="text-warning"><i class="fa fa-scissors"></i> Recording cut at the size limit</small>
                                     @endif
                                 </td>
                                 <td class="text-nowrap">{{ $dur > 0 ? $durLabel : (isset($row['duration_ms']) ? ((int) $row['duration_ms']).'ms' : ($evtName === 'session_end' || !isset($row['event']) ? $durLabel : '—')) }}</td>
@@ -181,6 +281,8 @@
                                                 data-download="{{ route('webssh.transcript', ['session' => $row['session_id'], 'download' => 1]) }}"
                                                 data-label="{{ ($row['hostname'] ?? 'Device').' · '.($row['user'] ?? '').' · '.substr($tsRaw, 0, 19) }}">View</button>
                                         <a class="btn btn-default btn-xs" href="{{ route('webssh.transcript', ['session' => $row['session_id'], 'download' => 1]) }}">Download</a>
+                                    @elseif(!empty($row['recording_deleted_days']))
+                                        <small class="text-muted">Recording deleted after {{ (int) $row['recording_deleted_days'] }} days</small>
                                     @elseif(empty($row['has_cast']))
                                         <span class="text-muted">—</span>
                                     @endif
@@ -198,6 +300,20 @@
                     </tbody>
                 </table>
             </div>
+            @if(!empty($hasNewer) || !empty($hasOlder))
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px">
+                    <div>
+                        @if(!empty($hasNewer) && !empty($prevCursor))
+                            <a href="{{ route('webssh.history', array_merge($baseParams, ['cursor' => $prevCursor, 'dir' => 'newer'])) }}" class="btn btn-default btn-sm">&larr; Newer</a>
+                        @endif
+                    </div>
+                    <div>
+                        @if(!empty($hasOlder) && !empty($nextCursor))
+                            <a href="{{ route('webssh.history', array_merge($baseParams, ['cursor' => $nextCursor, 'dir' => 'older'])) }}" class="btn btn-default btn-sm">Older &rarr;</a>
+                        @endif
+                    </div>
+                </div>
+            @endif
         </div>
     </div>
 </div>
@@ -216,6 +332,7 @@
 </div>
 <script src="{{ route('webssh.asset', ['file' => 'xterm.min.js', 'v' => \LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion()]) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'xterm-addon-fit.min.js', 'v' => \LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion()]) }}"></script>
+<script src="{{ route('webssh.asset', ['file' => 'xterm-addon-search.min.js', 'v' => \LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion()]) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'webssh-common.js', 'v' => \LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion()]) }}"></script>
 <script src="{{ route('webssh.asset', ['file' => 'webssh-core.js', 'v' => \LibreNMS\Plugins\WebSsh\Services\ProxyHealth::installedVersion()]) }}"></script>
 <script>
@@ -224,7 +341,6 @@
     const activeUrl = @json(route('webssh.active_sessions'));
     const killBaseUrl = @json(url('/plugin/webssh/active-sessions'));
     const csrfToken = @json(csrf_token());
-    const isAdmin = @json(!empty($isAdmin));
     const canWatch = @json(!empty($canWatch));
     const canKill = @json(!empty($canKill));
     const bodyEl = document.getElementById('wssh-active-body');
@@ -239,7 +355,6 @@
     const WSSH = window.WebSshCommon;
     const esc = WSSH.escHtml;
     const fmtDur = WSSH.fmtDuration;
-    const buildWsUrl = WSSH.buildWsUrl;
     function closeWatch() {
         if (watchWs) { try { watchWs.close(); } catch {} watchWs = null; }
         if (watchTerm) { try { watchTerm.dispose(); } catch {} watchTerm = null; }
@@ -325,6 +440,7 @@
                     wsPath: data.ws_path || '/plugin/webssh/ws',
                     ticket: data.ticket,
                     term: watchTerm,
+                    container: watchTermEl,
                     isCurrent: (s) => watchWs === s,
                 });
                 watchWs = sock;
@@ -364,13 +480,19 @@
             <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
                 <button type="button" id="wssh-replay-play" class="btn btn-primary btn-xs"><i class="fa fa-play"></i> Play</button>
                 <button type="button" id="wssh-replay-restart" class="btn btn-default btn-xs"><i class="fa fa-fast-backward"></i></button>
-                <select id="wssh-replay-speed" class="form-control input-sm" style="width:74px;height:24px;padding:1px 4px;font-size:11px">
+                <select id="wssh-replay-speed" class="form-control input-sm" style="width:70px;height:24px;padding:1px 4px;font-size:11px">
                     <option value="0.5">0.5×</option>
                     <option value="1" selected>1×</option>
                     <option value="2">2×</option>
                     <option value="4">4×</option>
                     <option value="8">8×</option>
                 </select>
+                <label style="font-size:11px;font-weight:normal;margin:0;color:#dce4f0;white-space:nowrap">
+                    <input type="checkbox" id="wssh-replay-skip-pauses" checked> Skip pauses
+                </label>
+                <input type="search" id="wssh-replay-search" class="form-control input-sm" placeholder="Search…" style="width:130px;height:24px;padding:2px 6px;font-size:11px">
+                <button type="button" id="wssh-replay-search-next" class="btn btn-default btn-xs">Next</button>
+                <span id="wssh-replay-search-msg" style="font-size:11px;color:#9aa7bd"></span>
                 <span id="wssh-replay-time" style="font-size:11px;font-variant-numeric:tabular-nums;color:#9aa7bd">0:00 / 0:00</span>
                 <button type="button" id="wssh-replay-close" class="btn btn-default btn-xs">Close</button>
             </div>
@@ -392,22 +514,65 @@
     const playBtn = document.getElementById('wssh-replay-play');
     const restartBtn = document.getElementById('wssh-replay-restart');
     const speedSel = document.getElementById('wssh-replay-speed');
+    const skipBox = document.getElementById('wssh-replay-skip-pauses');
+    const searchInput = document.getElementById('wssh-replay-search');
+    const searchNextBtn = document.getElementById('wssh-replay-search-next');
+    const searchMsg = document.getElementById('wssh-replay-search-msg');
     const scrub = document.getElementById('wssh-replay-scrub');
     const timeEl = document.getElementById('wssh-replay-time');
     if (!modal || !termEl) return;
 
     let term = null;
+    let searchAddon = null;
+    let rawEvents = [];
     let events = [];
+    let initCols = 120;
+    let initRows = 32;
     let duration = 0;
     let idx = 0;
     let elapsed = 0;
     let playing = false;
     let timer = null;
     let lastTick = 0;
+    let lastMatchIdx = -1;
+    let lastQuery = '';
 
     function fmtTime(sec) {
         const s = Math.max(0, Math.floor(sec));
         return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+    }
+    function buildTimeline() {
+        const skip = !skipBox || skipBox.checked;
+        const maxGap = 2.0;
+        events = [];
+        let prevRaw = 0;
+        let acc = 0;
+        for (let i = 0; i < rawEvents.length; i++) {
+            const ev = rawEvents[i];
+            const rawT = ev[0];
+            const dt = Math.max(0, rawT - prevRaw);
+            prevRaw = rawT;
+            acc += (skip && dt > maxGap) ? maxGap : dt;
+            events.push([acc, ev[1], ev[2]]);
+        }
+        duration = events.length ? events[events.length - 1][0] : 0;
+    }
+    function applyResize(cols, rows) {
+        if (!term) return;
+        if (window.WebSshCore && window.WebSshCore.scaleTermToFit) {
+            window.WebSshCore.scaleTermToFit(term, termEl, cols, rows);
+        } else {
+            try { term.resize(Math.min(400, cols), Math.min(160, rows)); } catch {}
+        }
+    }
+    function applyEvent(ev) {
+        if (!term) return;
+        if (ev[1] === 'r') {
+            const parts = String(ev[2] || '').split('x');
+            if (parts.length === 2) applyResize(Number(parts[0]) || initCols, Number(parts[1]) || initRows);
+        } else {
+            term.write(String(ev[2] ?? ''));
+        }
     }
     function updateHud() {
         if (timeEl) timeEl.textContent = fmtTime(elapsed) + ' / ' + fmtTime(duration);
@@ -422,10 +587,11 @@
     function seekTo(targetSec) {
         if (!term) return;
         term.reset();
+        applyResize(initCols, initRows);
         idx = 0;
         elapsed = Math.max(0, Math.min(duration, targetSec));
         while (idx < events.length && events[idx][0] <= elapsed) {
-            term.write(events[idx][1]);
+            applyEvent(events[idx]);
             idx += 1;
         }
         updateHud();
@@ -443,13 +609,44 @@
             lastTick = now;
             elapsed = Math.min(duration, elapsed + dt);
             while (idx < events.length && events[idx][0] <= elapsed) {
-                term.write(events[idx][1]);
+                applyEvent(events[idx]);
                 idx += 1;
             }
             updateHud();
             if (idx >= events.length) stop();
         }, 40);
         updateHud();
+    }
+    function findNext() {
+        const q = String(searchInput?.value || '').trim().toLowerCase();
+        if (!q || !events.length) {
+            if (searchMsg) searchMsg.textContent = '';
+            return;
+        }
+        if (q !== lastQuery) {
+            lastQuery = q;
+            lastMatchIdx = -1;
+        }
+        let found = -1;
+        for (let step = 1; step <= events.length; step++) {
+            const candidate = (lastMatchIdx + step) % events.length;
+            const ev = events[candidate];
+            if (ev[1] === 'o' && String(ev[2] || '').toLowerCase().includes(q)) {
+                found = candidate;
+                break;
+            }
+        }
+        if (found < 0) {
+            if (searchMsg) searchMsg.textContent = 'No match';
+            return;
+        }
+        lastMatchIdx = found;
+        stop();
+        seekTo(events[found][0]);
+        if (searchAddon && typeof searchAddon.findNext === 'function') {
+            try { searchAddon.findNext(searchInput.value.trim()); } catch {}
+        }
+        if (searchMsg) searchMsg.textContent = 'at ' + fmtTime(events[found][0]);
     }
     let replaySeq = 0;
     let scrubRaf = null;
@@ -458,15 +655,35 @@
         if (scrubRaf) { cancelAnimationFrame(scrubRaf); scrubRaf = null; }
         stop();
         if (term) { try { term.dispose(); } catch {} term = null; }
+        searchAddon = null;
         termEl.innerHTML = '';
+        rawEvents = [];
         events = [];
         duration = 0;
+        lastMatchIdx = -1;
+        lastQuery = '';
+        if (searchMsg) searchMsg.textContent = '';
         modal.style.display = 'none';
     }
 
     document.getElementById('wssh-replay-close')?.addEventListener('click', closeReplay);
     playBtn?.addEventListener('click', () => (playing ? stop() : start()));
     restartBtn?.addEventListener('click', () => { stop(); seekTo(0); start(); });
+    skipBox?.addEventListener('change', () => {
+        const wasPlaying = playing;
+        stop();
+        const pct = duration > 0 ? elapsed / duration : 0;
+        buildTimeline();
+        seekTo(pct * duration);
+        if (wasPlaying) start();
+    });
+    searchNextBtn?.addEventListener('click', findNext);
+    searchInput?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            findNext();
+        }
+    });
     scrub?.addEventListener('input', () => {
         if (scrubRaf) return;
         scrubRaf = requestAnimationFrame(() => {
@@ -498,6 +715,11 @@
         const FitCtor = window.FitAddon && window.FitAddon.FitAddon ? window.FitAddon.FitAddon : window.FitAddon;
         const fit = typeof FitCtor === 'function' ? new FitCtor() : null;
         if (fit) term.loadAddon(fit);
+        const SearchCtor = window.SearchAddon && window.SearchAddon.SearchAddon ? window.SearchAddon.SearchAddon : window.SearchAddon;
+        if (typeof SearchCtor === 'function') {
+            searchAddon = new SearchCtor();
+            term.loadAddon(searchAddon);
+        }
         term.open(termEl);
         if (fit) {
             fit.fit();
@@ -513,19 +735,19 @@
             if (lines.length < 1) throw new Error('Empty recording');
             let header = {};
             try { header = JSON.parse(lines[0]); } catch {}
-            events = [];
+            initCols = Math.max(20, Math.min(400, Number(header.width) || 120));
+            initRows = Math.max(5, Math.min(160, Number(header.height) || 32));
+            rawEvents = [];
             for (let i = 1; i < lines.length; i++) {
                 try {
                     const row = JSON.parse(lines[i]);
-                    if (Array.isArray(row) && row.length >= 3 && row[1] === 'o') {
-                        events.push([Number(row[0]) || 0, String(row[2])]);
+                    if (Array.isArray(row) && row.length >= 3 && (row[1] === 'o' || row[1] === 'r')) {
+                        rawEvents.push([Number(row[0]) || 0, row[1], String(row[2])]);
                     }
                 } catch {}
             }
-            duration = events.length ? events[events.length - 1][0] : 0;
-            if (header.width && header.height) {
-                try { term.resize(Math.min(200, Number(header.width)), Math.min(80, Number(header.height))); } catch {}
-            }
+            buildTimeline();
+            applyResize(initCols, initRows);
             elapsed = 0;
             idx = 0;
             start();

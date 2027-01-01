@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.32.0
+
+- Session History now records interrupted file transfers, live watch sessions, who disconnected a session, host key rejections and scans, cancelled bulk jobs, and every approval step.
+- Session recordings now follow terminal resizes, and live watchers and collaborators see the session's real size scaled to fit.
+- Session History now searches both the database and rotated log files with filters, 50-row Older/Newer pages, and larger CSV exports, while keeping each user strictly to their own records.
+- Added clearer labels for bulk starts, shared sessions, timeouts, lost connections, proxy restarts, cut recordings, denied approvals, and failed logins.
+- Added duplicate-free record IDs, optional pruning of old database history, and notices when a recording was removed by age.
+- Session Replay now skips pauses longer than 2 seconds by default and supports searching the recording text.
+- Cancelling a bulk job now leaves running commands to finish and lists unstarted devices as cancelled.
+
 ## v0.31.1
 
 > **Node.js 20 is no longer supported.** Upgrade to Node.js 22 or 24 before updating the proxy.
