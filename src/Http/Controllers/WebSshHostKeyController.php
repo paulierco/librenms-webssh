@@ -7,6 +7,7 @@ namespace LibreNMS\Plugins\WebSsh\Http\Controllers;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\HostKeyDbStore;
 use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
@@ -123,6 +124,15 @@ final class WebSshHostKeyController
     {
         $user = $request->user();
         abort_unless(WebSshServiceProvider::isEnabled() && AccessGuard::isAdmin($user) && WebSshPolicy::allows($user, 'trust_hostkey'), 403);
+        if (! AccessGuard::clientIpAllowed($request->ip())) {
+            Log::warning('[WebSSH] Connection denied by WEBSSH_ALLOWED_CLIENT_CIDRS.', [
+                'endpoint' => 'hostkeys.scan',
+                'user' => (string) ($user?->username ?? ''),
+                'ip' => (string) ($request->ip() ?? ''),
+            ]);
+
+            return response()->json(['error' => 'WebSSH connections are not allowed from your IP address.'], 403);
+        }
 
         $host = trim((string) $request->input('host', ''));
         $port = (int) $request->input('port', 22);

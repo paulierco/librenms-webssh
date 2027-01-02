@@ -16,7 +16,7 @@ final class TicketSigner
      * @param array<string, mixed> $claims
      * @return array{ticket:string,expires_at:int,jti:string}
      */
-    public static function issue(array $claims, string $secret, int $ttlSeconds = 30, ?int $now = null): array
+    public static function issue(array $claims, string $secret, int $ttlSeconds = 30, ?int $now = null, ?int $maxExpiresAt = null): array
     {
         if (strlen($secret) < 32) {
             throw new InvalidArgumentException('WEBSSH_SECRET must be at least 32 characters');
@@ -31,6 +31,12 @@ final class TicketSigner
         $now ??= time();
         $ttl = max(10, min(120, $ttlSeconds));
         $exp = $now + $ttl;
+        if ($maxExpiresAt !== null) {
+            $exp = min($exp, $maxExpiresAt);
+            if ($exp <= $now) {
+                throw new InvalidArgumentException('Approval or grant window has expired');
+            }
+        }
 
         $payload = [
             'typ' => 'ssh',

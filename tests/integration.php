@@ -2657,6 +2657,8 @@ namespace {
     $rBulkIpDeny = callCtrl(fn () => $bulkCtrl->startJob(new Request($admin, ['device_ids' => [10], 'command' => 'show ver', 'username' => 'u', 'password' => 'p'], [], [], '203.0.113.9'), $resolver, $vault, $jumps));
     $rShareIpDeny = callCtrl(fn () => $shareCtrl->joinTicket('invalid-token-value-123456', new Request($admin, [], [], [], '203.0.113.9')));
     $rWatchIpDeny = callCtrl(fn () => $auditCtrl->watchTicket('aaaaaaaaaaaaaaaa', new Request($admin, [], [], [], '203.0.113.9')));
+    $hostKeyCtrlAW = new WebSshHostKeyController();
+    $rScanIpDeny = callCtrl(fn () => $hostKeyCtrlAW->scan(new Request($admin, ['host' => '10.10.1.10', 'port' => 22], [], [], '203.0.113.9')));
     $rApIdxOutside = callCtrl(fn () => $approvalCtrl->index(new Request($admin, [], [], [], '203.0.113.9'), $approvalStore));
     $rDevIpOk = callCtrl(fn () => $devCtrl->ticket($normalDev, new Request($admin, ['ssh_user' => 'admin'], [], [], '10.10.1.5'), $resolver));
     itOk($rDevIpDeny['status'] === 403
@@ -2664,9 +2666,10 @@ namespace {
         && $rBulkIpDeny['status'] === 403
         && $rShareIpDeny['status'] === 403
         && $rWatchIpDeny['status'] === 403
+        && $rScanIpDeny['status'] === 403
         && $rApIdxOutside['status'] === 200
         && $rDevIpOk['status'] === 200,
-        'WEBSSH_ALLOWED_CLIENT_CIDRS blocks ticket/adhoc/bulk/share/watch outside CIDR while keeping admin Approvals page accessible');
+        'WEBSSH_ALLOWED_CLIENT_CIDRS blocks ticket/adhoc/bulk/share/watch/scan outside CIDR while keeping admin Approvals page accessible');
     if ($oldClientCidrs === null) {
         unset($GLOBALS['wssh_cfg']['webssh.allowed_client_cidrs']);
     } else {
@@ -2684,12 +2687,17 @@ namespace {
     $rGrantBadDate = callCtrl(fn () => $approvalCtrl->grant(new Request($admin, [
         'user' => $operator->username, 'device_id' => 20, 'reason' => 'CHG-7777', 'starts_at' => '2027-02-31T12:00', 'expires_at' => $grantEnd,
     ]), $approvalStore));
+    $rGrantBadOffset = callCtrl(fn () => $approvalCtrl->grant(new Request($admin, [
+        'user' => $operator->username, 'device_id' => 20, 'reason' => 'CHG-7777', 'starts_at' => '2027-01-02T12:00+01:99', 'expires_at' => $grantEnd,
+    ]), $approvalStore));
+    $GLOBALS['wssh_cfg']['webssh.require_second_person'] = true;
+    $rPendingFirst = callCtrl(fn () => $devCtrl->ticket($sensitiveDev, new Request($operator, ['ssh_user' => 'ops', 'reason' => 'CHG-7777']), $resolver));
+    $stalePendingId = (string) ($rPendingFirst['payload']['approval_id'] ?? '');
     $rGrantOk = callCtrl(fn () => $approvalCtrl->grant(new Request($admin, [
         'user' => $operator->username, 'device_id' => 20, 'reason' => 'CHG-7777', 'starts_at' => $grantStart, 'expires_at' => $grantEnd, 'multi_use' => true,
     ]), $approvalStore));
     $grantId = (string) ($rGrantOk['payload']['grant']['id'] ?? '');
-    $GLOBALS['wssh_cfg']['webssh.require_second_person'] = true;
-    $rGrantTicket1 = callCtrl(fn () => $devCtrl->ticket($sensitiveDev, new Request($operator, ['ssh_user' => 'ops', 'reason' => 'CHG-7777']), $resolver));
+    $rGrantTicket1 = callCtrl(fn () => $devCtrl->ticket($sensitiveDev, new Request($operator, ['ssh_user' => 'ops', 'reason' => 'CHG-7777', 'approval_id' => $stalePendingId]), $resolver));
     $rGrantTicket2 = callCtrl(fn () => $devCtrl->ticket($sensitiveDev, new Request($operator, ['ssh_user' => 'ops', 'reason' => 'CHG-7777']), $resolver));
     $rRevokeNonAdmin = callCtrl(fn () => $approvalCtrl->revoke($grantId, new Request($operator), $approvalStore));
     $rRevokeOk = callCtrl(fn () => $approvalCtrl->revoke($grantId, new Request($admin), $approvalStore));
@@ -2699,6 +2707,9 @@ namespace {
     itOk($rGrantNonAdmin['status'] === 403
         && $rGrantBadUser['status'] === 422
         && $rGrantBadDate['status'] === 422
+        && $rGrantBadOffset['status'] === 422
+        && $rPendingFirst['status'] === 202
+        && $stalePendingId !== ''
         && $rGrantOk['status'] === 201
         && $grantId !== ''
         && $rGrantTicket1['status'] === 200
@@ -2707,7 +2718,7 @@ namespace {
         && $rRevokeOk['status'] === 200
         && ($rRevokeOk['payload']['request']['status'] ?? '') === 'revoked'
         && $rGrantAfterRevoke['status'] === 202,
-        'WebSshApprovalController::grant() and revoke() enforce admin auth, real LibreNMS users, strict UTC dates, multi-use ticket issuance, and immediate revocation');
+        'WebSshApprovalController::grant() and revoke() enforce admin auth, real LibreNMS users, strict UTC dates/offsets, stale pending ID fallback, multi-use ticket issuance, and immediate revocation');
 
     if ($oldRedFile === null) {
         unset($GLOBALS['wssh_cfg']['webssh.redaction_policy_file']);

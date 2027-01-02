@@ -1281,6 +1281,26 @@ $GLOBALS['wssh_cfg']['webssh.allowed_client_cidrs'] = ' , ; ';
 ok(! AccessGuard::clientIpAllowed('10.0.0.5'),
     'clientIpAllowed fails closed when non-empty setting parses to no valid entries');
 
+$GLOBALS['wssh_cfg']['webssh.allowed_client_cidrs'] = false;
+ok(! AccessGuard::clientIpAllowed('10.0.0.5'),
+    'clientIpAllowed fails closed when config value is boolean false (Laravel env conversion)');
+
+$GLOBALS['wssh_cfg']['webssh.allowed_client_cidrs'] = true;
+ok(! AccessGuard::clientIpAllowed('10.0.0.5'),
+    'clientIpAllowed fails closed when config value is boolean true');
+
+$GLOBALS['wssh_cfg']['webssh.allowed_client_cidrs'] = 12345;
+ok(! AccessGuard::clientIpAllowed('10.0.0.5'),
+    'clientIpAllowed fails closed when config value is non-string scalar');
+
+$GLOBALS['wssh_cfg']['webssh.allowed_client_cidrs'] = ['10.0.0.0/8'];
+ok(! AccessGuard::clientIpAllowed('10.0.0.5'),
+    'clientIpAllowed fails closed when config value is an array');
+
+$GLOBALS['wssh_cfg']['webssh.allowed_client_cidrs'] = null;
+ok(AccessGuard::clientIpAllowed('10.0.0.5'),
+    'clientIpAllowed allows all IPs when config value is null');
+
 if ($origClientCidrs === null) {
     unset($GLOBALS['wssh_cfg']['webssh.allowed_client_cidrs']);
 } else {
@@ -1288,10 +1308,20 @@ if ($origClientCidrs === null) {
 }
 
 // 43. Scheduled access grants in ChangeApprovalStore (window checks, multi-use, prune preservation, revoke).
-$grantFile = $tmpDir.'/webssh-grants.json';
+$grantFile = sys_get_temp_dir().'/webssh-grants-'.bin2hex(random_bytes(4)).'.json';
 $origReq2p = $GLOBALS['wssh_cfg']['webssh.require_second_person'] ?? null;
-$GLOBALS['wssh_cfg']['webssh.require_second_person'] = true;
+$GLOBALS['wssh_cfg']['webssh.require_second_person'] = false;
 $grantStore = new \LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore($grantFile);
+
+$selfGrant = $grantStore->createGrant(10, 'core-1', 5, 'admin', 5, 'admin', 'CHG-9000', time() - 60, time() + 3600, true);
+ok($grantStore->isApprovedFor($selfGrant['id'], 10, 5, 'CHG-9000'),
+    'Self-grant works while require_second_person is disabled');
+
+$GLOBALS['wssh_cfg']['webssh.require_second_person'] = true;
+ok(! $grantStore->isApprovedFor($selfGrant['id'], 10, 5, 'CHG-9000')
+    && $grantStore->findActiveGrantFor(10, 5, 'CHG-9000') === null
+    && $grantStore->consumeForTicket($selfGrant['id'], 10, 5, null, 'CHG-9000') === 'invalid',
+    'Existing self-grant is blocked once require_second_person is enabled');
 
 $selfGrantRefused = false;
 try {
@@ -1373,5 +1403,25 @@ if ($origReq2p === null) {
 }
 @unlink($grantFile);
 @unlink($grantFile.'.lock');
+
+// 44. TicketSigner::issue caps ticket expiration at grant deadline.
+$capNow = 1_767_000_000;
+$cappedTicket = TicketSigner::issue([
+    'uid' => 7, 'user' => 'netops', 'device_id' => 10, 'hostname' => 'core-1',
+    'host' => '10.0.0.1', 'port' => 22, 'legacy' => false,
+], str_repeat('s', 40), 30, $capNow, $capNow + 5);
+ok($cappedTicket['expires_at'] === $capNow + 5,
+    'TicketSigner::issue caps expires_at at grant deadline when shorter than TTL');
+
+$expiredCapRefused = false;
+try {
+    TicketSigner::issue([
+        'uid' => 7, 'user' => 'netops', 'device_id' => 10, 'hostname' => 'core-1',
+        'host' => '10.0.0.1', 'port' => 22, 'legacy' => false,
+    ], str_repeat('s', 40), 30, $capNow, $capNow);
+} catch (InvalidArgumentException) {
+    $expiredCapRefused = true;
+}
+ok($expiredCapRefused, 'TicketSigner::issue refuses ticket when grant deadline has already passed');
 
 echo "All librenms-webssh PHP unit tests passed.\n";

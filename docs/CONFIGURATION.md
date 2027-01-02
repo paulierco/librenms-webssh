@@ -39,7 +39,7 @@ Only LibreNMS admins have access by default. Users also need LibreNMS permission
 |---|---|---|---|
 | `WEBSSH_ALLOWED_ROLES` | LibreNMS | `admin` | Roles that can use WebSSH, separated by commas |
 | `WEBSSH_ALLOWED_USERS` | LibreNMS | none | Extra usernames that can use WebSSH |
-| `WEBSSH_ALLOWED_CLIENT_CIDRS` | LibreNMS | any | Comma-separated IPv4/IPv6 addresses or CIDRs allowed to start SSH connections, bulk jobs, watch, or join tickets. Malformed entries fail closed. Read-only UI pages remain reachable so admins can review history and revoke grants. Behind a reverse proxy, configure Laravel's trusted proxies so the client IP is accurate. |
+| `WEBSSH_ALLOWED_CLIENT_CIDRS` | LibreNMS | any | Comma-separated IPv4/IPv6 addresses or CIDRs allowed to start SSH connections, bulk jobs, watch, join tickets, or host-key scans. Non-string values (such as `false`) and malformed entries fail closed. Read-only UI pages remain reachable so admins can review history and revoke grants. Behind a reverse proxy, configure Laravel's trusted proxies so the client IP is accurate. |
 | `WEBSSH_ABILITY_ROLES` | LibreNMS | none | Change who can use a single feature |
 
 This example lets the `netops` role connect, but keeps file transfer and Bulk Runner for admins:

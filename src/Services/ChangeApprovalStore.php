@@ -471,6 +471,7 @@ final class ChangeApprovalStore
                 && (int) ($item['device_id'] ?? 0) === $deviceId
                 && (int) ($item['requester_uid'] ?? -1) === $userId
                 && strtolower(trim((string) ($item['reason'] ?? ''))) === $cleanReason
+                && ! self::violatesSecondPerson($item, $userId)
                 && self::isWindowOpen($item, $now)
             ) {
                 if ($best === null || (int) ($item['expires_at'] ?? 0) > (int) ($best['expires_at'] ?? 0)) {
@@ -499,6 +500,7 @@ final class ChangeApprovalStore
         return ($req['status'] ?? '') === 'approved'
             && (int) ($req['device_id'] ?? 0) === $deviceId
             && (int) ($req['requester_uid'] ?? -1) === $requesterUid
+            && ! self::violatesSecondPerson($req, $requesterUid)
             && self::isWindowOpen($req, time());
     }
 
@@ -532,6 +534,7 @@ final class ChangeApprovalStore
                         ($item['status'] ?? '') !== 'approved'
                         || (int) ($item['device_id'] ?? 0) !== $deviceId
                         || (int) ($item['requester_uid'] ?? -1) !== $requesterUid
+                        || self::violatesSecondPerson($item, $requesterUid)
                         || ! self::isWindowOpen($item, $now)
                         || ($reason !== null && strtolower(trim((string) ($item['reason'] ?? ''))) !== strtolower(trim($reason)))
                     ) {
@@ -568,6 +571,14 @@ final class ChangeApprovalStore
 
             return 'storage_error';
         }
+    }
+
+    /** @param array<string, mixed> $item */
+    private static function violatesSecondPerson(array $item, int $requesterUid): bool
+    {
+        return (bool) config('webssh.require_second_person', false)
+            && $requesterUid > 0
+            && (int) ($item['approver_uid'] ?? 0) === $requesterUid;
     }
 
     /** @param array<string, mixed> $item */

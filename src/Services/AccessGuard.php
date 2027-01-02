@@ -142,7 +142,14 @@ final class AccessGuard
      */
     public static function clientIpAllowed(?string $ip): bool
     {
-        $raw = trim((string) config('webssh.allowed_client_cidrs', ''));
+        $configured = config('webssh.allowed_client_cidrs', '');
+        if ($configured === null) {
+            return true;
+        }
+        if (! is_string($configured)) {
+            return false;
+        }
+        $raw = trim($configured);
         if ($raw === '') {
             return true;
         }
