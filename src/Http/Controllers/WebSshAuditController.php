@@ -423,6 +423,18 @@ final class WebSshAuditController
             $res = $reader->streamFiltered($filters, $user, static function (array $r) use ($out): void {
                 $evt = (string) ($r['event'] ?? 'session_end');
                 $detail = (string) ($r['reason'] ?? $r['command'] ?? $r['path'] ?? '');
+                if (($r['event'] ?? '') === 'command_submitted') {
+                    $flags = [];
+                    if (! empty($r['approximate'])) {
+                        $flags[] = 'approx.';
+                    }
+                    if (! empty($r['truncated'])) {
+                        $flags[] = 'truncated';
+                    }
+                    if ($flags !== []) {
+                        $detail .= ' ['.implode(', ', $flags).']';
+                    }
+                }
                 $statusVal = isset($r['status']) ? (string) $r['status'] : (isset($r['ok']) ? ($r['ok'] ? 'ok' : 'failed') : '');
                 $actor = (string) ($r['user'] ?? '');
                 if ($actor === '' && (! empty($r['owner_user']) || ! empty($r['collab_user']))) {

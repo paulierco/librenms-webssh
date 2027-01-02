@@ -1,52 +1,83 @@
 import { redactSecrets } from './audit.js';
 
 const MAX_COMMAND_LEN = 512;
+const QUOTED_OR_WORD = /(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s;|&]+)/;
+const QOW = QUOTED_OR_WORD.source;
 
-// Catch common CLI flag/argument secret forms that line-oriented device-config redactors may miss.
-const EXTRA_CMD_SECRET_PATTERNS = [
-  /(--(?:password|passwd|pass|passphrase|secret|token|api[-_]?key|auth[-_]?token|community)\s*[= ]\s*)("[^"]*"|'[^']*'|[^\s;|&]+)/gi,
-  /\b(passphrase\s+)("[^"]*"|'[^']*'|[^\s;|&]+)/gi,
-  /\b(enable\s+secret\s+(?:\d+\s+)?)("[^"]*"|'[^']*'|[^\s;|&]+)/gi,
-  /\b(snmp-server\s+community\s+)("[^"]*"|'[^']*'|[^\s;|&]+)/gi,
+// Applied BEFORE line-oriented transcript redaction so quoted values like "one two"
+// are replaced atomically instead of leaking trailing words.
+const CMD_SECRET_PATTERNS = [
+  // CLI flags (--password=..., --token "a b", --api-key ...)
+  new RegExp(`(--(?:password|passwd|pass|passphrase|secret|token|api[-_]?key|auth[-_]?token|community|psk|pre[-_]?shared[-_]?key)\\s*[= ]\\s*)(?:${QOW})`, 'gi'),
+  // Key=value forms (RouterOS /snmp set community=sample, token=sample, etc.)
+  new RegExp(`(\\b(?:password|passwd|passphrase|secret|token|api[-_]?key|auth[-_]?token|community|psk|pre[-_]?shared[-_]?key)\\s*=\\s*)(?:${QOW})`, 'gi'),
+  // Network CLI & standalone credential commands
+  new RegExp(`(\\benable\\s+(?:secret|password)\\s+(?:\\d+\\s+)?)(?:${QOW})`, 'gi'),
+  new RegExp(`(\\bsnmp-server\\s+community\\s+)(?:${QOW})`, 'gi'),
+  new RegExp(`(\\b(?:password|passwd|passphrase)\\s+(?:\\d+\\s+)?)(?:${QOW})`, 'gi'),
+  new RegExp(`(\\bkey\\s+\\d+\\s+)(?:${QOW})`, 'gi'),
+  new RegExp(`(\\bsecret\\s+(?:\\d+\\s+)?)(?:${QOW})`, 'gi'),
 ];
 
 /**
- * Redact inline secrets in a submitted command string before writing it to audit logs.
+ * Redact inline secrets in a submitted or bulk command string before writing to audit logs.
  * Always applied regardless of the recording redaction toggle.
+ * Preserves newlines and backslash continuations while matching, then redacts before truncating.
  */
 export function redactCommandText(rawCommand, maxLen = MAX_COMMAND_LEN) {
-  const cleaned = String(rawCommand ?? '')
-    .replace(/[\x00-\x1f\x7f]/g, ' ')
-    .trim();
-  if (!cleaned) return '';
+  const { text } = redactCommandTextWithMeta(rawCommand, maxLen);
+  return text;
+}
 
-  let redacted = redactSecrets(`${cleaned}\n`).trimEnd();
-  for (const re of EXTRA_CMD_SECRET_PATTERNS) {
+export function redactCommandTextWithMeta(rawCommand, maxLen = MAX_COMMAND_LEN) {
+  let s = String(rawCommand ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  if (!s.trim()) return { text: '', truncated: false };
+
+  // Join backslash line continuations so split commands/secrets match as one statement.
+  s = s.replace(/\\\n[ \t]*/g, '');
+
+  for (const re of CMD_SECRET_PATTERNS) {
     re.lastIndex = 0;
-    redacted = redacted.replace(re, '$1[REDACTED]');
+    s = s.replace(re, '$1[REDACTED]');
   }
+
+  // Defense-in-depth: run existing transcript secret redactor with newlines intact.
+  const trailingNl = s.endsWith('\n') ? '' : '\n';
+  s = redactSecrets(s + trailingNl).trimEnd();
+
+  // Flatten control chars / remaining newlines for single-line audit display.
+  s = s.replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
+  if (!s) return { text: '', truncated: false };
+
   const cap = Math.max(16, Math.floor(Number(maxLen) || MAX_COMMAND_LEN));
-  return redacted.length > cap ? `${redacted.slice(0, cap)}…` : redacted;
+  const codePoints = Array.from(s);
+  if (codePoints.length > cap) {
+    return { text: `${codePoints.slice(0, cap).join('')}…`, truncated: true };
+  }
+  return { text: s, truncated: false };
 }
 
 /**
  * Decide whether a submitted interactive command line should be recorded,
  * and whether it must be flagged approximate (heuristic).
  *
- * Returns null if the line must be dropped (empty, secret prompt, or maybeSecret).
+ * Returns null if the line must be dropped (empty, secret prompt, maybeSecret,
+ * or submitted before remote prompt confirmation after a prior Enter).
  */
 export function prepareSubmittedCommand(snapshot, { isSharedSession = false, maxLen = MAX_COMMAND_LEN } = {}) {
   if (!snapshot) return null;
-  if (snapshot.atSecretPrompt || snapshot.maybeSecret) return null;
+  if (snapshot.atSecretPrompt || snapshot.auditSecretPrompt || snapshot.maybeSecret || snapshot.auditAwaitPrompt) {
+    return null;
+  }
   const raw = String(snapshot.buf ?? '').trim();
   if (!raw) return null;
 
-  const redacted = redactCommandText(raw, maxLen);
-  if (!redacted) return null;
+  const { text, truncated } = redactCommandTextWithMeta(raw, maxLen);
+  if (!text) return null;
 
   return {
-    command: redacted,
-    approximate: Boolean(snapshot.unknown || snapshot.overflow || isSharedSession),
-    truncated: Boolean(snapshot.overflow || raw.length > maxLen),
+    command: text,
+    approximate: Boolean(snapshot.unknown || snapshot.overflow || isSharedSession || snapshot.sharedTouched),
+    truncated: Boolean(snapshot.overflow || truncated),
   };
 }

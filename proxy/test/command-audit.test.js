@@ -5,13 +5,14 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { createBulkJobManager } from '../src/bulk-jobs.js';
-import { prepareSubmittedCommand, redactCommandText } from '../src/command-audit.js';
+import { prepareSubmittedCommand, redactCommandText, redactCommandTextWithMeta } from '../src/command-audit.js';
+import { createSecretState, trackSecretOutput, trackUnfilteredInput } from '../src/ssh-bridge.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(__dirname, '../..');
 
 test('prepareSubmittedCommand captures normal commands and marks edited/shared/overflow approximate', () => {
-  const exact = prepareSubmittedCommand({ buf: 'show version', overflow: false, unknown: false, atSecretPrompt: false, maybeSecret: false });
+  const exact = prepareSubmittedCommand({ buf: 'show version', overflow: false, unknown: false, atSecretPrompt: false, auditSecretPrompt: false, auditAwaitPrompt: false, maybeSecret: false, sharedTouched: false });
   assert.deepEqual(exact, { command: 'show version', approximate: false, truncated: false });
 
   const tabEdited = prepareSubmittedCommand({ buf: 'show int', overflow: false, unknown: true, atSecretPrompt: false, maybeSecret: false });
@@ -23,29 +24,90 @@ test('prepareSubmittedCommand captures normal commands and marks edited/shared/o
   );
   assert.equal(shared.approximate, true);
 
+  const sharedPrior = prepareSubmittedCommand({ buf: 'show ip route', sharedTouched: true, atSecretPrompt: false, maybeSecret: false });
+  assert.equal(sharedPrior.approximate, true);
+
   const overflow = prepareSubmittedCommand({ buf: 'x'.repeat(200), overflow: true, unknown: false, atSecretPrompt: false, maybeSecret: false });
   assert.equal(overflow.approximate, true);
   assert.equal(overflow.truncated, true);
 });
 
-test('prepareSubmittedCommand drops empty, secret-prompt, and maybeSecret lines', () => {
+test('prepareSubmittedCommand drops empty, secret-prompt, auditAwaitPrompt, and maybeSecret lines', () => {
   assert.equal(prepareSubmittedCommand({ buf: '   ', atSecretPrompt: false, maybeSecret: false }), null);
   assert.equal(prepareSubmittedCommand({ buf: 'SuperSecret!', atSecretPrompt: true, maybeSecret: false }), null);
+  assert.equal(prepareSubmittedCommand({ buf: 'SuperSecret!', auditSecretPrompt: true, maybeSecret: false }), null);
+  assert.equal(prepareSubmittedCommand({ buf: 'SuperSecret!', auditAwaitPrompt: true, maybeSecret: false }), null);
   assert.equal(prepareSubmittedCommand({ buf: 'SuperSecret!', atSecretPrompt: false, maybeSecret: true }), null);
 });
 
-test('redactCommandText always masks inline secrets', () => {
-  const c1 = redactCommandText('snmp-server community s3cr3tComm RO');
-  assert.ok(!c1.includes('s3cr3tComm'), `expected redacted community, got: ${c1}`);
-  const c2 = redactCommandText('enable secret 5 MyHiddenPass');
-  assert.ok(!c2.includes('MyHiddenPass'), `expected redacted enable secret, got: ${c2}`);
-  const c3 = redactCommandText('curl --token=abcd1234 https://example.test');
-  assert.ok(!c3.includes('abcd1234'), `expected redacted token, got: ${c3}`);
+test('redactCommandText masks quoted, multiline, key=value, and standalone credential forms', () => {
+  const cases = [
+    ['enable secret 5 "one two"', ['one', 'two']],
+    ["curl --password='one two' https://example.test", ['one', 'two']],
+    ['/snmp set community=sample', ['sample']],
+    ['password 0 sample', ['sample']],
+    ['key 7 sample', ['sample']],
+    ['secret sample', ['sample']],
+    ['token=sample', ['sample']],
+    ['snmp-server community s3cr3tComm RO', ['s3cr3tComm']],
+    ['deny --password sample-three', ['sample-three']],
+    ['/user set bob \\\n  password="multi secret val"', ['multi', 'secret val']],
+  ];
+  for (const [input, forbidden] of cases) {
+    const out = redactCommandText(input);
+    for (const secret of forbidden) {
+      assert.ok(!out.includes(secret), `secret "${secret}" leaked for input ${JSON.stringify(input)} → ${JSON.stringify(out)}`);
+    }
+  }
   assert.equal(redactCommandText('show interfaces status'), 'show interfaces status');
+});
+
+test('redactCommandTextWithMeta truncates after redaction and preserves Unicode boundaries', () => {
+  const prefix = '😀'.repeat(60);
+  const res = redactCommandTextWithMeta(`${prefix} --password=VeryLongSecretValue`, 50);
+  assert.equal(res.truncated, true);
+  assert.ok(!res.text.includes('VeryLongSecretValue'));
+  // Ensure no broken surrogate pair
+  assert.equal(res.text.replace(/\uFFFD/g, ''), res.text);
+  // Short redacted result must NOT report truncated even if raw secret made it longer
+  const shortRes = redactCommandTextWithMeta(`show ver --password=${'x'.repeat(120)}`, 64);
+  assert.equal(shortRes.truncated, false);
+});
+
+test('pasted burst enable + password and standalone Password: without newline are suppressed', () => {
+  const st = createSecretState();
+  const captured = [];
+  trackSecretOutput(st, 'sw1> ');
+  // User sends "enable\rsample-password\r" in one burst before remote replies
+  trackUnfilteredInput(st, 'enable\rsample-password\r', (snap) => {
+    const p = prepareSubmittedCommand(snap);
+    if (p) captured.push(p);
+  });
+  assert.deepEqual(captured.map((c) => c.command), ['enable']);
+
+  // Standalone "Password:" without preceding newline while awaitNewline is true
+  const st2 = createSecretState();
+  trackUnfilteredInput(st2, 'enable\r');
+  trackSecretOutput(st2, 'Password:');
+  const captured2 = [];
+  trackUnfilteredInput(st2, 'secret-value\r', (snap) => {
+    const p = prepareSubmittedCommand(snap);
+    if (p) captured2.push(p);
+  });
+  assert.equal(captured2.length, 0);
+
+  // After normal prompt returns, subsequent command IS captured
+  trackSecretOutput(st2, '\nsw1# ');
+  trackUnfilteredInput(st2, 'show version\r', (snap) => {
+    const p = prepareSubmittedCommand(snap);
+    if (p) captured2.push(p);
+  });
+  assert.deepEqual(captured2.map((c) => c.command), ['show version']);
 });
 
 test('bulk job audit redacts inline secrets in bulk_start, bulk_exec, and bulk_cancel', async () => {
   const events = [];
+  let releaseSlow = null;
   const mgr = createBulkJobManager({
     audit: { record: (e) => events.push(e) },
     execFn: async () => ({ ok: true, status: 'ok', auth_state: 'ok', command_sent: true, stdout: 'ok\n', stderr: '' }),
@@ -54,14 +116,39 @@ test('bulk job audit redacts inline secrets in bulk_start, bulk_exec, and bulk_c
     uid: 1,
     actor: 'alice',
     username: 'ops',
-    command: 'snmp-server community TopSecretComm RO',
+    command: '/snmp set \\\n  community="Top Secret Comm"',
     targets: [{ device_id: 1, hostname: 'sw1', host: '10.0.0.1', port: 22 }],
   });
   await new Promise((r) => setTimeout(r, 40));
-  const bulkEvts = events.filter((e) => e.event === 'bulk_start' || e.event === 'bulk_exec');
-  assert.equal(bulkEvts.length, 2);
-  for (const ev of bulkEvts) {
-    assert.ok(!String(ev.command).includes('TopSecretComm'), `secret leaked in ${ev.event}: ${ev.command}`);
+
+  const cancelMgr = createBulkJobManager({
+    audit: { record: (e) => events.push(e) },
+    execFn: () => new Promise((resolve) => {
+      releaseSlow = () => resolve({ ok: false, status: 'cancelled', auth_state: 'not_attempted', command_sent: false, stdout: '', stderr: '' });
+    }),
+  });
+  const slow = cancelMgr.start({
+    uid: 1,
+    actor: 'alice',
+    username: 'ops',
+    command: 'enable secret 5 CancelSecretPass',
+    targets: [
+      { device_id: 1, hostname: 'sw1', host: '10.0.0.1', port: 22 },
+      { device_id: 2, hostname: 'sw2', host: '10.0.0.2', port: 22 },
+    ],
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  cancelMgr.cancel(slow.job_id, { user: 'alice', uid: 1 });
+  releaseSlow?.();
+  await new Promise((r) => setTimeout(r, 20));
+
+  const bulkStarts = events.filter((e) => e.event === 'bulk_start');
+  const bulkExecs = events.filter((e) => e.event === 'bulk_exec');
+  const bulkCancels = events.filter((e) => e.event === 'bulk_cancel');
+  assert.ok(bulkStarts.length >= 2 && bulkExecs.length >= 1 && bulkCancels.length === 1);
+  for (const ev of [...bulkStarts, ...bulkExecs, ...bulkCancels]) {
+    const cmd = String(ev.command || '');
+    assert.ok(!cmd.includes('Top Secret Comm') && !cmd.includes('CancelSecretPass'), `secret leaked in ${ev.event}: ${cmd}`);
   }
 });
 

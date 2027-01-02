@@ -409,12 +409,11 @@ final class WebSshBulkController
             }
 
             if (config('webssh.eventlog_enabled', true) && class_exists(Eventlog::class)) {
-                $cmdSummary = TextLimit::bytes(str_replace("\n", '; ', $command), 120);
                 $reasonPart = $reason !== '' ? ' [Reason: '.$reason.']' : '';
                 foreach ($targetDevices as $dev) {
                     try {
                         Eventlog::log(
-                            'WebSSH bulk job started by '.$actorName.$reasonPart.': '.$cmdSummary,
+                            'WebSSH bulk job started by '.$actorName.$reasonPart.' ('.count($targetDevices).' device(s))',
                             $dev,
                             'webssh'
                         );

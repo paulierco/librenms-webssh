@@ -21,7 +21,7 @@ final class AuditLogReader
     public const MAX_FILE_RECORDS = 50000;
 
     /** Supported event filter categories for audit views and exports. */
-    public const EVENT_FILTERS = ['sessions', 'session_start', 'bulk_exec', 'sftp', 'collab', 'hostkey', 'policy', 'approvals', 'watch', 'all'];
+    public const EVENT_FILTERS = ['sessions', 'session_start', 'bulk_exec', 'sftp', 'collab', 'hostkey', 'policy', 'commands', 'approvals', 'watch', 'all'];
 
     public function __construct(private readonly ?string $auditDir = null) {}
 
