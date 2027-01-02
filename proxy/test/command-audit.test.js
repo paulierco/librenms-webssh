@@ -55,6 +55,9 @@ test('redactCommandText masks quoted, multiline, key=value, and standalone crede
     ['passphrase ascii "one two"', ['one', 'two']],
     ['set system root-authentication encrypted-password ENC "one two"', ['one', 'two']],
     ['password 1234\nshow version', ['1234']],
+    ['password 1234 # comment', ['1234']],
+    ['tool --token one\\ two', ['one', 'two']],
+    ['tool --token "one two', ['one', 'two']],
   ];
   for (const [input, forbidden] of cases) {
     const out = redactCommandText(input);
@@ -132,6 +135,27 @@ test('pasted burst enable + password and standalone Password: without newline ar
   const blocked = rPw.actions.find((a) => a.type === 'blocked');
   assert.ok(blocked, 'password must still be blocked by policy');
   assert.equal(blocked.command, '[hidden: possible password]');
+
+  // Split "\r\n[sudo]" prompt must NOT clear auditAwaitPrompt
+  const st5 = createSecretState();
+  trackSecretOutput(st5, 'host$ ');
+  const polState5 = { buf: '', inEsc: false, escKind: '', prevCr: false, overflow: false, warnedLineEdit: false };
+  const compiled5 = compileCommandPolicy({ role: 'ops', allow: '^sudo id$' });
+  filterPolicyInput('sudo id\r', polState5, compiled5, st5);
+  trackSecretOutput(st5, '\r\n[sudo]');
+  const captured5 = [];
+  trackUnfilteredInput(st5, 'MySudoPw\r', (snap) => {
+    const p = prepareSubmittedCommand(snap);
+    if (p) captured5.push(p);
+  });
+  assert.equal(captured5.length, 0);
+  const st6 = createSecretState();
+  trackSecretOutput(st6, 'host$ ');
+  const polState6 = { buf: '', inEsc: false, escKind: '', prevCr: false, overflow: false, warnedLineEdit: false };
+  filterPolicyInput('sudo id\r', polState6, compiled5, st6);
+  trackSecretOutput(st6, '\r\n[sudo]');
+  const rSudoBlocked = filterPolicyInput('MySudoPw\r', polState6, compiled5, st6);
+  assert.equal(rSudoBlocked.actions.find((a) => a.type === 'blocked')?.command, '[hidden: possible password]');
 });
 
 test('bulk job audit redacts inline secrets in bulk_start, bulk_exec, and bulk_cancel', async () => {

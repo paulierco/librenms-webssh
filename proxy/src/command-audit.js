@@ -1,25 +1,28 @@
 import { redactSecrets } from './audit.js';
 
 const MAX_COMMAND_LEN = 512;
-// Match quoted strings (with escapes) or a single unquoted non-whitespace/separator token.
-const QOW = /(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s;|&]+)/.source;
-const MOD = /(?:(?:\d+|ascii|hex|utf8|ENC|md5|sha256|sha512|pbkdf2|scrypt|plain-text-password)[ \t]+)/.source;
+// Match:
+//  1. Double/single-quoted values (terminated or unterminated to end-of-line, never crossing \n)
+//  2. Unquoted values including backslash-escaped characters/spaces (e.g. one\ two)
+const QOW = /(?:"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|(?:\\[^\n]|[^\s;|&\\])+)/.source;
+// Optional credential modifier (type digit, hash tag, encoding); redacted WITH the value so
+// numeric secrets like `password 1234 # comment` are never mistaken for a safe modifier.
+const MOD = /(?:(?:\d+|ascii|hex|utf8|ENC|md5|sha256|sha512|pbkdf2|scrypt|plain-text-password)[ \t]+)?/.source;
 
-// Applied BEFORE line-oriented transcript redaction so quoted values like "one two"
-// are replaced atomically instead of leaking trailing words.
-// Uses horizontal whitespace ([ \t]) strictly so patterns never match across independent lines.
+// Applied BEFORE line-oriented transcript redaction so quoted/escaped values are replaced
+// atomically. Uses horizontal whitespace ([ \t]) strictly so patterns never span lines.
 const CMD_SECRET_PATTERNS = [
-  // CLI flags (--password=..., --token "a b", --api-key ...)
+  // CLI flags (--password=..., --token "a b", --token one\ two)
   new RegExp(`(--(?:password|passwd|pass|passphrase|secret|token|api[-_]?key|auth[-_]?token|community|psk|pre[-_]?shared[-_]?key)[ \\t]*[= \\t][ \\t]*)(?:${QOW})`, 'gi'),
   // Key=value forms (RouterOS /snmp set community=sample, token=sample, etc.)
   new RegExp(`(\\b(?:password|passwd|passphrase|secret|token|api[-_]?key|auth[-_]?token|community|psk|pre[-_]?shared[-_]?key)[ \\t]*=[ \\t]*)(?:${QOW})`, 'gi'),
-  // Junos / Cisco / OmniSwitch / RouterOS credential statements with optional modifiers
-  new RegExp(`(\\bencrypted-password[ \\t]+(?:${MOD})?)(?:${QOW})`, 'gi'),
-  new RegExp(`(\\benable[ \\t]+(?:secret|password)[ \\t]+(?:${MOD})?)(?:${QOW})`, 'gi'),
-  new RegExp(`(\\bsnmp-server[ \\t]+community[ \\t]+(?:${MOD})?)(?:${QOW})`, 'gi'),
-  new RegExp(`(\\b(?:password|passwd|passphrase)[ \\t]+(?:${MOD})?)(?:${QOW})`, 'gi'),
-  new RegExp(`(\\bkey[ \\t]+\\d+[ \\t]+)(?:${QOW})`, 'gi'),
-  new RegExp(`(\\bsecret[ \\t]+(?:${MOD})?)(?:${QOW})`, 'gi'),
+  // Junos / Cisco / OmniSwitch / RouterOS credential statements (modifier + value both redacted)
+  new RegExp(`(\\bencrypted-password[ \\t]+)${MOD}(?:${QOW})`, 'gi'),
+  new RegExp(`(\\benable[ \\t]+(?:secret|password)[ \\t]+)${MOD}(?:${QOW})`, 'gi'),
+  new RegExp(`(\\bsnmp-server[ \\t]+community[ \\t]+)${MOD}(?:${QOW})`, 'gi'),
+  new RegExp(`(\\b(?:password|passwd|passphrase)[ \\t]+)${MOD}(?:${QOW})`, 'gi'),
+  new RegExp(`(\\bkey[ \\t]+)\\d+[ \\t]+(?:${QOW})`, 'gi'),
+  new RegExp(`(\\bsecret[ \\t]+)${MOD}(?:${QOW})`, 'gi'),
 ];
 
 /**

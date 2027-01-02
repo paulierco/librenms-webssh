@@ -292,7 +292,12 @@ export function trackSecretOutput(shared, chunk) {
   if (shared.auditAwaitPrompt) {
     if (match) {
       shared.auditAwaitPrompt = false;
-    } else if (!shared.dirty && shared.lastOutputLine && /[#>$%\]]\s*$/.test(shared.lastOutputLine)) {
+    } else if (
+      !shared.dirty
+      && shared.lastOutputLine
+      && /[#>$%]\s*$/.test(shared.lastOutputLine)
+      && !/\b(?:sudo|pass(?:word|wd|phrase)?|secret|token|otp|verification|code|login|pin|challenge|auth)\b/i.test(shared.lastOutputLine)
+    ) {
       // Only resume audit capture on positive recognition of a normal prompt.
       shared.auditAwaitPrompt = false;
     }
