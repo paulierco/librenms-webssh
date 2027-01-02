@@ -52,9 +52,23 @@ final class WebSshApprovalController
         if ($userInput === '') {
             return response()->json(['ok' => false, 'error' => 'Specify a LibreNMS username or user ID.'], 422);
         }
-        $grantee = ctype_digit($userInput)
-            ? User::query()->find((int) $userInput)
-            : User::query()->where('username', $userInput)->first();
+        $byName = User::query()->where('username', $userInput)->first();
+        if (ctype_digit($userInput)) {
+            $byId = User::query()->find((int) $userInput);
+            if ($byName !== null && $byId !== null) {
+                $nameUid = (int) ($byName->user_id ?? $byName->id ?? 0);
+                $idUid = (int) ($byId->user_id ?? $byId->id ?? 0);
+                if ($nameUid !== $idUid) {
+                    return response()->json([
+                        'ok' => false,
+                        'error' => 'Ambiguous user identifier: matches both a username and a user ID.',
+                    ], 422);
+                }
+            }
+            $grantee = $byName ?? $byId;
+        } else {
+            $grantee = $byName;
+        }
         if ($grantee === null) {
             return response()->json(['ok' => false, 'error' => 'LibreNMS user not found.'], 422);
         }

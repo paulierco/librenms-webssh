@@ -155,11 +155,11 @@ final class ChangeApprovalStore
             $status = (string) ($item['status'] ?? 'pending');
             $startsAt = (int) ($item['starts_at'] ?? 0);
             $expiresAt = (int) ($item['expires_at'] ?? 0);
-            if ($status === 'pending' && $expiresAt < $now) {
+            if ($status === 'pending' && $expiresAt <= $now) {
                 $item['status'] = 'expired';
                 $item['window_state'] = 'expired';
             } elseif ($status === 'approved') {
-                if ($expiresAt < $now) {
+                if ($expiresAt <= $now) {
                     $item['window_state'] = 'expired';
                 } elseif ($startsAt > $now) {
                     $item['window_state'] = 'scheduled';
@@ -415,7 +415,7 @@ final class ChangeApprovalStore
                         continue;
                     }
                     $status = (string) ($item['status'] ?? '');
-                    if (! in_array($status, ['approved', 'pending'], true) || (int) ($item['expires_at'] ?? 0) < $now) {
+                    if (! in_array($status, ['approved', 'pending'], true) || (int) ($item['expires_at'] ?? 0) <= $now) {
                         return ['ok' => false, 'error' => 'Only active, scheduled, or pending approvals can be revoked.'];
                     }
                     $cleanAdmin = TextLimit::bytes(trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', $adminUser)), 128);
@@ -587,7 +587,7 @@ final class ChangeApprovalStore
         $startsAt = (int) ($item['starts_at'] ?? 0);
         $expiresAt = (int) ($item['expires_at'] ?? 0);
 
-        return ($startsAt <= 0 || $startsAt <= $now) && $expiresAt >= $now;
+        return ($startsAt <= 0 || $startsAt <= $now) && $expiresAt > $now;
     }
 
     /** @return list<array<string, mixed>> */

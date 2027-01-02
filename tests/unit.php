@@ -1381,6 +1381,32 @@ ok($grantStore->consumeForTicket($singleGrant['id'], 13, 7, null, 'CHG-9006') ==
     && $grantStore->consumeForTicket($singleGrant['id'], 13, 7, null, 'CHG-9006') === 'invalid',
     'Single-use grant is consumed after first ticket');
 
+// Exclusive expiry boundary: expires_at === now must not be accepted or consumed.
+$boundaryNow = time();
+$seedBoundary = json_decode((string) file_get_contents($grantFile), true);
+$seedBoundary[] = [
+    'id' => 'bbbbbbbbbbbbbbbb',
+    'kind' => 'grant',
+    'device_id' => 14,
+    'hostname' => 'core-5',
+    'requester_uid' => 7,
+    'requester_user' => 'netops',
+    'reason' => 'CHG-9007',
+    'status' => 'approved',
+    'approver_uid' => 5,
+    'approver_user' => 'admin',
+    'created_at' => $boundaryNow - 60,
+    'starts_at' => $boundaryNow - 60,
+    'expires_at' => $boundaryNow,
+    'single_use' => true,
+];
+file_put_contents($grantFile, json_encode($seedBoundary, JSON_PRETTY_PRINT));
+ok(! $grantStore->isApprovedFor('bbbbbbbbbbbbbbbb', 14, 7, 'CHG-9007')
+    && $grantStore->findActiveGrantFor(14, 7, 'CHG-9007') === null
+    && $grantStore->consumeForTicket('bbbbbbbbbbbbbbbb', 14, 7, null, 'CHG-9007') === 'invalid'
+    && ($grantStore->find('bbbbbbbbbbbbbbbb')['status'] ?? '') === 'approved',
+    'Grant at exact expiry boundary (expires_at <= now) is rejected without consuming');
+
 $rev = $grantStore->revoke($activeGrant['id'], 5, 'admin');
 ok(($rev['ok'] ?? false) === true
     && ! $grantStore->isApprovedFor($activeGrant['id'], 10, 7, 'CHG-9003')

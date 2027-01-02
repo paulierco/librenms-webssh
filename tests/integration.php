@@ -2688,8 +2688,14 @@ namespace {
         'user' => $operator->username, 'device_id' => 20, 'reason' => 'CHG-7777', 'starts_at' => '2027-02-31T12:00', 'expires_at' => $grantEnd,
     ]), $approvalStore));
     $rGrantBadOffset = callCtrl(fn () => $approvalCtrl->grant(new Request($admin, [
-        'user' => $operator->username, 'device_id' => 20, 'reason' => 'CHG-7777', 'starts_at' => '2027-01-02T12:00+01:99', 'expires_at' => $grantEnd,
+        'user' => $operator->username, 'device_id' => 20, 'reason' => 'CHG-7777', 'starts_at' => $grantStart.'+01:99', 'expires_at' => $grantEnd,
     ]), $approvalStore));
+    $numericUser = new User(99, (string) $operator->id, false, ['operator']);
+    $GLOBALS['wssh_users'][$numericUser->id] = $numericUser;
+    $rGrantAmbiguousUser = callCtrl(fn () => $approvalCtrl->grant(new Request($admin, [
+        'user' => (string) $operator->id, 'device_id' => 20, 'reason' => 'CHG-7777', 'starts_at' => $grantStart, 'expires_at' => $grantEnd,
+    ]), $approvalStore));
+    unset($GLOBALS['wssh_users'][$numericUser->id]);
     $GLOBALS['wssh_cfg']['webssh.require_second_person'] = true;
     $rPendingFirst = callCtrl(fn () => $devCtrl->ticket($sensitiveDev, new Request($operator, ['ssh_user' => 'ops', 'reason' => 'CHG-7777']), $resolver));
     $stalePendingId = (string) ($rPendingFirst['payload']['approval_id'] ?? '');
@@ -2708,6 +2714,9 @@ namespace {
         && $rGrantBadUser['status'] === 422
         && $rGrantBadDate['status'] === 422
         && $rGrantBadOffset['status'] === 422
+        && str_contains($rGrantBadOffset['error'], 'UTC start and end timestamps')
+        && $rGrantAmbiguousUser['status'] === 422
+        && str_contains($rGrantAmbiguousUser['error'], 'Ambiguous user identifier')
         && $rPendingFirst['status'] === 202
         && $stalePendingId !== ''
         && $rGrantOk['status'] === 201
@@ -2718,7 +2727,7 @@ namespace {
         && $rRevokeOk['status'] === 200
         && ($rRevokeOk['payload']['request']['status'] ?? '') === 'revoked'
         && $rGrantAfterRevoke['status'] === 202,
-        'WebSshApprovalController::grant() and revoke() enforce admin auth, real LibreNMS users, strict UTC dates/offsets, stale pending ID fallback, multi-use ticket issuance, and immediate revocation');
+        'WebSshApprovalController::grant() and revoke() enforce admin auth, real/unambiguous LibreNMS users, strict UTC dates/offsets, stale pending ID fallback, multi-use ticket issuance, and immediate revocation');
 
     if ($oldRedFile === null) {
         unset($GLOBALS['wssh_cfg']['webssh.redaction_policy_file']);
