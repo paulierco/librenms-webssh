@@ -297,7 +297,7 @@ final class ChangeApprovalStore
                     && (int) ($existing['device_id'] ?? 0) === $deviceId
                     && (int) ($existing['requester_uid'] ?? -1) === $requesterUid
                     && strtolower(trim((string) ($existing['reason'] ?? ''))) === strtolower($cleanReason)
-                    && (int) ($existing['expires_at'] ?? 0) >= $now
+                    && (int) ($existing['expires_at'] ?? 0) > $now
                 ) {
                     $existing['reused'] = true;
 
@@ -363,7 +363,7 @@ final class ChangeApprovalStore
                     if (($item['id'] ?? '') !== $id) {
                         continue;
                     }
-                    if (($item['status'] ?? '') !== 'pending' || ($item['expires_at'] ?? 0) < $now) {
+                    if (($item['status'] ?? '') !== 'pending' || ($item['expires_at'] ?? 0) <= $now) {
                         return ['ok' => false, 'error' => 'Approval request is no longer pending or has expired.'];
                     }
                     if ($approverUid > 0 && (int) ($item['requester_uid'] ?? -1) === $approverUid) {
@@ -632,7 +632,7 @@ final class ChangeApprovalStore
             $status = (string) ($r['status'] ?? '');
             $expiresAt = (int) ($r['expires_at'] ?? 0);
             $createdAt = (int) ($r['created_at'] ?? 0);
-            if (in_array($status, ['approved', 'pending'], true) && $expiresAt >= $now) {
+            if (in_array($status, ['approved', 'pending'], true) && $expiresAt > $now) {
                 $live[] = $r;
             } elseif (max($createdAt, $expiresAt) >= $cutoff) {
                 $history[] = $r;
