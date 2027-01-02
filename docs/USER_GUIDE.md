@@ -101,11 +101,15 @@ If the visible or connected terminals change, this turns itself off. Check the b
 
 ## Playbooks and snapshots
 
+Available in the Workspace.
+
 **Playbooks** run a few `show`-type commands for a common problem: ports, 802.1X, link aggregation, spanning tree, transceivers, VLANs, device health and neighbours. The commands depend on the device type. There are sets for Cisco IOS, NX-OS and IOS XR, Arista EOS, Alcatel-Lucent OmniSwitch, Aruba AOS-CX, HP ProCurve, Junos, MikroTik RouterOS and Linux.
 
-**Snapshot** saves the current output. Take one before and one after a change, then use **More → Compare snapshots** to see what is different, and export the comparison if you need it. Snapshots are visible to you and to admins, unless an admin has chosen to [share them](CONFIGURATION.md#recording-and-history).
+**Snapshot** saves the current output. Take one before and one after a change, then use **More → Compare snapshots** to see what is different, and export the comparison if you need it. You can also save a result from the Bulk Runner as a snapshot. Snapshots are visible to you and to admins, unless an admin has chosen to [share them](CONFIGURATION.md#recording-and-history).
 
 ## Share a session
+
+Available in the Workspace.
 
 **More → Share session** creates a link that works for 30 minutes. Your colleague needs a LibreNMS account with access to the device, and you must accept each request to join. By default they can only watch. You can end sharing at any time.
 
@@ -141,14 +145,14 @@ Select a session to see what happened in it: approval, login, file transfers, bl
 
 Use the filters to find other events, such as Bulk commands, file transfers, host keys and blocked commands. **Export CSV** saves the filtered list. Dates in the filters are in UTC.
 
-**Live sessions** are at the top. Admins can watch a session as it happens, or disconnect it. Watching is recorded too.
+**Active SSH Sessions** are at the top. Admins can watch a session as it happens, or disconnect it. Watching is recorded too.
 
 ## Approvals
 
 An admin can mark device groups as [sensitive](CONFIGURATION.md#sensitive-devices-and-approvals). To connect to one of these devices, you must enter a reason, such as a change number. You may also need another admin's approval:
 
 1. Enter the reason and connect. WebSSH creates a request.
-2. An admin opens **Approvals** and accepts or denies it. Nobody can approve their own request.
+2. An admin opens **Approvals** and approves or denies it. Nobody can approve their own request.
 3. Select **Retry with approval**.
 
 If your organisation allows emergency access, you can connect without approval. This is logged, and admins can be notified by email.
