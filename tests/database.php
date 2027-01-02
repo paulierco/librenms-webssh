@@ -272,6 +272,7 @@ if ($phase === 'post-migration') {
         ['event' => 'approval_denied', 'uid' => 20, 'user' => 'alice', 'approver_user' => 'netadmin', 'device_id' => 10, 'hostname' => 'a1', 'at' => '2026-06-02T06:00:00Z'],
         ['event' => 'hostkey_rejected', 'uid' => 1, 'user' => 'netadmin', 'device_id' => 0, 'hostname' => 'h1', 'host' => '10.0.0.5', 'at' => '2026-06-02T07:00:00Z'],
         ['event' => 'command_blocked', 'uid' => 30, 'user' => 'bob', 'device_id' => 10, 'hostname' => 'p1', 'command' => 'reload', 'at' => '2026-06-02T08:00:00Z'],
+        ['event' => 'command_submitted', 'uid' => 30, 'user' => 'bob', 'device_id' => 10, 'hostname' => 'p1', 'command' => 'show version', 'approximate' => false, 'at' => '2026-06-02T08:30:00Z'],
     ];
     foreach ($extraEvents as $e) {
         $e['event_id'] = AuditDbStore::uuidV4();
