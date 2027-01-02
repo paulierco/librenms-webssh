@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.38.0
+
+- **SSH authentication cooldown (`#48`):** Pauses further login attempts per LibreNMS user and SSH username across interactive and bulk connections after repeated confirmed authentication failures (default 3 failures in 10 minutes → 5-minute pause; configurable via `WEBSSH_AUTH_COOLDOWN_MAX_FAILURES`, `WEBSSH_AUTH_COOLDOWN_WINDOW_SECONDS`, and `WEBSSH_AUTH_COOLDOWN_SECONDS`), with Prometheus metric `webssh_auth_cooldown_blocks_total`, retry countdown, explicit OTP cancellation, and `auth_cooldown` history/bulk rendering.
+- **Opt-in command-level audit (`#49`):** Added `WEBSSH_RECORD_COMMANDS` (default `false`) to emit quote-aware, always-redacted `command_submitted` events in Session History and CSV export (skipping secret/unconfirmed prompts and marking edited or shared lines approximate), added the `commands` history filter, hardened blocked/bulk command redaction, and removed raw command text from LibreNMS Eventlog entries.
+- **Scheduled access grants and client source-IP allowlist (`#50`):** Added admin-created, time-boxed access grants (UTC, max 30 days, multi-use or single-use, revocable, no anonymous links, existing LibreNMS users/devices only) with dynamic second-person enforcement, exclusive expiry checks, ticket deadline capping, and live-grant pruning preservation; added `WEBSSH_ALLOWED_CLIENT_CIDRS` (fail-closed on non-string or malformed values) covering interactive, ad-hoc, bulk, share-join, watch, and host-key scan endpoints while keeping read-only UI pages accessible.
+
 ## v0.37.0
 
 - Added a standalone installable Workspace PWA route (`/plugin/webssh/app`) with its own auth-gated Web App Manifest (`/plugin/webssh/app/manifest.webmanifest`) and bundled SVG/PNG icons, with no service worker or offline caching.

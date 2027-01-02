@@ -1,6 +1,6 @@
 {
   "name": "librenms-webssh-proxy",
-  "version": "0.37.0",
+  "version": "0.38.0",
   "description": "Lightweight WebSocket-to-SSH bridge for paulierco/librenms-webssh",
   "private": true,
   "type": "module",
