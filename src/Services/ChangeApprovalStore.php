@@ -639,7 +639,7 @@ final class ChangeApprovalStore
             }
         }
 
-        return array_values(array_merge(array_slice($history, -500), $live));
+        return array_merge(array_slice($history, -500), $live);
     }
 
     /** @param list<array<string, mixed>> $all */
