@@ -188,10 +188,14 @@
             return { text: 'Hide secrets in recordings: ' + (evt.old_value ? 'On' : 'Off') + ' → ' + (evt.new_value ? 'On' : 'Off'), tone: 'warn' };
         }
         if (name === 'session_end' || !evt.event) {
+            const st = String(evt.status || '');
+            if (st === 'auth_cooldown') {
+                const entry = STATUS_MAP.auth_cooldown;
+                return { text: entry.text + errSuffix, tone: entry.tone };
+            }
             if (evt.ssh_authenticated === false) {
                 return { text: 'Login failed' + errSuffix, tone: 'err' };
             }
-            const st = String(evt.status || '');
             if (st === 'client_closed') {
                 return { text: 'Closed' + (evt.user ? ' by ' + evt.user : ''), tone: '' };
             }

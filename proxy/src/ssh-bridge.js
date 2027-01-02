@@ -1350,6 +1350,7 @@ export function attachSshBridge(ws, ticket, options) {
       });
 
       ssh.on('error', (err) => {
+        if (closed) return;
         status = 'ssh_error';
         const errorMessage = hostKeyVerificationError || err.message;
         const isConfirmedAuthFail = !hostKeyVerificationError && err && err.level === 'client-authentication';
@@ -1357,6 +1358,7 @@ export function attachSshBridge(ws, ticket, options) {
           const cdRes = targetCooldownHandle?.markFailure();
           targetCooldownHandle?.release();
           targetCooldownHandle = null;
+          options.metrics?.incAuthFailures();
           options.audit?.record({
             event: 'auth_failed',
             session_id: sessionId,
@@ -1374,9 +1376,6 @@ export function attachSshBridge(ws, ticket, options) {
             retry_after_s: cdRes?.retryAfterS || 0,
             at: new Date().toISOString(),
           });
-        }
-        if (!hostKeyVerificationError && (phaseStep === 'auth' || /auth|permission denied|publickey|keyboard-interactive/i.test(String(err.message || '')))) {
-          options.metrics?.incAuthFailures();
         }
         const hint = hostKeyVerificationError
           ? 'Verify the host key fingerprint or fix access to the WebSSH proxy known_hosts.json file, then retry.'
@@ -1601,6 +1600,7 @@ export function attachSshBridge(ws, ticket, options) {
           });
         });
         jumpSsh.on('error', (err) => {
+          if (closed) return;
           status = 'jump_error';
           if (err && err.level === 'client-authentication') {
             const cdRes = jumpCooldownHandle?.markFailure();
@@ -1805,6 +1805,18 @@ export function attachSshBridge(ws, ticket, options) {
         }
       }
       notifyCollaborators();
+      return;
+    }
+
+    if (msg.type === 'kbd_interactive_cancel') {
+      pendingKiFinish = null;
+      if (pendingKiTimer) {
+        clearTimeout(pendingKiTimer);
+        pendingKiTimer = null;
+      }
+      status = 'cancelled';
+      sendJson(ws, { type: 'closed', message: 'Authentication cancelled.' });
+      cleanup();
       return;
     }
 
@@ -2496,6 +2508,7 @@ export function execSshCommand(params, options = {}) {
       }
     });
     ssh.on('error', (err) => {
+      if (settled) return;
       if (!hostKeyError && err && err.level === 'client-authentication') {
         authFailed = true;
         const cdRes = targetCooldownHandle?.markFailure();
@@ -2526,6 +2539,7 @@ export function execSshCommand(params, options = {}) {
       finish({ ok: false, status: errStatus, exit_code: null, stdout, stderr: hostKeyError || err.message });
     });
     ssh.on('ready', () => {
+      if (settled) return;
       authenticated = true;
       targetCooldownHandle?.markSuccess();
       targetCooldownHandle?.release();
@@ -2703,6 +2717,7 @@ export function execSshCommand(params, options = {}) {
         }
       });
       jumpSsh.on('error', (err) => {
+        if (settled) return;
         if (!hostKeyError && err && err.level === 'client-authentication') {
           authFailed = true;
           const cdRes = jumpCooldownHandle?.markFailure();
@@ -2731,10 +2746,15 @@ export function execSshCommand(params, options = {}) {
         finish({ ok: false, status: jStatus, exit_code: null, stdout, stderr: `Jump error: ${hostKeyError || err.message}` });
       });
       jumpSsh.on('ready', () => {
+        if (settled) return;
         jumpCooldownHandle?.markSuccess();
         jumpCooldownHandle?.release();
         jumpCooldownHandle = null;
         jumpSsh.forwardOut('127.0.0.1', 0, params.host, Number(params.port || 22), (fErr, chan) => {
+          if (settled) {
+            try { chan?.end(); } catch {}
+            return;
+          }
           if (fErr) {
             finish({ ok: false, status: 'connect_error', exit_code: null, stdout, stderr: `Jump tunnel failed: ${fErr.message}` });
             return;
@@ -2742,7 +2762,12 @@ export function execSshCommand(params, options = {}) {
           const tunneled = { ...cfg, sock: chan };
           delete tunneled.host;
           delete tunneled.port;
-          ssh.connect(tunneled);
+          try {
+            ssh.connect(tunneled);
+          } catch (e) {
+            try { chan?.end(); } catch {}
+            finish({ ok: false, status: 'connect_error', exit_code: null, stdout, stderr: `Target connection error: ${e.message}` });
+          }
         });
       });
       try { jumpSsh.connect(jCfg); } catch (e) { finish({ ok: false, status: 'connect_error', exit_code: null, stdout, stderr: e.message }); }

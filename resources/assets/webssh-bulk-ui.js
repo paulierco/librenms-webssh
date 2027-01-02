@@ -196,7 +196,7 @@
             });
         }
 
-        const order = ['connect', 'hostkey', 'credentials', 'auth', 'blocked', 'timeout', 'signal', 'disconnected', 'shutdown', 'cmd_error', 'aborted', 'cancelled', 'failed'];
+        const order = ['connect', 'hostkey', 'credentials', 'auth', 'auth_cooldown', 'blocked', 'timeout', 'signal', 'disconnected', 'shutdown', 'cmd_error', 'aborted', 'cancelled', 'failed'];
         order.forEach((k) => {
             const fb = failedBuckets.get(k);
             if (fb && fb.items.length > 0) {

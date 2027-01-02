@@ -17,6 +17,20 @@ export function formatCooldownWait(ms) {
   return `${m}:${String(s).padStart(2, '0')}`;
 }
 
+function parseStrictInt(value, fallback, min) {
+  if (value === undefined || value === null) return fallback;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!/^\d+$/.test(trimmed)) return fallback;
+    const parsed = Number.parseInt(trimmed, 10);
+    return Number.isSafeInteger(parsed) && parsed >= min ? parsed : fallback;
+  }
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value >= min ? value : fallback;
+  }
+  return fallback;
+}
+
 export function createAuthCooldown({
   maxFailures = 3,
   windowSeconds = 600,
@@ -24,10 +38,10 @@ export function createAuthCooldown({
   maxEntries = 2000,
   nowFn = () => Date.now(),
 } = {}) {
-  const limit = Math.max(0, Math.floor(Number(maxFailures) || 0));
-  const windowMs = Math.max(1, Math.floor(Number(windowSeconds) || 600)) * 1000;
-  const cooldownMs = Math.max(0, Math.floor(Number(cooldownSeconds) || 0)) * 1000;
-  const cap = Math.max(10, Math.floor(Number(maxEntries) || 2000));
+  const limit = parseStrictInt(maxFailures, 3, 0);
+  const windowMs = parseStrictInt(windowSeconds, 600, 1) * 1000;
+  const cooldownMs = parseStrictInt(cooldownSeconds, 300, 0) * 1000;
+  const cap = parseStrictInt(maxEntries, 2000, 10);
   const enabled = limit > 0 && cooldownMs > 0;
 
   /** @type {Map<string, { failures: number[], inFlight: number, cooldownUntilMs: number, updatedMs: number }>} */
@@ -147,6 +161,15 @@ export function createAuthCooldown({
     let released = false;
     let recorded = false;
 
+    const getLiveEntry = (t) => {
+      let cur = entries.get(key);
+      if (!cur) {
+        cur = { failures: [], inFlight: 0, cooldownUntilMs: 0, updatedMs: t };
+        entries.set(key, cur);
+      }
+      return cur;
+    };
+
     const release = () => {
       if (released) return;
       released = true;
@@ -159,20 +182,20 @@ export function createAuthCooldown({
     };
 
     const markFailure = () => {
-      if (recorded) return { triggeredCooldown: false, failures: entry.failures.length };
+      if (recorded) return { triggeredCooldown: false, failures: (entries.get(key) || entry).failures.length };
       recorded = true;
       const t = nowFn();
-      pruneEntry(entry, t);
-      entry.failures.push(t);
-      entry.updatedMs = t;
-      entries.set(key, entry);
-      if (entry.failures.length >= limit) {
-        entry.cooldownUntilMs = t + cooldownMs;
+      const cur = getLiveEntry(t);
+      pruneEntry(cur, t);
+      cur.failures.push(t);
+      cur.updatedMs = t;
+      if (cur.failures.length >= limit) {
+        cur.cooldownUntilMs = t + cooldownMs;
         return {
           triggeredCooldown: true,
-          failures: entry.failures.length,
+          failures: cur.failures.length,
           maxFailures: limit,
-          cooldownUntilMs: entry.cooldownUntilMs,
+          cooldownUntilMs: cur.cooldownUntilMs,
           retryAfterMs: cooldownMs,
           retryAfterS: Math.max(1, Math.ceil(cooldownMs / 1000)),
           retryAfterText: formatCooldownWait(cooldownMs),
@@ -180,7 +203,7 @@ export function createAuthCooldown({
       }
       return {
         triggeredCooldown: false,
-        failures: entry.failures.length,
+        failures: cur.failures.length,
         maxFailures: limit,
         cooldownUntilMs: 0,
         retryAfterMs: 0,
@@ -191,11 +214,15 @@ export function createAuthCooldown({
 
     const markSuccess = () => {
       recorded = true;
-      if (entries.get(key) === entry) {
-        entries.delete(key);
-      } else {
-        entry.failures = [];
-        entry.cooldownUntilMs = 0;
+      const cur = entries.get(key);
+      if (cur) {
+        // Reset in place so overlapping in-flight handles keep sharing the live entry.
+        cur.failures = [];
+        cur.cooldownUntilMs = 0;
+        cur.updatedMs = nowFn();
+        if (cur.inFlight <= 0) {
+          entries.delete(key);
+        }
       }
     };
 

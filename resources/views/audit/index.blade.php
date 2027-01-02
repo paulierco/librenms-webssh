@@ -135,6 +135,7 @@
                                         'idle_timeout' => ['Idle timeout', 'label-warning'],
                                         'max_duration' => ['Max duration', 'label-warning'],
                                         'auth_timeout' => ['Auth timeout', 'label-warning'],
+                                        'auth_cooldown' => ['Paused (cooldown)', 'label-warning'],
                                         'connect_timeout' => ['Connect timeout', 'label-warning'],
                                         'ki_timeout' => ['Code timeout', 'label-warning'],
                                         'login_timeout' => ['Login timeout', 'label-warning'],
@@ -152,7 +153,9 @@
                                         'denied' => ['Denied', 'label-danger'],
                                         'used' => ['Used', 'label-info'],
                                     ];
-                                    if (($evtName === 'session_end' || ! isset($row['event'])) && array_key_exists('ssh_authenticated', $row) && $row['ssh_authenticated'] === false) {
+                                    if ($rawStatus === 'auth_cooldown') {
+                                        $statusInfo = $statusMap['auth_cooldown'];
+                                    } elseif (($evtName === 'session_end' || ! isset($row['event'])) && array_key_exists('ssh_authenticated', $row) && $row['ssh_authenticated'] === false) {
                                         $statusInfo = ['Login failed', 'label-danger'];
                                     } elseif ($rawStatus !== '') {
                                         $statusInfo = $statusMap[$rawStatus] ?? [$rawStatus, 'label-default'];
