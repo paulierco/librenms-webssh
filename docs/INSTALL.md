@@ -195,7 +195,7 @@ php artisan migrate --force
 
 Session History works with or without this table and always reads from both the database and the log files. To store new sessions in the database (and import older ones), see [Keep history in the database](CONFIGURATION.md#keep-history-in-the-database). To delete old database rows, set `WEBSSH_AUDIT_DB_RETENTION_DAYS` (default `0`, keep forever) and run `php artisan webssh:prune-audit --dry-run` before scheduling it.
 
-**3.** As root or with `sudo`:
+**3.** Update the proxy. Use an account that can run `sudo`, not the `librenms` user:
 
 ```bash
 sudo rsync -a --delete /opt/librenms/vendor/paulierco/librenms-webssh/proxy/ /opt/librenms-webssh-proxy/

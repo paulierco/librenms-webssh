@@ -4,23 +4,41 @@ Open an SSH session to any LibreNMS device from your browser, using your LibreNM
 
 > **Beta.** It works and gets regular updates, but few people have used it so far. Try it on a test server first. Bug reports and security feedback are welcome.
 
-![SSH terminal on a device page, with demo data](docs/screenshots/device-tab.png)
+![An SSH session on a device page, with demo data](docs/screenshots/device-tab.png)
 
 ## What you get
 
 | | |
 |---|---|
-| **Device tab** | An SSH terminal on every device page, with up to 4 tabs and split view |
-| **Workspace** | A full-screen console for several devices, with search, favourites, saved layouts and a 2×2 grid |
-| **Bulk Runner** | Run one command on up to 25 devices and export the results |
-| **File transfer** | Browse, upload and download files over SFTP (up to 10 MB each) |
-| **Jump hosts and SSH keys** | Reach devices through a bastion, and save encrypted SSH keys per user |
-| **Session history** | See who connected where and when, replay sessions, and watch or disconnect live ones |
-| **Access control** | Admin-only by default, with optional rules per role and approvals for sensitive devices |
+| **[Device tab](docs/USER_GUIDE.md#connect-to-a-device)** | An SSH terminal on every device page, with up to 4 tabs and split view |
+| **[Workspace](docs/USER_GUIDE.md#workspace)** | Up to 8 devices in tabs, 1, 2 or 4 on screen, with favourites, saved workspaces and quick open |
+| **[Bulk Runner](docs/USER_GUIDE.md#bulk-runner)** | One command on up to 25 devices. Equal answers are grouped, and differences are highlighted |
+| **[Session history](docs/USER_GUIDE.md#session-history)** | Who connected, when, and what happened. Replay sessions, and watch or disconnect live ones |
+| **[Files](docs/USER_GUIDE.md#files)** | Browse, upload and download over SFTP, up to 10 MB per file |
+| **[Troubleshooting tools](docs/USER_GUIDE.md#playbooks-and-snapshots)** | Ready-made `show` commands per device type, and before-and-after comparisons |
+| **[Sharing](docs/USER_GUIDE.md#share-a-session)** | Let a colleague follow your session, after you accept the request |
+| **Login options** | Passwords, one-time codes, encrypted saved SSH keys, jump hosts, or [stored credentials](docs/CONFIGURATION.md#ssh-keys-and-stored-credentials) |
+| **[Access control](docs/CONFIGURATION.md#who-can-use-it)** | Admin-only by default, with optional rules per role, command rules, and [approvals](docs/USER_GUIDE.md#approvals) for sensitive devices |
 
-It works with devices that accept SSH password, keyboard-interactive or key login. Older switches that need legacy algorithms are supported, but you have to [enable that](docs/CONFIGURATION.md#older-devices). If a device gives you trouble, please [open an issue](https://github.com/paulierco/librenms-webssh/issues).
+It works in light and dark mode, and on a phone.
 
-![The Workspace with two devices side by side, with demo data](docs/screenshots/workspace.png)
+It should work with any device that accepts an SSH password, keyboard-interactive or key login. Older switches that need legacy algorithms are supported, but you have to [enable that](docs/CONFIGURATION.md#older-devices). If a device gives you trouble, please [open an issue](https://github.com/paulierco/librenms-webssh/issues).
+
+## Screenshots
+
+All of them show demo data. The [user guide](docs/USER_GUIDE.md) has more.
+
+**Workspace:** two devices side by side.
+
+![The Workspace with two devices side by side](docs/screenshots/workspace.png)
+
+**Bulk Runner:** see at once which switch is different.
+
+![Bulk Runner results, grouped by answer](docs/screenshots/bulk-runner.png)
+
+**Session history:** everything that happened in one session.
+
+![Session history with the details of one session](docs/screenshots/history.png)
 
 ## How it works
 
@@ -56,12 +74,13 @@ Then set up the proxy service by following the **[installation guide](docs/INSTA
 ## Where to find it
 
 - **One device:** open the device and select the **SSH** tab.
-- **Everything else:** go to **Overview → Plugins** and choose Workspace, Bulk Runner, Session History or My Settings.
-- **Host keys and approvals:** admins can open these from Session History.
+- **Everything else:** go to **Overview → Plugins** and open Workspace, Bulk Runner, Session History or My Settings. A menu on each page leads to the others.
+
+The [user guide](docs/USER_GUIDE.md) explains every page.
 
 ## Before you use it in production
 
-- **Sessions are recorded by default.** Transcripts contain what appears on screen. Common secrets are removed, but not reliably. You can [turn recording off](docs/CONFIGURATION.md#recording-and-history).
+- **Sessions are recorded by default.** Transcripts contain what appears on screen. Common secrets are removed, but not reliably. You can [turn recording off](docs/CONFIGURATION.md#recording-and-history), and choose [whether secrets are hidden](docs/CONFIGURATION.md#hide-secrets-in-recordings-and-snapshots).
 - **New host keys are trusted on first connection.** Turn on [strict host keys](docs/CONFIGURATION.md#host-keys) to require admin approval.
 - **Command rules only help prevent mistakes.** Set real limits on the devices, with TACACS+, RADIUS or local roles.
 - **No independent security audit yet.** This plugin can open SSH sessions to your network, so review it before you rely on it.
@@ -70,10 +89,11 @@ See [SECURITY.md](SECURITY.md) for details and for how to report a vulnerability
 
 ## How it's built
 
-Much of the code was written with AI assistants (Claude and Gemini) and directed by the maintainer. Every change runs through automated tests on PHP 8.2 to 8.5 and Node.js 22 and 24. The full history, including the bugs found and fixed, is public.
+Much of the code was written with AI assistants (Claude and Gemini) and directed by the maintainer. Every change runs through automated tests on PHP 8.2 to 8.5 and Node.js 22 and 24, against a real MariaDB database, and in a real browser. The full history, including the bugs found and fixed, is public.
 
 ## Documentation
 
+- [User guide](docs/USER_GUIDE.md)
 - [Installation and upgrades](docs/INSTALL.md)
 - [Configuration](docs/CONFIGURATION.md)
 - [Troubleshooting](docs/TROUBLESHOOTING.md)
