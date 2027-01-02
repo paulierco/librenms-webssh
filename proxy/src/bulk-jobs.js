@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { redactCommandText } from './command-audit.js';
 
 const DEFAULT_RETENTION_MS = 4 * 60 * 60 * 1000;
 const MAX_JOBS = 100;
@@ -143,7 +144,7 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
         jump_host: job.jump_host,
         reason: job.reason,
         break_glass: job.break_glass,
-        command: job.command,
+        command: redactCommandText(job.command),
         exec_mode: job.mode,
         at: new Date().toISOString(),
       });
@@ -236,7 +237,7 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
         jump_host: job.jump_host,
         reason: job.reason,
         break_glass: job.break_glass,
-        command: job.command,
+        command: redactCommandText(job.command),
         exec_mode: row.exec_mode || job.mode,
         ok: row.ok,
         status: row.status,
@@ -410,7 +411,7 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
         job_id: job.job_id,
         uid: actorUid,
         user: actorUser,
-        command: job.command,
+        command: redactCommandText(job.command),
         reason: job.reason,
         cancelled_count: cancelledWaiting,
         at: nowIso,
@@ -457,7 +458,7 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
             jump_host: job.jump_host,
             reason: job.reason,
             break_glass: job.break_glass,
-            command: job.command,
+            command: redactCommandText(job.command),
             exec_mode: job.mode,
             ok: false,
             status: wasRunning ? 'proxy_shutdown' : 'aborted',

@@ -109,6 +109,9 @@ export function createProxyServer(options = {}) {
     ? Boolean(options.allowShareRw)
     : (process.env.WEBSSH_ALLOW_SHARE_RW !== 'false');
   const strictHostKey = options.strictHostKey ?? (process.env.WEBSSH_STRICT_HOSTKEY === 'true');
+  const recordCommands = options.recordCommands !== undefined
+    ? Boolean(options.recordCommands)
+    : (process.env.WEBSSH_RECORD_COMMANDS === 'true');
   const auditDir = options.auditDir ?? process.env.WEBSSH_AUDIT_DIR ?? '/var/log/librenms-webssh';
   const audit = options.audit ?? new AuditLogger({
     auditDir,
@@ -182,6 +185,7 @@ export function createProxyServer(options = {}) {
         record_transcripts: Boolean(audit.recordTranscripts),
         allow_legacy_crypto: Boolean(allowLegacyCrypto),
         allow_share_rw: Boolean(allowShareRw),
+        record_commands: Boolean(recordCommands),
       }));
       return;
     }
@@ -606,6 +610,7 @@ export function createProxyServer(options = {}) {
         allowLegacyCrypto,
         allowShareRw,
         strictHostKey,
+        recordCommands,
         hostKeys,
         metrics,
         authCooldown,

@@ -1251,4 +1251,8 @@ ok(str_contains($pwaRoutesSrc, "'/plugin/webssh/app'")
     && str_contains($pwaWsBladeSrc, 'target="_blank" rel="noopener"'),
     'PWA: standalone Workspace app route, auth-gated manifest, icons, safe link, nav, and layout present without service worker');
 
+// 41. Command-level audit event filter wired cleanly in AuditLogReader.
+ok(in_array('commands', AuditLogReader::EVENT_FILTERS, true),
+    'AuditLogReader::EVENT_FILTERS includes commands for submitted-command filtering and CSV export');
+
 echo "All librenms-webssh PHP unit tests passed.\n";

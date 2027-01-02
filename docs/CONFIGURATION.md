@@ -161,6 +161,7 @@ Recordings can contain confidential data. WebSSH removes common passwords and SN
 | Setting | File | Default | Purpose |
 |---|---|---|---|
 | `WEBSSH_RECORD_TRANSCRIPTS` | Proxy | `true` | Record screen output |
+| `WEBSSH_RECORD_COMMANDS` | Proxy | `false` | Opt-in searchable `command_submitted` audit events (always redacted, skips secret prompts; edited/shared lines marked approximate) |
 | `WEBSSH_AUDIT_RETENTION_DAYS` | Proxy | `0` (keep forever) | Delete recordings after this many days |
 | `WEBSSH_REDACT_SECRETS` | Both | `true` | Remove common secrets from recordings and snapshots (fallback when the admin switch has never been saved) |
 | `WEBSSH_REDACTION_POLICY_FILE` | LibreNMS | `storage/app/webssh-redaction-policy.json` | Where the admin "Hide secrets in recordings and snapshots" setting is stored |

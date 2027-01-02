@@ -4,6 +4,7 @@ import net from 'node:net';
 import { StringDecoder } from 'node:string_decoder';
 import { Client as SshClient } from 'ssh2';
 import { HostKeyStore } from './hostkeys.js';
+import { prepareSubmittedCommand, redactCommandText } from './command-audit.js';
 import { unsealKey } from './ticket.js';
 
 const PAGER_RE = /(--\s*more\s*--|---\(more(?:\s+\d+%)?\)---|->\s*more\s*<-|press any key to continue|\[more\]|\bmore:\s*$)/i;
@@ -263,6 +264,9 @@ export function createSecretState() {
   return {
     lastOutputLine: '',
     atSecretPrompt: false,
+    auditSecretPrompt: false,
+    auditAwaitPrompt: false,
+    sharedTouched: false,
     buf: '',
     overflow: false,
     unknown: false,
@@ -276,18 +280,34 @@ export function createSecretState() {
 export function trackSecretOutput(shared, chunk) {
   const clean = String(chunk || '').replace(SECRET_PROMPT_ANSI_RE, '');
   // Devices that mask input print "*" per character; that does not end the prompt.
-  const masked = shared.atSecretPrompt && /^[*\u2022\x07\b ]*$/.test(clean);
+  const masked = (shared.atSecretPrompt || shared.auditSecretPrompt) && /^[*\u2022\x07\b ]*$/.test(clean);
   shared.lastOutputLine = updateOutputTail(shared.lastOutputLine, chunk);
-  if (clean.includes('\n')) shared.awaitNewline = false;
+  const sawNewline = clean.includes('\n');
+  if (sawNewline) shared.awaitNewline = false;
   if (masked) return;
   const match = SECRET_PROMPT_RE.exec(shared.lastOutputLine);
   shared.atSecretPrompt = Boolean(match) && !shared.dirty && !shared.awaitNewline;
+  // Audit-only check catches standalone "Password:" even without a preceding newline.
+  shared.auditSecretPrompt = Boolean(match) && !shared.dirty;
+  if (shared.auditAwaitPrompt) {
+    if (match) {
+      shared.auditAwaitPrompt = false;
+    } else if (
+      !shared.dirty
+      && shared.lastOutputLine
+      && /[#>$%]\s*$/.test(shared.lastOutputLine)
+      && !/\b(?:sudo|pass(?:word|wd|phrase|code)?|secret|token|otp|verification|code|login|pin|challenge|auth)\b/i.test(shared.lastOutputLine)
+    ) {
+      // Only resume audit capture on positive recognition of a normal prompt.
+      shared.auditAwaitPrompt = false;
+    }
+  }
   if (match && shared.dirty && !shared.buf.includes(match[0].trim())) shared.maybeSecret = true;
   else if (!match && !shared.buf && shared.lastOutputLine) shared.maybeSecret = false; // back at a normal prompt
 }
 
 function markSubmitted(shared) {
-  Object.assign(shared, createSecretState(), { awaitNewline: true });
+  Object.assign(shared, createSecretState(), { awaitNewline: true, auditAwaitPrompt: true });
 }
 
 function appendToLine(line, ch) {
@@ -304,9 +324,21 @@ function appendToLine(line, ch) {
 const TERMINAL_REPLY_RE = /\x1b\[(?:[?>]?[\d;]*[Rcn]|[IO]|20[01]~)/g;
 
 /** Update the shared state with input that is sent without a command policy. */
-export function trackUnfilteredInput(shared, data) {
+export function trackUnfilteredInput(shared, data, onSubmit = null) {
   for (const ch of String(data || '').replace(TERMINAL_REPLY_RE, '')) {
     if (ch === '\r' || ch === '\n') {
+      if (onSubmit) {
+        onSubmit({
+          buf: shared.buf,
+          overflow: shared.overflow,
+          unknown: shared.unknown,
+          atSecretPrompt: shared.atSecretPrompt,
+          auditSecretPrompt: shared.auditSecretPrompt,
+          auditAwaitPrompt: shared.auditAwaitPrompt,
+          sharedTouched: shared.sharedTouched,
+          maybeSecret: shared.maybeSecret,
+        });
+      }
       markSubmitted(shared);
       continue;
     }
@@ -424,12 +456,27 @@ export function filterPolicyInput(data, state, compiled, shared = null) {
         }
       }
       if (reason) {
-        actions.push({ type: 'blocked', command: line.maybeSecret ? '[hidden: possible password]' : submitted, reason, role });
+        const hideBlocked = Boolean(line.maybeSecret || line.auditSecretPrompt || line.auditAwaitPrompt);
+        actions.push({ type: 'blocked', command: hideBlocked ? '[hidden: possible password]' : submitted, reason, role });
         line.buf = '';
         line.overflow = false;
         line.dirty = true; // The caller clears the remote line; Enter was not sent.
       } else {
-        actions.push({ type: 'submit', data: ch, command: submitted });
+        actions.push({
+          type: 'submit',
+          data: ch,
+          command: submitted,
+          secretSnapshot: {
+            buf: submitted,
+            overflow: line.overflow,
+            unknown: line.unknown,
+            atSecretPrompt: line.atSecretPrompt,
+            auditSecretPrompt: line.auditSecretPrompt,
+            auditAwaitPrompt: line.auditAwaitPrompt,
+            sharedTouched: line.sharedTouched,
+            maybeSecret: line.maybeSecret,
+          },
+        });
         markSubmitted(line);
       }
       continue;
@@ -519,6 +566,30 @@ export function attachSshBridge(ws, ticket, options) {
   const MAX_CLIENT_BUFFERED = 1024 * 1024;
   const maxCollabsPerSession = Math.max(1, Number(options.maxCollabsPerSession || 4));
   const maxPendingCollabs = Math.max(1, Number(options.maxPendingCollabs || 5));
+  const recordCommands = Boolean(options.recordCommands);
+  const recordSubmittedCommand = (snapshot, actorUid, actorUser, isCollab = false) => {
+    if (!recordCommands) return;
+    const prepared = prepareSubmittedCommand(snapshot, {
+      isSharedSession: isCollab || collaborators.size > 0,
+    });
+    if (!prepared) return;
+    options.audit?.record({
+      event: 'command_submitted',
+      session_id: sessionId,
+      uid: Number(actorUid || 0),
+      user: String(actorUser || ''),
+      ssh_user: sshUser || null,
+      device_id: ticket.device_id,
+      hostname: ticket.hostname,
+      host: ticket.host,
+      port: ticket.port,
+      command: prepared.command,
+      approximate: prepared.approximate,
+      truncated: prepared.truncated,
+      ...(isCollab ? { collab: true } : {}),
+      at: new Date().toISOString(),
+    });
+  };
   const watchers = new Map();
   const watcherDropCounts = new Map();
   const collaborators = new Map(); // ws -> { id, user, uid, access, cmdBuf }
@@ -1728,6 +1799,7 @@ export function attachSshBridge(ws, ticket, options) {
         if (cMsg && cMsg.type === 'input' && typeof cMsg.data === 'string') {
           if (closed || !collaborators.has(pending.ws) || !stream) return;
           const activePolicies = [compiledCmdPolicy, entry.compiledPolicy].filter(Boolean);
+          sessionSecretState.sharedTouched = true;
           if (activePolicies.length > 0) {
             const res = filterPolicyInput(cMsg.data, entry.policyState, activePolicies, sessionSecretState);
             if (res.droppedControl && !entry.policyState.warnedLineEdit) {
@@ -1736,6 +1808,7 @@ export function attachSshBridge(ws, ticket, options) {
             }
             for (const act of res.actions) {
               if (act.type === 'blocked') {
+                const safeBlockedCmd = redactCommandText(act.command);
                 stream.write('\x15');
                 options.metrics?.incBlockedCommands();
                 options.audit?.record({
@@ -1748,14 +1821,17 @@ export function attachSshBridge(ws, ticket, options) {
                   hostname: ticket.hostname,
                   host: ticket.host,
                   port: ticket.port,
-                  command: act.command.slice(0, 512),
+                  command: safeBlockedCmd,
                   role: act.role || compiledCmdPolicy?.role || entry.compiledPolicy?.role || '',
                   reason: act.reason,
                   collab: true,
                   at: new Date().toISOString(),
                 });
-                sendJson(pending.ws, { type: 'output', data: `\r\n\x1b[31m[WebSSH Policy] Command blocked (${act.reason}): ${act.command.slice(0, 120)}\x1b[0m\r\n` });
+                sendJson(pending.ws, { type: 'output', data: `\r\n\x1b[31m[WebSSH Policy] Command blocked (${act.reason}): ${safeBlockedCmd.slice(0, 120)}\x1b[0m\r\n` });
               } else {
+                if (act.type === 'submit' && act.secretSnapshot) {
+                  recordSubmittedCommand(act.secretSnapshot, entry.uid, entry.user, true);
+                }
                 bytesIn += Buffer.byteLength(act.data, 'utf8');
                 stream.write(act.data);
               }
@@ -1766,7 +1842,7 @@ export function attachSshBridge(ws, ticket, options) {
           // Do NOT write raw collaborator input to transcript — the remote device's echoed
           // output is already recorded by stream.on('data'), avoiding plaintext password capture.
           bytesIn += Buffer.byteLength(cMsg.data, 'utf8');
-          trackUnfilteredInput(sessionSecretState, cMsg.data);
+          trackUnfilteredInput(sessionSecretState, cMsg.data, (snap) => recordSubmittedCommand(snap, entry.uid, entry.user, true));
           stream.write(cMsg.data);
           resetIdle();
         } else if (cMsg && cMsg.type === 'ping') {
@@ -1842,6 +1918,7 @@ export function attachSshBridge(ws, ticket, options) {
         }
         for (const act of res.actions) {
           if (act.type === 'blocked') {
+            const safeBlockedCmd = redactCommandText(act.command);
             stream.write('\x15'); // Ctrl-U clears remote line without submitting.
             options.metrics?.incBlockedCommands();
             options.audit?.record({
@@ -1854,13 +1931,16 @@ export function attachSshBridge(ws, ticket, options) {
               hostname: ticket.hostname,
               host: ticket.host,
               port: ticket.port,
-              command: act.command.slice(0, 512),
+              command: safeBlockedCmd,
               role: act.role || compiledCmdPolicy.role,
               reason: act.reason,
               at: new Date().toISOString(),
             });
-            sendJson(ws, { type: 'output', data: `\r\n\x1b[31m[WebSSH Policy] Command blocked (${act.reason}): ${act.command.slice(0, 120)}\x1b[0m\r\n` });
+            sendJson(ws, { type: 'output', data: `\r\n\x1b[31m[WebSSH Policy] Command blocked (${act.reason}): ${safeBlockedCmd.slice(0, 120)}\x1b[0m\r\n` });
           } else {
+            if (act.type === 'submit' && act.secretSnapshot) {
+              recordSubmittedCommand(act.secretSnapshot, ticket.uid, ticket.user, false);
+            }
             bytesIn += Buffer.byteLength(act.data, 'utf8');
             stream.write(act.data);
           }
@@ -1868,7 +1948,7 @@ export function attachSshBridge(ws, ticket, options) {
         resetIdle();
       } else {
         bytesIn += Buffer.byteLength(msg.data, 'utf8');
-        trackUnfilteredInput(sessionSecretState, msg.data);
+        trackUnfilteredInput(sessionSecretState, msg.data, (snap) => recordSubmittedCommand(snap, ticket.uid, ticket.user, false));
         stream.write(msg.data);
         resetIdle();
       }
