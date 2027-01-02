@@ -1731,13 +1731,23 @@
                     const timeoutSec = Math.max(1, Number(msg.timeout_s || 60));
                     const deadline = Date.now() + timeoutSec * 1000;
                     const header = [msg.name, msg.instructions].filter(Boolean).join('\n');
+                    let cancelled = false;
                     const answers = msg.prompts.map((p) => {
+                        if (cancelled) return '';
                         const rem = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
                         const label = (header ? header + '\n\n' : '') + (p.prompt || 'Authentication prompt:') + ' (' + rem + 's remaining)';
                         const ans = window.prompt(label, '');
-                        return ans === null ? '' : ans;
+                        if (ans === null) {
+                            cancelled = true;
+                            return '';
+                        }
+                        return ans;
                     });
-                    ws.send(JSON.stringify({ type: 'kbd_interactive_response', responses: answers }));
+                    if (cancelled) {
+                        ws.send(JSON.stringify({ type: 'kbd_interactive_cancel' }));
+                    } else {
+                        ws.send(JSON.stringify({ type: 'kbd_interactive_response', responses: answers }));
+                    }
                 } else if (msg.type === 'output' && typeof msg.data === 'string') {
                     s.term.write(msg.data);
                     window.WebSshTerminal.trackOutput(s, msg.data, 'cmdBuf');

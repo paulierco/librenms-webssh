@@ -59,6 +59,7 @@
         if (st === 'policy_blocked') return { key: 'blocked', label: 'Blocked by command policy' };
         if (st === 'host_key_error') return { key: 'hostkey', label: 'Host key not trusted' };
         if (st === 'missing_credentials') return { key: 'credentials', label: 'Missing credentials' };
+        if (st === 'auth_cooldown') return { key: 'auth_cooldown', label: 'Login paused (cooldown)' };
         if (st === 'auth_failed' || (r && (r.auth_failed === true || r.auth_state === 'failed'))) {
             return { key: 'auth', label: 'Login failed' };
         }
@@ -195,7 +196,7 @@
             });
         }
 
-        const order = ['connect', 'hostkey', 'credentials', 'auth', 'blocked', 'timeout', 'signal', 'disconnected', 'shutdown', 'cmd_error', 'aborted', 'cancelled', 'failed'];
+        const order = ['connect', 'hostkey', 'credentials', 'auth', 'auth_cooldown', 'blocked', 'timeout', 'signal', 'disconnected', 'shutdown', 'cmd_error', 'aborted', 'cancelled', 'failed'];
         order.forEach((k) => {
             const fb = failedBuckets.get(k);
             if (fb && fb.items.length > 0) {

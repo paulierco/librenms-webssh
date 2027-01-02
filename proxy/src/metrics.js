@@ -7,6 +7,7 @@ export function createMetrics() {
   const state = {
     sessionsTotal: 0,
     authFailuresTotal: 0,
+    authCooldownBlocksTotal: 0,
     bulkTotal: 0,
     hostkeyChangesTotal: 0,
     collabJoinsTotal: 0,
@@ -19,6 +20,7 @@ export function createMetrics() {
   return {
     incSessions() { state.sessionsTotal += 1; },
     incAuthFailures() { state.authFailuresTotal += 1; },
+    incAuthCooldownBlocks() { state.authCooldownBlocksTotal += 1; },
     incBulk() { state.bulkTotal += 1; },
     incHostkeyChanges() { state.hostkeyChangesTotal += 1; },
     incCollabJoins() { state.collabJoinsTotal += 1; },
@@ -50,6 +52,9 @@ export function createMetrics() {
         '# HELP webssh_auth_failures_total Total SSH authentication failures.',
         '# TYPE webssh_auth_failures_total counter',
         `webssh_auth_failures_total ${state.authFailuresTotal}`,
+        '# HELP webssh_auth_cooldown_blocks_total Total SSH login attempts blocked by auth cooldown.',
+        '# TYPE webssh_auth_cooldown_blocks_total counter',
+        `webssh_auth_cooldown_blocks_total ${state.authCooldownBlocksTotal}`,
         '# HELP webssh_bulk_total Total bulk SSH command executions.',
         '# TYPE webssh_bulk_total counter',
         `webssh_bulk_total ${state.bulkTotal}`,

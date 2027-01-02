@@ -366,6 +366,7 @@ async function main() {
     recordTranscripts: false,
     allowLegacyCrypto: false,
     idleTimeoutSeconds: 60,
+    authCooldownMaxFailures: 0,
     bulkConcurrency: 4,
     bulkTimeoutSeconds: 6,
   });

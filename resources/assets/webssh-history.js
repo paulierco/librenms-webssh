@@ -21,6 +21,7 @@
         idle_timeout: { text: 'Closed after idle timeout', tone: 'warn' },
         max_duration: { text: 'Closed at max duration', tone: 'warn' },
         auth_timeout: { text: 'Auth timeout', tone: 'warn' },
+        auth_cooldown: { text: 'Paused (login cooldown)', tone: 'warn' },
         connect_timeout: { text: 'Connect timeout', tone: 'warn' },
         ki_timeout: { text: 'Code timeout', tone: 'warn' },
         login_timeout: { text: 'Login timeout', tone: 'warn' },
@@ -122,6 +123,17 @@
             const sz = (evt.size !== undefined && evt.size !== null) ? (' (' + evt.size + ' B)') : '';
             return { text: (ok ? 'Downloaded ' : 'Download failed: ') + (evt.path || '') + sz + (evt.error ? ' (' + evt.error + ')' : ''), tone: ok ? '' : 'err' };
         }
+        if (name === 'auth_failed') {
+            const who = evt.ssh_user ? (' for ' + evt.ssh_user) : '';
+            const scope = evt.scope === 'jump' ? ' (jump host)' : '';
+            return { text: 'Authentication failed' + who + scope + (evt.cooldown_triggered ? ' — login paused' : ''), tone: 'err' };
+        }
+        if (name === 'auth_cooldown') {
+            const who = evt.ssh_user ? (' for ' + evt.ssh_user) : '';
+            const scope = evt.scope === 'jump' ? ' (jump host)' : '';
+            const wait = evt.retry_after_s ? (' (retry in ' + evt.retry_after_s + 's)') : '';
+            return { text: 'Login paused by cooldown' + who + scope + wait, tone: 'warn' };
+        }
         if (name === 'command_blocked') {
             return { text: 'Blocked: ' + (evt.command || '') + (evt.reason ? ' (' + evt.reason + ')' : ''), tone: 'err' };
         }
@@ -176,10 +188,14 @@
             return { text: 'Hide secrets in recordings: ' + (evt.old_value ? 'On' : 'Off') + ' → ' + (evt.new_value ? 'On' : 'Off'), tone: 'warn' };
         }
         if (name === 'session_end' || !evt.event) {
+            const st = String(evt.status || '');
+            if (st === 'auth_cooldown') {
+                const entry = STATUS_MAP.auth_cooldown;
+                return { text: entry.text + errSuffix, tone: entry.tone };
+            }
             if (evt.ssh_authenticated === false) {
                 return { text: 'Login failed' + errSuffix, tone: 'err' };
             }
-            const st = String(evt.status || '');
             if (st === 'client_closed') {
                 return { text: 'Closed' + (evt.user ? ' by ' + evt.user : ''), tone: '' };
             }

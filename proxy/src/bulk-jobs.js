@@ -151,6 +151,9 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
       try {
         const res = await execFn({
           ...t,
+          uid: job.uid,
+          actor: job.actor,
+          job_id: jobId,
           username: payload.username,
           password: payload.password,
           privateKey: payload.privateKey,
@@ -274,9 +277,11 @@ export function createBulkJobManager({ execFn, audit, metrics, maxConcurrent = 1
               }
               return;
             }
-            if (canary.auth_state === 'failed' || canary.auth_failed) {
+            if (canary.auth_state === 'failed' || canary.auth_failed || canary.status === 'auth_cooldown') {
               const remainingCount = targetEntries.length - nextIdx;
-              const abortMsg = `Aborted remaining ${remainingCount} device(s) after authentication failure on canary device ${canary.hostname} (TACACS+/RADIUS lockout protection).`;
+              const abortMsg = canary.status === 'auth_cooldown'
+                ? `Aborted remaining ${remainingCount} device(s): ${canary.stderr || 'login paused by auth cooldown.'}`
+                : `Aborted remaining ${remainingCount} device(s) after authentication failure on canary device ${canary.hostname} (TACACS+/RADIUS lockout protection).`;
               job.aborted_reason = abortMsg;
               for (let i = nextIdx; i < targetEntries.length; i += 1) {
                 const te = targetEntries[i];

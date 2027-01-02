@@ -1592,7 +1592,7 @@
         const cancelAnswers = () => {
             const pending = s.otpPending;
             if (pending && s.ws && s.ws.readyState === WebSocket.OPEN) {
-                s.ws.send(JSON.stringify({ type: 'kbd_interactive_response', responses: (pending.prompts || []).map(() => '') }));
+                s.ws.send(JSON.stringify({ type: 'kbd_interactive_cancel' }));
             }
             hideOtpPrompt(s);
             syncActiveUi();
