@@ -1,4 +1,4 @@
-@extends('layouts.librenmsv1')
+@extends($wsLayout ?? 'layouts.librenmsv1')
 
 @section('content')
 @include('webssh::partials.styles')
@@ -160,6 +160,11 @@
             </div>
 
             <div class="wssh-ws-topbar-group">
+                @if(empty($standalone))
+                    <a href="{{ route('webssh.workspace.app') }}" target="_blank" rel="noopener" class="wssh-ws-btn" id="wssh-ws-app-link" title="Open standalone app window in a new tab (installable on Windows, macOS and Linux)" aria-label="Open standalone app window">
+                        <i class="fa fa-window-restore"></i> <span>App window</span>
+                    </a>
+                @endif
                 <button type="button" class="wssh-ws-btn" id="wssh-ws-quick-open-btn" title="Quick open (Ctrl+K when terminal is not focused)" aria-label="Quick open">
                     <i class="fa fa-search"></i> <span>Quick open</span> <kbd style="font-size:10px;padding:0 5px;border:1px solid #364154;border-radius:3px;background:#11151d;color:#8b9bb4">Ctrl+K</kbd>
                 </button>

@@ -9,6 +9,7 @@ use App\Models\DeviceGroup;
 use App\Models\Link;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Log;
@@ -19,6 +20,7 @@ use LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore;
 use LibreNMS\Plugins\WebSsh\Services\DeviceContext;
 use LibreNMS\Plugins\WebSsh\Services\JumpHostStore;
 use LibreNMS\Plugins\WebSsh\Services\KeyVault;
+use LibreNMS\Plugins\WebSsh\Services\ProxyHealth;
 use LibreNMS\Plugins\WebSsh\Services\RedactionPolicy;
 use LibreNMS\Plugins\WebSsh\Services\SnapshotStore;
 use LibreNMS\Plugins\WebSsh\Services\TargetResolver;
@@ -72,6 +74,86 @@ final class WebSshWorkspaceController
         KeyVault $vault,
         JumpHostStore $jumps,
         TargetResolver $resolver
+    ): mixed {
+        return $this->renderWorkspace($request, $prefs, $vault, $jumps, $resolver, false);
+    }
+
+    /** Standalone Workspace app shell with its own Web App Manifest (installable PWA, no service worker). */
+    public function app(
+        Request $request,
+        UserPreferences $prefs,
+        KeyVault $vault,
+        JumpHostStore $jumps,
+        TargetResolver $resolver
+    ): mixed {
+        return $this->renderWorkspace($request, $prefs, $vault, $jumps, $resolver, true);
+    }
+
+    /** Derive the Web App Manifest scope from the standalone Workspace path (handles subpath hosting). */
+    public static function manifestScope(string $appPath): string
+    {
+        return rtrim(dirname($appPath), '/').'/';
+    }
+
+    /** Serve the WebSSH Workspace Web App Manifest for the standalone installable app window. */
+    public function manifest(Request $request): Response
+    {
+        $user = $request->user();
+        abort_unless(WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($user, 'connect'), 403);
+
+        $rawPath = parse_url((string) route('webssh.workspace.app'), PHP_URL_PATH);
+        $appPath = is_string($rawPath) && $rawPath !== '' ? $rawPath : '/plugin/webssh/app';
+        $scope = self::manifestScope($appPath);
+        $version = ProxyHealth::installedVersion();
+
+        $manifest = [
+            'id' => $appPath,
+            'name' => 'LibreNMS WebSSH Workspace',
+            'short_name' => 'WebSSH',
+            'description' => 'SSH workspace for LibreNMS devices with centralized session history.',
+            'start_url' => $appPath,
+            'scope' => $scope,
+            'display' => 'standalone',
+            'background_color' => '#11151d',
+            'theme_color' => '#11151d',
+            'icons' => [
+                [
+                    'src' => route('webssh.asset', ['file' => 'webssh-icon-192.png', 'v' => $version]),
+                    'sizes' => '192x192',
+                    'type' => 'image/png',
+                    'purpose' => 'any',
+                ],
+                [
+                    'src' => route('webssh.asset', ['file' => 'webssh-icon-512.png', 'v' => $version]),
+                    'sizes' => '512x512',
+                    'type' => 'image/png',
+                    'purpose' => 'any',
+                ],
+                [
+                    'src' => route('webssh.asset', ['file' => 'webssh-icon.svg', 'v' => $version]),
+                    'sizes' => 'any',
+                    'type' => 'image/svg+xml',
+                    'purpose' => 'any',
+                ],
+            ],
+        ];
+
+        $json = json_encode($manifest, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR);
+
+        return response($json, 200, [
+            'Content-Type' => 'application/manifest+json; charset=UTF-8',
+            'Cache-Control' => 'private, max-age=300',
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
+    }
+
+    private function renderWorkspace(
+        Request $request,
+        UserPreferences $prefs,
+        KeyVault $vault,
+        JumpHostStore $jumps,
+        TargetResolver $resolver,
+        bool $standalone
     ): mixed {
         $user = $request->user();
         abort_unless(WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($user, 'connect'), 403);
@@ -218,6 +300,8 @@ final class WebSshWorkspaceController
             'maxTabs' => max(2, min(16, (int) config('webssh.workspace_max_tabs', 8))),
             'isAdmin' => AccessGuard::isAdmin($user),
             'auditEnabled' => (bool) config('webssh.audit_enabled', true),
+            'standalone' => $standalone,
+            'wsLayout' => $standalone ? 'webssh::layouts.standalone' : 'layouts.librenmsv1',
         ]);
     }
 

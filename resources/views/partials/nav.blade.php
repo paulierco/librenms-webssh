@@ -26,7 +26,7 @@
 @endphp
 <nav class="wssh-nav" aria-label="WebSSH navigation">
     @if($navCanConnect)
-        <a href="{{ route('webssh.workspace.index') }}" class="wssh-nav-item" @if($navActive === 'workspace') aria-current="page" @endif>
+        <a href="{{ !empty($standalone) ? route('webssh.workspace.app') : route('webssh.workspace.index') }}" class="wssh-nav-item" @if($navActive === 'workspace') aria-current="page" @endif>
             <i class="fa fa-terminal" aria-hidden="true"></i> <span>Workspace</span>
         </a>
     @endif
