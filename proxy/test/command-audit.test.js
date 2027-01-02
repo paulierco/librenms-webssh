@@ -58,6 +58,7 @@ test('redactCommandText masks quoted, multiline, key=value, and standalone crede
     ['password 1234 # comment', ['1234']],
     ['tool --token one\\ two', ['one', 'two']],
     ['tool --token "one two', ['one', 'two']],
+    ['tool --token "one two"three', ['one', 'two', 'three']],
   ];
   for (const [input, forbidden] of cases) {
     const out = redactCommandText(input);
@@ -156,6 +157,19 @@ test('pasted burst enable + password and standalone Password: without newline ar
   trackSecretOutput(st6, '\r\n[sudo]');
   const rSudoBlocked = filterPolicyInput('MySudoPw\r', polState6, compiled5, st6);
   assert.equal(rSudoBlocked.actions.find((a) => a.type === 'blocked')?.command, '[hidden: possible password]');
+
+  // "Passcode> " must NOT clear auditAwaitPrompt
+  const st7 = createSecretState();
+  trackSecretOutput(st7, 'host$ ');
+  const polState7 = { buf: '', inEsc: false, escKind: '', prevCr: false, overflow: false, warnedLineEdit: false };
+  filterPolicyInput('sudo id\r', polState7, compiled5, st7);
+  trackSecretOutput(st7, '\r\nPasscode> ');
+  const captured7 = [];
+  trackUnfilteredInput(st7, '998877\r', (snap) => {
+    const p = prepareSubmittedCommand(snap);
+    if (p) captured7.push(p);
+  });
+  assert.equal(captured7.length, 0);
 });
 
 test('bulk job audit redacts inline secrets in bulk_start, bulk_exec, and bulk_cancel', async () => {

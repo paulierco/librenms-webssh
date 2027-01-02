@@ -1,10 +1,9 @@
 import { redactSecrets } from './audit.js';
 
 const MAX_COMMAND_LEN = 512;
-// Match:
-//  1. Double/single-quoted values (terminated or unterminated to end-of-line, never crossing \n)
-//  2. Unquoted values including backslash-escaped characters/spaces (e.g. one\ two)
-const QOW = /(?:"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|(?:\\[^\n]|[^\s;|&\\])+)/.source;
+// Match consecutive quoted (terminated or unterminated to EOL), escaped-char, or unquoted
+// segments as one atomic token (e.g. `"one two"three`, `one\ two`, `"unterminated`).
+const QOW = /(?:"(?:\\[^\n]|[^"\\\n])*"?|'(?:\\[^\n]|[^'\\\n])*'?|(?:\\[^\n]|[^\s;|&\\'"])+)+/.source;
 // Optional credential modifier (type digit, hash tag, encoding); redacted WITH the value so
 // numeric secrets like `password 1234 # comment` are never mistaken for a safe modifier.
 const MOD = /(?:(?:\d+|ascii|hex|utf8|ENC|md5|sha256|sha512|pbkdf2|scrypt|plain-text-password)[ \t]+)?/.source;
