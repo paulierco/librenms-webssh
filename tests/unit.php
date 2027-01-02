@@ -1215,4 +1215,40 @@ ok(count($listDuringOutage) === 2
     && $validBundle['skipped_jump_hosts'] === 1,
     'v0.31.1 1.3: JumpHostStore keeps saved hosts during DNS failure and SettingsTemplates reports skipped_jump_hosts');
 
+// 40. Standalone installable Workspace PWA (no service worker, no offline cache).
+$pwaRoutesSrc = (string) file_get_contents($repoRoot.'/routes/web.php');
+$pwaAssetSrc = (string) file_get_contents($repoRoot.'/src/Http/Controllers/WebSshAssetController.php');
+$pwaWsCtrlSrc = (string) file_get_contents($repoRoot.'/src/Http/Controllers/WebSshWorkspaceController.php');
+$pwaLayoutSrc = (string) file_get_contents($repoRoot.'/resources/views/layouts/standalone.blade.php');
+$pwaNavSrc = (string) file_get_contents($repoRoot.'/resources/views/partials/nav.blade.php');
+$pwaWsBladeSrc = (string) file_get_contents($repoRoot.'/resources/views/workspace/index.blade.php');
+require_once $repoRoot.'/src/Http/Controllers/WebSshWorkspaceController.php';
+ok(\LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshWorkspaceController::manifestScope('/plugin/webssh/app') === '/plugin/webssh/'
+    && \LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshWorkspaceController::manifestScope('/librenms/plugin/webssh/app') === '/librenms/plugin/webssh/'
+    && \LibreNMS\Plugins\WebSsh\Http\Controllers\WebSshWorkspaceController::manifestScope('/app') === '/',
+    'PWA: manifestScope() preserves subpath prefixes and root installs');
+ok(str_contains($pwaRoutesSrc, "'/plugin/webssh/app'")
+    && str_contains($pwaRoutesSrc, "'/plugin/webssh/app/manifest.webmanifest'")
+    && str_contains($pwaAssetSrc, "'webssh-icon.svg'")
+    && str_contains($pwaAssetSrc, "'webssh-icon-192.png'")
+    && str_contains($pwaAssetSrc, "'webssh-icon-512.png'")
+    && is_file($repoRoot.'/resources/assets/webssh-icon.svg')
+    && is_file($repoRoot.'/resources/assets/webssh-icon-192.png')
+    && is_file($repoRoot.'/resources/assets/webssh-icon-512.png')
+    && str_contains($pwaWsCtrlSrc, 'function app(')
+    && str_contains($pwaWsCtrlSrc, 'function manifest(')
+    && str_contains($pwaWsCtrlSrc, 'application/manifest+json')
+    && str_contains($pwaWsCtrlSrc, 'private, max-age=300')
+    && str_contains($pwaLayoutSrc, 'rel="manifest"')
+    && str_contains($pwaLayoutSrc, 'webssh.workspace.manifest')
+    && str_contains($pwaLayoutSrc, ':not(.is-fullscreen)')
+    && str_contains($pwaLayoutSrc, '$assetVersion')
+    && ! str_contains($pwaLayoutSrc, '!important') // flex sizing avoids overriding fullscreen/mobile
+    && ! str_contains($pwaLayoutSrc, 'serviceWorker')
+    && str_contains($pwaNavSrc, "!empty(\$standalone) ? route('webssh.workspace.app') : route('webssh.workspace.index')")
+    && str_contains($pwaWsBladeSrc, "\$wsLayout ?? 'layouts.librenmsv1'")
+    && str_contains($pwaWsBladeSrc, "route('webssh.workspace.app')")
+    && str_contains($pwaWsBladeSrc, 'target="_blank" rel="noopener"'),
+    'PWA: standalone Workspace app route, auth-gated manifest, icons, safe link, nav, and layout present without service worker');
+
 echo "All librenms-webssh PHP unit tests passed.\n";

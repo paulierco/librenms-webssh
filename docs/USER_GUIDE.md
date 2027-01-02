@@ -83,6 +83,12 @@ Open up to 8 devices in tabs, and show 1, 2 or 4 of them at once.
 
 Press **Ctrl+K**, or select **Quick open**, to switch to a terminal, open a device or saved workspace, or go to another page. When the cursor is in a terminal, Ctrl+K goes to the device instead, because many shells use it.
 
+### Install as a desktop app (PWA)
+
+Select **App window** in the Workspace header (opens `/plugin/webssh/app` in a new tab without closing active terminals) to view the Workspace without LibreNMS's outer navigation bar. Over HTTPS (or `localhost`), supported browsers let you install that page to your Dock, Start Menu or launcher — the exact install button varies by browser and operating system (for example, the install icon in the address bar or **Menu → Install page as app** in Chrome, Edge or Brave).
+
+Sessions still use your normal LibreNMS login and proxy security checks, with no service worker or offline caching. Only connections that go through the WebSSH proxy with auditing enabled appear in Session history; independent SSH sessions straight to a device or through a standalone jump host bypass WebSSH history.
+
 ### Quick Connect
 
 Opens a session to an address that isn't in LibreNMS. Admins must [turn it on](CONFIGURATION.md#quick-connect) and choose the allowed networks.

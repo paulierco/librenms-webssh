@@ -57,6 +57,12 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::get('/plugin/webssh/workspace', [WebSshWorkspaceController::class, 'index'])
         ->name('webssh.workspace.index');
 
+    Route::get('/plugin/webssh/app', [WebSshWorkspaceController::class, 'app'])
+        ->name('webssh.workspace.app');
+
+    Route::get('/plugin/webssh/app/manifest.webmanifest', [WebSshWorkspaceController::class, 'manifest'])
+        ->name('webssh.workspace.manifest');
+
     Route::get('/plugin/webssh/workspace/group/{group}', [WebSshWorkspaceController::class, 'groupDevices'])
         ->whereNumber('group')
         ->name('webssh.workspace.group');

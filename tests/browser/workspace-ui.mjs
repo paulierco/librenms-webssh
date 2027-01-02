@@ -94,6 +94,8 @@ function buildWorkspacePageHtml(origin, devices, workspaces) {
     .replace(/\{\{\s*count\(\$recents\)\s*\}\}/g, '0')
     .replace(/\{\{\s*\$maxTabs\s*\}\}/g, '8')
     .replace(/@if\(!empty\(\$canAdhoc\)\)[\s\S]*?@else([\s\S]*?)@endif/g, '$1')
+    .replace(/@if\(empty\(\$standalone\)\)([\s\S]*?)@endif/g, '$1')
+    .replace(/\{\{\s*route\('webssh\.workspace\.app'\)\s*\}\}/g, `${origin}/app`)
     .replace(/@if\(count\(\$groups\) > 0\)[\s\S]*?@endif/g, '')
     .replace(/@if\(\$allowSavedKeys && count\(\$savedKeys\) > 0\)[\s\S]*?@endif/g, '')
     .replace(/@if\(\$allowSavedKeys\)[\s\S]*?@endif/g, '')
@@ -412,6 +414,15 @@ async function main() {
     await cdp.send('Page.navigate', { url: webOrigin + '/' });
     await cdp.waitFor('window.WebSshWorkspaceUi && document.getElementById("wssh-ws-quick-open-btn")', 6000, 'workspace loaded');
     await cdp.waitFor('document.querySelectorAll("#wssh-ws-favorites .wssh-ws-dev-item").length === 4', 4000, '4 favorites rendered');
+    await check('App window link opens in new tab without disconnecting active terminals', async () => {
+      const attrs = await cdp.evalJs(`(() => {
+        const a = document.getElementById('wssh-ws-app-link');
+        return a ? { href: a.getAttribute('href'), target: a.getAttribute('target'), rel: a.getAttribute('rel') } : null;
+      })()`);
+      assert.ok(attrs && attrs.href.endsWith('/app'), `Expected /app href, got ${JSON.stringify(attrs)}`);
+      assert.strictEqual(attrs.target, '_blank', 'App window link must open in a new tab');
+      assert.strictEqual(attrs.rel, 'noopener', 'App window link must set rel=noopener');
+    });
 
     // Connect all 4 devices through the real proxy to the 4 real SSH servers!
     await cdp.evalJs(`document.querySelector('[data-ws-layout="grid"]').click()`);

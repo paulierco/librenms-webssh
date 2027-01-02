@@ -23,6 +23,9 @@ final class WebSshAssetController
         'webssh-workspace-ui.js' => 'application/javascript; charset=UTF-8',
         'webssh-history.js' => 'application/javascript; charset=UTF-8',
         'webssh-bulk-ui.js' => 'application/javascript; charset=UTF-8',
+        'webssh-icon.svg' => 'image/svg+xml; charset=UTF-8',
+        'webssh-icon-192.png' => 'image/png',
+        'webssh-icon-512.png' => 'image/png',
     ];
 
     public function __invoke(string $file): Response

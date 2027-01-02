@@ -2567,6 +2567,56 @@ namespace {
         $GLOBALS['wssh_cfg']['webssh.audit_dir'] = $oldAuditDir350;
     }
 
+    // ── PWA routes: app() layout selection, auth gate, manifest headers, scope/start_url & icons ──
+    $rAppDeny = callCtrl(fn () => $wsCtrl->app(new Request($viewer), $prefs, $vault, $jumps, $resolver));
+    itOk($rAppDeny['status'] === 403, 'WorkspaceController::app() denies unauthorized user (403)');
+
+    $oldPrefsPwa = \App\Models\UserPref::$store;
+    \App\Models\UserPref::$store = [];
+    $rAppOk = callCtrl(fn () => $wsCtrl->app(new Request($admin), $prefs, $vault, $jumps, $resolver));
+    $rIdxOk = callCtrl(fn () => $wsCtrl->index(new Request($admin), $prefs, $vault, $jumps, $resolver));
+    \App\Models\UserPref::$store = $oldPrefsPwa;
+    itOk($rAppOk['status'] === 200
+        && ($rAppOk['payload']['view'] ?? '') === 'webssh::workspace.index'
+        && ($rAppOk['payload']['data']['standalone'] ?? false) === true
+        && ($rAppOk['payload']['data']['wsLayout'] ?? '') === 'webssh::layouts.standalone'
+        && $rIdxOk['status'] === 200
+        && ($rIdxOk['payload']['view'] ?? '') === 'webssh::workspace.index'
+        && ($rIdxOk['payload']['data']['standalone'] ?? true) === false
+        && ($rIdxOk['payload']['data']['wsLayout'] ?? '') === 'layouts.librenmsv1',
+        'WorkspaceController::app() selects standalone layout while index() keeps layouts.librenmsv1');
+
+    $rManifestDeny = callCtrl(fn () => $wsCtrl->manifest(new Request($viewer)));
+    itOk($rManifestDeny['status'] === 403, 'WorkspaceController::manifest() denies unauthorized user (403)');
+
+    $manifestRes = $wsCtrl->manifest(new Request($admin));
+    $manifestJson = json_decode($manifestRes->content, true);
+    $manifestIcons = is_array($manifestJson['icons'] ?? null) ? $manifestJson['icons'] : [];
+    itOk($manifestRes->status === 200
+        && ($manifestRes->headers['Content-Type'] ?? '') === 'application/manifest+json; charset=UTF-8'
+        && ($manifestRes->headers['Cache-Control'] ?? '') === 'private, max-age=300'
+        && ($manifestRes->headers['X-Content-Type-Options'] ?? '') === 'nosniff'
+        && is_array($manifestJson)
+        && ($manifestJson['display'] ?? '') === 'standalone'
+        && ($manifestJson['id'] ?? '') === '/route/webssh.workspace.app'
+        && ($manifestJson['start_url'] ?? '') === '/route/webssh.workspace.app'
+        && ($manifestJson['scope'] ?? '') === '/route/'
+        && str_starts_with((string) $manifestJson['start_url'], (string) $manifestJson['scope'])
+        && count($manifestIcons) === 3
+        && ($manifestIcons[0]['type'] ?? '') === 'image/png'
+        && ($manifestIcons[0]['sizes'] ?? '') === '192x192'
+        && ($manifestIcons[0]['purpose'] ?? '') === 'any'
+        && str_contains((string) ($manifestIcons[0]['src'] ?? ''), 'webssh-icon-192.png')
+        && ($manifestIcons[1]['type'] ?? '') === 'image/png'
+        && ($manifestIcons[1]['sizes'] ?? '') === '512x512'
+        && ($manifestIcons[1]['purpose'] ?? '') === 'any'
+        && str_contains((string) ($manifestIcons[1]['src'] ?? ''), 'webssh-icon-512.png')
+        && ($manifestIcons[2]['type'] ?? '') === 'image/svg+xml'
+        && ($manifestIcons[2]['sizes'] ?? '') === 'any'
+        && ($manifestIcons[2]['purpose'] ?? '') === 'any'
+        && str_contains((string) ($manifestIcons[2]['src'] ?? ''), 'webssh-icon.svg'),
+        'WorkspaceController::manifest() returns private standalone manifest with exact URLs, scope, and icons');
+
     if ($oldRedFile === null) {
         unset($GLOBALS['wssh_cfg']['webssh.redaction_policy_file']);
     } else {
