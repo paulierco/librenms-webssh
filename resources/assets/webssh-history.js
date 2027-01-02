@@ -21,6 +21,7 @@
         idle_timeout: { text: 'Closed after idle timeout', tone: 'warn' },
         max_duration: { text: 'Closed at max duration', tone: 'warn' },
         auth_timeout: { text: 'Auth timeout', tone: 'warn' },
+        auth_cooldown: { text: 'Paused (login cooldown)', tone: 'warn' },
         connect_timeout: { text: 'Connect timeout', tone: 'warn' },
         ki_timeout: { text: 'Code timeout', tone: 'warn' },
         login_timeout: { text: 'Login timeout', tone: 'warn' },
@@ -121,6 +122,17 @@
             const ok = evt.ok !== false;
             const sz = (evt.size !== undefined && evt.size !== null) ? (' (' + evt.size + ' B)') : '';
             return { text: (ok ? 'Downloaded ' : 'Download failed: ') + (evt.path || '') + sz + (evt.error ? ' (' + evt.error + ')' : ''), tone: ok ? '' : 'err' };
+        }
+        if (name === 'auth_failed') {
+            const who = evt.ssh_user ? (' for ' + evt.ssh_user) : '';
+            const scope = evt.scope === 'jump' ? ' (jump host)' : '';
+            return { text: 'Authentication failed' + who + scope + (evt.cooldown_triggered ? ' — login paused' : ''), tone: 'err' };
+        }
+        if (name === 'auth_cooldown') {
+            const who = evt.ssh_user ? (' for ' + evt.ssh_user) : '';
+            const scope = evt.scope === 'jump' ? ' (jump host)' : '';
+            const wait = evt.retry_after_s ? (' (retry in ' + evt.retry_after_s + 's)') : '';
+            return { text: 'Login paused by cooldown' + who + scope + wait, tone: 'warn' };
         }
         if (name === 'command_blocked') {
             return { text: 'Blocked: ' + (evt.command || '') + (evt.reason ? ' (' + evt.reason + ')' : ''), tone: 'err' };

@@ -271,6 +271,9 @@ Quick Connect opens SSH sessions to addresses that are not in LibreNMS. It is of
 | `WEBSSH_MAX_SESSION_SECONDS` | Proxy | `0` (no limit) | Longest session allowed |
 | `WEBSSH_MAX_SESSIONS_PER_USER` | Proxy | `8` | Open sessions per user |
 | `WEBSSH_MAX_TOTAL_SESSIONS` | Proxy | `100` | Open sessions in total |
+| `WEBSSH_AUTH_COOLDOWN_MAX_FAILURES` | Proxy | `3` | Failed SSH logins (per LibreNMS user + SSH username) before pausing logins; `0` disables |
+| `WEBSSH_AUTH_COOLDOWN_WINDOW_SECONDS` | Proxy | `600` | Window in seconds for counting failed SSH logins |
+| `WEBSSH_AUTH_COOLDOWN_SECONDS` | Proxy | `300` | Cooldown pause length in seconds after reaching the failure threshold; `0` disables |
 | `WEBSSH_WORKSPACE_MAX_TABS` | LibreNMS | `8` | Tabs in the Workspace (2 to 16) |
 
 ## Changing the secret

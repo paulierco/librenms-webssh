@@ -59,6 +59,7 @@
         if (st === 'policy_blocked') return { key: 'blocked', label: 'Blocked by command policy' };
         if (st === 'host_key_error') return { key: 'hostkey', label: 'Host key not trusted' };
         if (st === 'missing_credentials') return { key: 'credentials', label: 'Missing credentials' };
+        if (st === 'auth_cooldown') return { key: 'auth_cooldown', label: 'Login paused (cooldown)' };
         if (st === 'auth_failed' || (r && (r.auth_failed === true || r.auth_state === 'failed'))) {
             return { key: 'auth', label: 'Login failed' };
         }

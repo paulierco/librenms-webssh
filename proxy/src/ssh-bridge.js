@@ -500,6 +500,8 @@ export function attachSshBridge(ws, ticket, options) {
   let pendingKiFinish = null;
   let pendingKiTimer = null;
   let kiAutoAnswered = false;
+  let targetCooldownHandle = null;
+  let jumpCooldownHandle = null;
   let transcript = { write() {}, resize() {}, close() {}, recorded: false, hasCast: false, truncated: false, castTruncated: false };
   const activeSftpTransfers = new Set();
   const compiledCmdPolicy = compileCommandPolicy(ticket.cmd_policy);
@@ -719,6 +721,10 @@ export function attachSshBridge(ws, ticket, options) {
     if (initTimer) { clearTimeout(initTimer); initTimer = null; }
     if (tcpTimer) { clearTimeout(tcpTimer); tcpTimer = null; }
     pendingKiFinish = null;
+    try { targetCooldownHandle?.release(); } catch {}
+    targetCooldownHandle = null;
+    try { jumpCooldownHandle?.release(); } catch {}
+    jumpCooldownHandle = null;
     watcherDropCounts.clear();
     collabDropCounts.clear();
     const curTcp = tcpSock; tcpSock = null;
@@ -1044,6 +1050,73 @@ export function attachSshBridge(ws, ticket, options) {
         sendJson(ws, { type: 'error', message: 'Enter a password or SSH private key.' });
         return;
       }
+
+      // Check auth cooldown BEFORE contacting target or jump host (never bans by IP or global username).
+      const targetCd = options.authCooldown?.begin('target', ticket.uid, username);
+      if (targetCd && !targetCd.allowed) {
+        status = 'auth_cooldown';
+        sshUser = username;
+        options.metrics?.incAuthCooldownBlocks();
+        options.audit?.record({
+          event: 'auth_cooldown',
+          session_id: sessionId,
+          scope: 'target',
+          uid: ticket.uid,
+          user: ticket.user,
+          ssh_user: username,
+          device_id: ticket.device_id,
+          hostname: ticket.hostname,
+          host: ticket.host,
+          port: ticket.port,
+          jump_host: jumpHostLabel,
+          failures: targetCd.failures,
+          retry_after_s: targetCd.retryAfterS,
+          in_flight_limited: Boolean(targetCd.inFlightLimited),
+          at: new Date().toISOString(),
+        });
+        sendJson(ws, { type: 'error', message: targetCd.message, hint: 'Wait for the cooldown to expire or verify your password before retrying.' });
+        cleanup();
+        return;
+      }
+      targetCooldownHandle = targetCd?.allowed ? targetCd : null;
+
+      if (ticket.jump) {
+        const jAuthPre = (msg.jumpAuth && typeof msg.jumpAuth === 'object') ? msg.jumpAuth : {};
+        const reusePre = !isBrokered && jAuthPre.sameAsTarget !== false;
+        const jUserPre = reusePre ? username : (typeof jAuthPre.username === 'string' ? jAuthPre.username.trim() : '');
+        if (jUserPre) {
+          const jumpCd = options.authCooldown?.begin('jump', ticket.uid, jUserPre);
+          if (jumpCd && !jumpCd.allowed) {
+            targetCooldownHandle?.release();
+            targetCooldownHandle = null;
+            status = 'auth_cooldown';
+            sshUser = username;
+            options.metrics?.incAuthCooldownBlocks();
+            options.audit?.record({
+              event: 'auth_cooldown',
+              session_id: sessionId,
+              scope: 'jump',
+              uid: ticket.uid,
+              user: ticket.user,
+              ssh_user: jUserPre,
+              device_id: ticket.device_id,
+              hostname: ticket.hostname,
+              host: ticket.jump.host,
+              port: ticket.jump.port,
+              jump_host: jumpHostLabel,
+              failures: jumpCd.failures,
+              retry_after_s: jumpCd.retryAfterS,
+              in_flight_limited: Boolean(jumpCd.inFlightLimited),
+              at: new Date().toISOString(),
+            });
+            sendJson(ws, { type: 'error', message: jumpCd.message, hint: 'Jump host login is paused to protect your account.' });
+            cleanup();
+            return;
+          }
+          jumpCooldownHandle = jumpCd?.allowed ? jumpCd : null;
+        }
+      }
+
       authenticated = true;
       clearTimeout(authTimer);
       sshUser = username;
@@ -1134,6 +1207,9 @@ export function attachSshBridge(ws, ticket, options) {
       ssh.on('ready', () => {
         if (closed || !ssh) return;
         sessionReady = true;
+        targetCooldownHandle?.markSuccess();
+        targetCooldownHandle?.release();
+        targetCooldownHandle = null;
         pauseLoginTimer();
         if (maxLoginTimer) { clearTimeout(maxLoginTimer); maxLoginTimer = null; }
         status = 'connected';
@@ -1276,6 +1352,29 @@ export function attachSshBridge(ws, ticket, options) {
       ssh.on('error', (err) => {
         status = 'ssh_error';
         const errorMessage = hostKeyVerificationError || err.message;
+        const isConfirmedAuthFail = !hostKeyVerificationError && err && err.level === 'client-authentication';
+        if (isConfirmedAuthFail) {
+          const cdRes = targetCooldownHandle?.markFailure();
+          targetCooldownHandle?.release();
+          targetCooldownHandle = null;
+          options.audit?.record({
+            event: 'auth_failed',
+            session_id: sessionId,
+            scope: 'target',
+            uid: ticket.uid,
+            user: ticket.user,
+            ssh_user: username,
+            device_id: ticket.device_id,
+            hostname: ticket.hostname,
+            host: ticket.host,
+            port: ticket.port,
+            jump_host: jumpHostLabel,
+            failures: cdRes?.failures || 1,
+            cooldown_triggered: Boolean(cdRes?.triggeredCooldown),
+            retry_after_s: cdRes?.retryAfterS || 0,
+            at: new Date().toISOString(),
+          });
+        }
         if (!hostKeyVerificationError && (phaseStep === 'auth' || /auth|permission denied|publickey|keyboard-interactive/i.test(String(err.message || '')))) {
           options.metrics?.incAuthFailures();
         }
@@ -1466,6 +1565,9 @@ export function attachSshBridge(ws, ticket, options) {
         });
         jumpSsh.on('ready', () => {
           if (closed || !jumpSsh) return;
+          jumpCooldownHandle?.markSuccess();
+          jumpCooldownHandle?.release();
+          jumpCooldownHandle = null;
           jumpSsh.forwardOut('127.0.0.1', 0, ticket.host, ticket.port, (err, channel) => {
             if (closed) {
               try { channel?.end(); } catch {}
@@ -1500,6 +1602,29 @@ export function attachSshBridge(ws, ticket, options) {
         });
         jumpSsh.on('error', (err) => {
           status = 'jump_error';
+          if (err && err.level === 'client-authentication') {
+            const cdRes = jumpCooldownHandle?.markFailure();
+            jumpCooldownHandle?.release();
+            jumpCooldownHandle = null;
+            options.audit?.record({
+              event: 'auth_failed',
+              session_id: sessionId,
+              scope: 'jump',
+              uid: ticket.uid,
+              user: ticket.user,
+              ssh_user: jUser,
+              device_id: ticket.device_id,
+              hostname: ticket.hostname,
+              host: ticket.jump.host,
+              port: ticket.jump.port,
+              jump_host: jumpHostLabel,
+              failures: cdRes?.failures || 1,
+              cooldown_triggered: Boolean(cdRes?.triggeredCooldown),
+              retry_after_s: cdRes?.retryAfterS || 0,
+              at: new Date().toISOString(),
+            });
+            options.metrics?.incAuthFailures();
+          }
           const hint = classifySshError(err.message);
           emitDiag('jump', `Jump host (${ticket.jump.host}:${ticket.jump.port})`, 'error', Date.now() - phaseStartedMs, err.message, hint);
           sendJson(ws, { type: 'error', message: `Jump host error: ${err.message}`, hint });
@@ -2011,6 +2136,8 @@ export function execSshCommand(params, options = {}) {
     let authFailed = false;
     let commandSent = false;
     let detectedPrompt = '';
+    let targetCooldownHandle = null;
+    let jumpCooldownHandle = null;
     const markCommandSent = () => {
       commandSent = true;
       try { params.onCommandSent?.(); } catch {}
@@ -2021,6 +2148,10 @@ export function execSshCommand(params, options = {}) {
     const finish = (result) => {
       if (settled) return;
       settled = true;
+      try { targetCooldownHandle?.release(); } catch {}
+      targetCooldownHandle = null;
+      try { jumpCooldownHandle?.release(); } catch {}
+      jumpCooldownHandle = null;
       if (options.signal && onAbort) {
         try { options.signal.removeEventListener('abort', onAbort); } catch {}
       }
@@ -2114,6 +2245,31 @@ export function execSshCommand(params, options = {}) {
       finish({ ok: false, status: 'missing_credentials', exit_code: null, stdout: '', stderr: 'Missing credentials.' });
       return;
     }
+
+    const bulkTargetCd = options.authCooldown?.begin('target', params.uid, username);
+    if (bulkTargetCd && !bulkTargetCd.allowed) {
+      options.metrics?.incAuthCooldownBlocks();
+      options.audit?.record({
+        event: 'auth_cooldown',
+        job_id: params.job_id || null,
+        scope: 'target',
+        uid: Number(params.uid || 0),
+        user: String(params.actor || 'internal'),
+        ssh_user: username,
+        device_id: Number(params.device_id || 0),
+        hostname: String(params.hostname || params.host || ''),
+        host: String(params.host || ''),
+        port: Number(params.port || 22),
+        jump_host: jumpScope || null,
+        failures: bulkTargetCd.failures,
+        retry_after_s: bulkTargetCd.retryAfterS,
+        in_flight_limited: Boolean(bulkTargetCd.inFlightLimited),
+        at: new Date().toISOString(),
+      });
+      finish({ ok: false, status: 'auth_cooldown', exit_code: null, stdout: '', stderr: bulkTargetCd.message });
+      return;
+    }
+    targetCooldownHandle = bulkTargetCd?.allowed ? bulkTargetCd : null;
 
     ssh = new SshClient();
     const cfg = {
@@ -2342,6 +2498,27 @@ export function execSshCommand(params, options = {}) {
     ssh.on('error', (err) => {
       if (!hostKeyError && err && err.level === 'client-authentication') {
         authFailed = true;
+        const cdRes = targetCooldownHandle?.markFailure();
+        targetCooldownHandle?.release();
+        targetCooldownHandle = null;
+        options.metrics?.incAuthFailures();
+        options.audit?.record({
+          event: 'auth_failed',
+          job_id: params.job_id || null,
+          scope: 'target',
+          uid: Number(params.uid || 0),
+          user: String(params.actor || 'internal'),
+          ssh_user: username,
+          device_id: Number(params.device_id || 0),
+          hostname: String(params.hostname || params.host || ''),
+          host: String(params.host || ''),
+          port: Number(params.port || 22),
+          jump_host: jumpScope || null,
+          failures: cdRes?.failures || 1,
+          cooldown_triggered: Boolean(cdRes?.triggeredCooldown),
+          retry_after_s: cdRes?.retryAfterS || 0,
+          at: new Date().toISOString(),
+        });
       }
       const errStatus = hostKeyError
         ? 'host_key_error'
@@ -2350,6 +2527,9 @@ export function execSshCommand(params, options = {}) {
     });
     ssh.on('ready', () => {
       authenticated = true;
+      targetCooldownHandle?.markSuccess();
+      targetCooldownHandle?.release();
+      targetCooldownHandle = null;
       if (execMode === 'shell') {
         runViaShell();
         return;
@@ -2469,6 +2649,32 @@ export function execSshCommand(params, options = {}) {
           return;
         }
       }
+      if (jUser) {
+        const bulkJumpCd = options.authCooldown?.begin('jump', params.uid, jUser);
+        if (bulkJumpCd && !bulkJumpCd.allowed) {
+          options.metrics?.incAuthCooldownBlocks();
+          options.audit?.record({
+            event: 'auth_cooldown',
+            job_id: params.job_id || null,
+            scope: 'jump',
+            uid: Number(params.uid || 0),
+            user: String(params.actor || 'internal'),
+            ssh_user: jUser,
+            device_id: Number(params.device_id || 0),
+            hostname: String(params.hostname || params.host || ''),
+            host: String(params.jump.host || ''),
+            port: Number(params.jump.port || 22),
+            jump_host: jumpScope || null,
+            failures: bulkJumpCd.failures,
+            retry_after_s: bulkJumpCd.retryAfterS,
+            in_flight_limited: Boolean(bulkJumpCd.inFlightLimited),
+            at: new Date().toISOString(),
+          });
+          finish({ ok: false, status: 'auth_cooldown', exit_code: null, stdout: '', stderr: bulkJumpCd.message });
+          return;
+        }
+        jumpCooldownHandle = bulkJumpCd?.allowed ? bulkJumpCd : null;
+      }
       jumpSsh = new SshClient();
       const jCfg = {
         host: params.jump.host,
@@ -2499,11 +2705,35 @@ export function execSshCommand(params, options = {}) {
       jumpSsh.on('error', (err) => {
         if (!hostKeyError && err && err.level === 'client-authentication') {
           authFailed = true;
+          const cdRes = jumpCooldownHandle?.markFailure();
+          jumpCooldownHandle?.release();
+          jumpCooldownHandle = null;
+          options.metrics?.incAuthFailures();
+          options.audit?.record({
+            event: 'auth_failed',
+            job_id: params.job_id || null,
+            scope: 'jump',
+            uid: Number(params.uid || 0),
+            user: String(params.actor || 'internal'),
+            ssh_user: jUser,
+            device_id: Number(params.device_id || 0),
+            hostname: String(params.hostname || params.host || ''),
+            host: String(params.jump.host || ''),
+            port: Number(params.jump.port || 22),
+            jump_host: jumpScope || null,
+            failures: cdRes?.failures || 1,
+            cooldown_triggered: Boolean(cdRes?.triggeredCooldown),
+            retry_after_s: cdRes?.retryAfterS || 0,
+            at: new Date().toISOString(),
+          });
         }
         const jStatus = hostKeyError ? 'host_key_error' : (authFailed ? 'auth_failed' : 'connect_error');
         finish({ ok: false, status: jStatus, exit_code: null, stdout, stderr: `Jump error: ${hostKeyError || err.message}` });
       });
       jumpSsh.on('ready', () => {
+        jumpCooldownHandle?.markSuccess();
+        jumpCooldownHandle?.release();
+        jumpCooldownHandle = null;
         jumpSsh.forwardOut('127.0.0.1', 0, params.host, Number(params.port || 22), (fErr, chan) => {
           if (fErr) {
             finish({ ok: false, status: 'connect_error', exit_code: null, stdout, stderr: `Jump tunnel failed: ${fErr.message}` });

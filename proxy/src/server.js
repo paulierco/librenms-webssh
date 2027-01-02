@@ -4,6 +4,7 @@ import http from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { AuditLogger } from './audit.js';
+import { createAuthCooldown } from './auth-cooldown.js';
 import { createBulkJobManager } from './bulk-jobs.js';
 import { HostKeyStore } from './hostkeys.js';
 import { createMetrics } from './metrics.js';
@@ -116,8 +117,23 @@ export function createProxyServer(options = {}) {
   });
   const hostKeys = options.hostKeys ?? new HostKeyStore({ auditDir });
   const metrics = options.metrics ?? createMetrics();
+  const authCooldown = options.authCooldown ?? createAuthCooldown({
+    maxFailures: options.authCooldownMaxFailures ?? process.env.WEBSSH_AUTH_COOLDOWN_MAX_FAILURES ?? 3,
+    windowSeconds: options.authCooldownWindowSeconds ?? process.env.WEBSSH_AUTH_COOLDOWN_WINDOW_SECONDS ?? 600,
+    cooldownSeconds: options.authCooldownSeconds ?? process.env.WEBSSH_AUTH_COOLDOWN_SECONDS ?? 300,
+  });
   const bulkJobs = options.bulkJobs ?? createBulkJobManager({
-    execFn: (params) => execSshCommand(params, { secret, secretPrevious, allowLegacyCrypto, hostKeys, strictHostKey, metrics, signal: params.signal }),
+    execFn: (params) => execSshCommand(params, {
+      secret,
+      secretPrevious,
+      allowLegacyCrypto,
+      hostKeys,
+      strictHostKey,
+      metrics,
+      audit,
+      authCooldown,
+      signal: params.signal,
+    }),
     audit,
     metrics,
     maxConcurrent: maxConcurrentBulk,
@@ -592,13 +608,14 @@ export function createProxyServer(options = {}) {
         strictHostKey,
         hostKeys,
         metrics,
+        authCooldown,
         activeSessions,
         audit,
       });
     });
   });
 
-  return { httpServer, wss, replayGuard, audit, hostKeys, metrics, activeSessions, shutdown };
+  return { httpServer, wss, replayGuard, audit, hostKeys, metrics, authCooldown, activeSessions, shutdown };
 }
 
 // Start standalone daemon when executed directly (including through a symlink).
