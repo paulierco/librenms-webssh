@@ -583,6 +583,15 @@ final class WebSshWorkspaceController
         if (! WebSshPolicy::allows($user, 'adhoc')) {
             return response()->json(['error' => 'Ad-hoc Quick Connect is disabled or not permitted for your role.'], 403);
         }
+        if (! AccessGuard::clientIpAllowed($request->ip())) {
+            Log::warning('[WebSSH] Connection denied by WEBSSH_ALLOWED_CLIENT_CIDRS.', [
+                'endpoint' => 'workspace.adhoc_ticket',
+                'user' => (string) ($user->username ?? ''),
+                'ip' => (string) ($request->ip() ?? ''),
+            ]);
+
+            return response()->json(['error' => 'WebSSH connections are not allowed from your IP address.'], 403);
+        }
 
         $cmdPolicy = WebSshPolicy::commandPolicyFor($user);
         if (is_array($cmdPolicy) && ! empty($cmdPolicy['invalid'])) {

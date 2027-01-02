@@ -17,6 +17,7 @@ use Throwable;
 final class ChangeApprovalStore
 {
     public const STORAGE_ERROR_MESSAGE = "Approvals can't be saved on the server. Ask your administrator to check the storage folder.";
+    public const MAX_GRANT_SECONDS = 2592000; // 30 days
 
     public function __construct(private readonly ?string $filePath = null) {}
 
@@ -151,14 +152,133 @@ final class ChangeApprovalStore
         $now = time();
         $out = [];
         foreach ($all as $item) {
-            if (($item['status'] ?? '') === 'pending' && ($item['expires_at'] ?? 0) < $now) {
+            $status = (string) ($item['status'] ?? 'pending');
+            $startsAt = (int) ($item['starts_at'] ?? 0);
+            $expiresAt = (int) ($item['expires_at'] ?? 0);
+            if ($status === 'pending' && $expiresAt < $now) {
                 $item['status'] = 'expired';
+                $item['window_state'] = 'expired';
+            } elseif ($status === 'approved') {
+                if ($expiresAt < $now) {
+                    $item['window_state'] = 'expired';
+                } elseif ($startsAt > $now) {
+                    $item['window_state'] = 'scheduled';
+                } else {
+                    $item['window_state'] = 'active';
+                }
+            } else {
+                $item['window_state'] = $status;
             }
             $out[] = $item;
         }
         usort($out, static fn (array $a, array $b): int => ((int) ($b['created_at'] ?? 0)) <=> ((int) ($a['created_at'] ?? 0)));
 
         return $out;
+    }
+
+    /**
+     * Create an advance, time-boxed access grant for an existing LibreNMS user and device.
+     * No anonymous bearer links are created; the grant binds to user ID, device ID, reason, and UTC window.
+     */
+    public function createGrant(
+        int $deviceId,
+        string $hostname,
+        int $granteeUid,
+        string $granteeUser,
+        int $adminUid,
+        string $adminUser,
+        string $reason,
+        int $startsAt,
+        int $expiresAt,
+        bool $multiUse = true
+    ): array {
+        if ($deviceId <= 0) {
+            throw new \InvalidArgumentException('A valid device is required.');
+        }
+        if ($granteeUid <= 0) {
+            throw new \InvalidArgumentException('A valid LibreNMS user is required.');
+        }
+        $cleanUser = TextLimit::bytes(trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', $granteeUser)), 128);
+        if ($cleanUser === '') {
+            throw new \InvalidArgumentException('A valid LibreNMS username is required.');
+        }
+        $cleanHost = TextLimit::bytes(trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', $hostname)), 255);
+        $cleanReason = TextLimit::bytes(trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', $reason)), 120);
+        if ($cleanReason === '') {
+            throw new \InvalidArgumentException('A reason is required for scheduled access grants.');
+        }
+        if (config('webssh.require_second_person', false) && $adminUid > 0 && $adminUid === $granteeUid) {
+            throw new \InvalidArgumentException('Second-person rule: you cannot create an access grant for yourself.');
+        }
+        $now = time();
+        if ($startsAt <= 0) {
+            throw new \InvalidArgumentException('Invalid grant start time.');
+        }
+        if ($expiresAt <= $startsAt) {
+            throw new \InvalidArgumentException('Grant end time must be after the start time.');
+        }
+        if ($expiresAt <= $now) {
+            throw new \InvalidArgumentException('Grant end time must be in the future.');
+        }
+        if (($expiresAt - $startsAt) > self::MAX_GRANT_SECONDS) {
+            throw new \InvalidArgumentException('Grant window cannot exceed 30 days.');
+        }
+
+        return $this->withLock(function () use (
+            $deviceId,
+            $cleanHost,
+            $granteeUid,
+            $cleanUser,
+            $adminUid,
+            $adminUser,
+            $cleanReason,
+            $startsAt,
+            $expiresAt,
+            $multiUse
+        ): array {
+            $now = time();
+            $all = $this->prune($this->loadUnsafe());
+            $id = bin2hex(random_bytes(8));
+            $cleanAdmin = TextLimit::bytes(trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', $adminUser)), 128);
+            $grant = [
+                'id' => $id,
+                'kind' => 'grant',
+                'device_id' => $deviceId,
+                'hostname' => $cleanHost,
+                'requester_uid' => $granteeUid,
+                'requester_user' => $cleanUser,
+                'reason' => $cleanReason,
+                'status' => 'approved',
+                'approver_uid' => $adminUid,
+                'approver_user' => $cleanAdmin,
+                'created_at' => $now,
+                'decided_at' => $now,
+                'starts_at' => $startsAt,
+                'expires_at' => $expiresAt,
+                'single_use' => ! $multiUse,
+            ];
+            $all[] = $grant;
+            $this->saveUnsafe($all);
+            AuditDbStore::recordEvent([
+                'event' => 'approval_approved',
+                'approval_id' => $id,
+                'grant' => true,
+                'uid' => $granteeUid,
+                'user' => $cleanUser,
+                'approver_uid' => $adminUid,
+                'approver_user' => $cleanAdmin,
+                'device_id' => $deviceId,
+                'hostname' => $cleanHost,
+                'reason' => $cleanReason,
+                'starts_at' => gmdate('c', $startsAt),
+                'expires_at' => gmdate('c', $expiresAt),
+                'single_use' => ! $multiUse,
+                'status' => 'approved',
+                'at' => gmdate('c', $now),
+            ]);
+
+            return $grant;
+        });
     }
 
     /**
@@ -280,7 +400,89 @@ final class ChangeApprovalStore
         }
     }
 
-    /** Verify an approved ID belongs to this user, device, and (when provided) exact reason, and hasn't expired. */
+    /** Revoke an active/scheduled grant or pending request. */
+    public function revoke(string $id, int $adminUid, string $adminUser): array
+    {
+        if (! preg_match('/\A[a-f0-9]{16}\z/', $id)) {
+            return ['ok' => false, 'error' => 'Approval request not found.'];
+        }
+        try {
+            return $this->withLock(function () use ($id, $adminUid, $adminUser): array {
+                $all = $this->loadUnsafe();
+                $now = time();
+                foreach ($all as &$item) {
+                    if (($item['id'] ?? '') !== $id) {
+                        continue;
+                    }
+                    $status = (string) ($item['status'] ?? '');
+                    if (! in_array($status, ['approved', 'pending'], true) || (int) ($item['expires_at'] ?? 0) < $now) {
+                        return ['ok' => false, 'error' => 'Only active, scheduled, or pending approvals can be revoked.'];
+                    }
+                    $cleanAdmin = TextLimit::bytes(trim((string) preg_replace('/[\x00-\x1f\x7f]/', '', $adminUser)), 128);
+                    $item['status'] = 'revoked';
+                    $item['revoked_by_uid'] = $adminUid;
+                    $item['revoked_by_user'] = $cleanAdmin;
+                    $item['revoked_at'] = $now;
+                    $this->saveUnsafe($all);
+                    AuditDbStore::recordEvent([
+                        'event' => 'approval_denied',
+                        'approval_id' => (string) ($item['id'] ?? $id),
+                        'grant' => ($item['kind'] ?? '') === 'grant',
+                        'revoked' => true,
+                        'uid' => (int) ($item['requester_uid'] ?? 0),
+                        'user' => (string) ($item['requester_user'] ?? ''),
+                        'approver_uid' => $adminUid,
+                        'approver_user' => $cleanAdmin,
+                        'device_id' => (int) ($item['device_id'] ?? 0),
+                        'hostname' => (string) ($item['hostname'] ?? ''),
+                        'reason' => (string) ($item['reason'] ?? ''),
+                        'status' => 'revoked',
+                        'at' => gmdate('c', $now),
+                    ]);
+
+                    return ['ok' => true, 'request' => $item];
+                }
+
+                return ['ok' => false, 'error' => 'Approval request not found.'];
+            });
+        } catch (Throwable $e) {
+            self::logStorageError('revoke', $this->path(), $e);
+
+            return ['ok' => false, 'storage_error' => true, 'error' => self::STORAGE_ERROR_MESSAGE];
+        }
+    }
+
+    /** Find an active (started, non-expired, non-revoked) scheduled access grant matching user, device, and reason. */
+    public function findActiveGrantFor(int $deviceId, int $userId, string $reason): ?array
+    {
+        if ($deviceId <= 0 || $userId <= 0) {
+            return null;
+        }
+        $cleanReason = strtolower(trim($reason));
+        if ($cleanReason === '') {
+            return null;
+        }
+        $now = time();
+        $best = null;
+        foreach ($this->load() as $item) {
+            if (
+                ($item['kind'] ?? '') === 'grant'
+                && ($item['status'] ?? '') === 'approved'
+                && (int) ($item['device_id'] ?? 0) === $deviceId
+                && (int) ($item['requester_uid'] ?? -1) === $userId
+                && strtolower(trim((string) ($item['reason'] ?? ''))) === $cleanReason
+                && self::isWindowOpen($item, $now)
+            ) {
+                if ($best === null || (int) ($item['expires_at'] ?? 0) > (int) ($best['expires_at'] ?? 0)) {
+                    $best = $item;
+                }
+            }
+        }
+
+        return $best;
+    }
+
+    /** Verify an approved ID belongs to this user, device, and (when provided) exact reason, and its window is open. */
     public function isApprovedFor(?string $approvalId, int $deviceId, int $requesterUid, ?string $reason = null): bool
     {
         if ($approvalId === null || $approvalId === '') {
@@ -297,7 +499,7 @@ final class ChangeApprovalStore
         return ($req['status'] ?? '') === 'approved'
             && (int) ($req['device_id'] ?? 0) === $deviceId
             && (int) ($req['requester_uid'] ?? -1) === $requesterUid
-            && (int) ($req['expires_at'] ?? 0) >= time();
+            && self::isWindowOpen($req, time());
     }
 
     /** Atomically validate (including reason binding) and consume an approved request once (when single-use is enabled). */
@@ -316,10 +518,10 @@ final class ChangeApprovalStore
         if ($approvalId === null || $approvalId === '' || ! preg_match('/\A[a-f0-9]{16}\z/', $approvalId)) {
             return 'invalid';
         }
-        $oneShot = $singleUse ?? (bool) config('webssh.approval_single_use', true);
+        $defaultOneShot = (bool) config('webssh.approval_single_use', true);
 
         try {
-            return $this->withLock(function () use ($approvalId, $deviceId, $requesterUid, $oneShot, $reason): string {
+            return $this->withLock(function () use ($approvalId, $deviceId, $requesterUid, $singleUse, $defaultOneShot, $reason): string {
                 $all = $this->loadUnsafe();
                 $now = time();
                 foreach ($all as &$item) {
@@ -330,11 +532,12 @@ final class ChangeApprovalStore
                         ($item['status'] ?? '') !== 'approved'
                         || (int) ($item['device_id'] ?? 0) !== $deviceId
                         || (int) ($item['requester_uid'] ?? -1) !== $requesterUid
-                        || (int) ($item['expires_at'] ?? 0) < $now
+                        || ! self::isWindowOpen($item, $now)
                         || ($reason !== null && strtolower(trim((string) ($item['reason'] ?? ''))) !== strtolower(trim($reason)))
                     ) {
                         return 'invalid';
                     }
+                    $oneShot = $singleUse ?? (array_key_exists('single_use', $item) ? (bool) $item['single_use'] : $defaultOneShot);
                     if ($oneShot) {
                         $item['status'] = 'used';
                         $item['used_at'] = $now;
@@ -343,6 +546,7 @@ final class ChangeApprovalStore
                     AuditDbStore::recordEvent([
                         'event' => 'approval_used',
                         'approval_id' => (string) ($item['id'] ?? $approvalId),
+                        'grant' => ($item['kind'] ?? '') === 'grant',
                         'uid' => (int) ($item['requester_uid'] ?? 0),
                         'user' => (string) ($item['requester_user'] ?? ''),
                         'approver_uid' => (int) ($item['approver_uid'] ?? 0),
@@ -364,6 +568,15 @@ final class ChangeApprovalStore
 
             return 'storage_error';
         }
+    }
+
+    /** @param array<string, mixed> $item */
+    private static function isWindowOpen(array $item, int $now): bool
+    {
+        $startsAt = (int) ($item['starts_at'] ?? 0);
+        $expiresAt = (int) ($item['expires_at'] ?? 0);
+
+        return ($startsAt <= 0 || $startsAt <= $now) && $expiresAt >= $now;
     }
 
     /** @return list<array<string, mixed>> */
@@ -400,9 +613,22 @@ final class ChangeApprovalStore
     /** @param list<array<string, mixed>> $all */
     private function prune(array $all): array
     {
-        $cutoff = time() - 86400;
+        $now = time();
+        $cutoff = $now - 86400;
+        $live = [];
+        $history = [];
+        foreach ($all as $r) {
+            $status = (string) ($r['status'] ?? '');
+            $expiresAt = (int) ($r['expires_at'] ?? 0);
+            $createdAt = (int) ($r['created_at'] ?? 0);
+            if (in_array($status, ['approved', 'pending'], true) && $expiresAt >= $now) {
+                $live[] = $r;
+            } elseif (max($createdAt, $expiresAt) >= $cutoff) {
+                $history[] = $r;
+            }
+        }
 
-        return array_slice(array_values(array_filter($all, static fn (array $r): bool => (int) ($r['created_at'] ?? 0) >= $cutoff)), -200);
+        return array_values(array_merge(array_slice($history, -500), $live));
     }
 
     /** @param list<array<string, mixed>> $all */

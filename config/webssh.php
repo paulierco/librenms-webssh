@@ -29,6 +29,10 @@ return [
     'allowed_roles' => (string) env('WEBSSH_ALLOWED_ROLES', 'admin'),
     'allowed_users' => (string) env('WEBSSH_ALLOWED_USERS', ''),
 
+    // Optional comma-separated IPv4/IPv6 addresses or CIDRs allowed to start SSH connections/bulk jobs.
+    // Empty = allow all client IPs. Any malformed entry fails closed.
+    'allowed_client_cidrs' => (string) env('WEBSSH_ALLOWED_CLIENT_CIDRS', ''),
+
     // Separate permission control for Broadcast input (send keystrokes to multiple terminals at once).
     'allow_broadcast' => (bool) env('WEBSSH_ALLOW_BROADCAST', true),
     'broadcast_roles' => (string) env('WEBSSH_BROADCAST_ROLES', ''),

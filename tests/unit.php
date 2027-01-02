@@ -1255,4 +1255,123 @@ ok(str_contains($pwaRoutesSrc, "'/plugin/webssh/app'")
 ok(in_array('commands', AuditLogReader::EVENT_FILTERS, true),
     'AuditLogReader::EVENT_FILTERS includes commands for submitted-command filtering and CSV export');
 
+// 42. Trusted client source-IP CIDR allowlist (AccessGuard::clientIpAllowed).
+$origClientCidrs = $GLOBALS['wssh_cfg']['webssh.allowed_client_cidrs'] ?? null;
+$GLOBALS['wssh_cfg']['webssh.allowed_client_cidrs'] = '';
+ok(AccessGuard::clientIpAllowed('203.0.113.5') && AccessGuard::clientIpAllowed(null),
+    'clientIpAllowed allows all IPs when WEBSSH_ALLOWED_CLIENT_CIDRS is empty');
+
+$GLOBALS['wssh_cfg']['webssh.allowed_client_cidrs'] = '10.0.0.0/8, 192.0.2.55, 2001:db8::/32, 2001:0db8:abcd::1';
+ok(AccessGuard::clientIpAllowed('10.20.30.40')
+    && AccessGuard::clientIpAllowed('192.0.2.55')
+    && AccessGuard::clientIpAllowed('2001:db8::1')
+    && AccessGuard::clientIpAllowed('2001:db8:abcd::1')
+    && ! AccessGuard::clientIpAllowed('198.51.100.10')
+    && ! AccessGuard::clientIpAllowed('2001:db9::1')
+    && ! AccessGuard::clientIpAllowed('')
+    && ! AccessGuard::clientIpAllowed('not-an-ip')
+    && ! AccessGuard::clientIpAllowed(null),
+    'clientIpAllowed enforces IPv4/IPv6 bare IPs and CIDRs and fails closed on empty/invalid client IP');
+
+$GLOBALS['wssh_cfg']['webssh.allowed_client_cidrs'] = '10.0.0.0/8, bad-cidr/99';
+ok(! AccessGuard::clientIpAllowed('10.0.0.5'),
+    'clientIpAllowed fails closed when any configured entry is malformed');
+
+$GLOBALS['wssh_cfg']['webssh.allowed_client_cidrs'] = ' , ; ';
+ok(! AccessGuard::clientIpAllowed('10.0.0.5'),
+    'clientIpAllowed fails closed when non-empty setting parses to no valid entries');
+
+if ($origClientCidrs === null) {
+    unset($GLOBALS['wssh_cfg']['webssh.allowed_client_cidrs']);
+} else {
+    $GLOBALS['wssh_cfg']['webssh.allowed_client_cidrs'] = $origClientCidrs;
+}
+
+// 43. Scheduled access grants in ChangeApprovalStore (window checks, multi-use, prune preservation, revoke).
+$grantFile = $tmpDir.'/webssh-grants.json';
+$origReq2p = $GLOBALS['wssh_cfg']['webssh.require_second_person'] ?? null;
+$GLOBALS['wssh_cfg']['webssh.require_second_person'] = true;
+$grantStore = new \LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore($grantFile);
+
+$selfGrantRefused = false;
+try {
+    $grantStore->createGrant(10, 'core-1', 5, 'admin', 5, 'admin', 'CHG-9001', time() + 60, time() + 3600);
+} catch (InvalidArgumentException) {
+    $selfGrantRefused = true;
+}
+ok($selfGrantRefused, 'createGrant enforces second-person rule when require_second_person is enabled');
+
+$overMaxRefused = false;
+try {
+    $grantStore->createGrant(10, 'core-1', 7, 'netops', 5, 'admin', 'CHG-9001', time(), time() + 31 * 86400);
+} catch (InvalidArgumentException) {
+    $overMaxRefused = true;
+}
+ok($overMaxRefused, 'createGrant rejects windows exceeding 30 days');
+
+$futureGrant = $grantStore->createGrant(10, 'core-1', 7, 'netops', 5, 'admin', 'CHG-9002', time() + 3600, time() + 7200, true);
+ok(! $grantStore->isApprovedFor($futureGrant['id'], 10, 7, 'CHG-9002')
+    && $grantStore->findActiveGrantFor(10, 7, 'CHG-9002') === null
+    && $grantStore->consumeForTicket($futureGrant['id'], 10, 7, null, 'CHG-9002') === 'invalid',
+    'Scheduled future grant is rejected before starts_at');
+
+$activeGrant = $grantStore->createGrant(10, 'core-1', 7, 'netops', 5, 'admin', 'CHG-9003', time() - 60, time() + 3600, true);
+ok($grantStore->isApprovedFor($activeGrant['id'], 10, 7, 'CHG-9003')
+    && ($grantStore->findActiveGrantFor(10, 7, 'chg-9003')['id'] ?? '') === $activeGrant['id']
+    && $grantStore->consumeForTicket($activeGrant['id'], 10, 7, null, 'CHG-9003') === 'ok'
+    && $grantStore->consumeForTicket($activeGrant['id'], 10, 7, null, 'CHG-9003') === 'ok',
+    'Active multi-use grant matches case-insensitively and allows repeated connects during window');
+
+// Old created_at (>24h ago) future/active grants survive prune().
+$oldCreated = time() - 100000;
+$seedAll = json_decode((string) file_get_contents($grantFile), true);
+$seedAll[] = [
+    'id' => 'aaaaaaaaaaaaaaaa',
+    'kind' => 'grant',
+    'device_id' => 11,
+    'hostname' => 'core-2',
+    'requester_uid' => 7,
+    'requester_user' => 'netops',
+    'reason' => 'CHG-9004',
+    'status' => 'approved',
+    'approver_uid' => 5,
+    'approver_user' => 'admin',
+    'created_at' => $oldCreated,
+    'starts_at' => $oldCreated,
+    'expires_at' => time() + 3600,
+    'single_use' => false,
+];
+file_put_contents($grantFile, json_encode($seedAll, JSON_PRETTY_PRINT));
+$grantStore->createGrant(12, 'core-3', 7, 'netops', 5, 'admin', 'CHG-9005', time() - 10, time() + 600, false);
+ok($grantStore->find('aaaaaaaaaaaaaaaa') !== null,
+    'prune() preserves active/future grants even when created_at is older than 24 hours');
+
+$singleGrant = $grantStore->createGrant(13, 'core-4', 7, 'netops', 5, 'admin', 'CHG-9006', time() - 10, time() + 600, false);
+ok($grantStore->consumeForTicket($singleGrant['id'], 13, 7, null, 'CHG-9006') === 'ok'
+    && $grantStore->consumeForTicket($singleGrant['id'], 13, 7, null, 'CHG-9006') === 'invalid',
+    'Single-use grant is consumed after first ticket');
+
+$rev = $grantStore->revoke($activeGrant['id'], 5, 'admin');
+ok(($rev['ok'] ?? false) === true
+    && ! $grantStore->isApprovedFor($activeGrant['id'], 10, 7, 'CHG-9003')
+    && $grantStore->findActiveGrantFor(10, 7, 'CHG-9003') === null,
+    'Revoking an active grant immediately blocks future connections');
+
+$listStates = [];
+foreach ($grantStore->listAll() as $row) {
+    $listStates[$row['id']] = $row['window_state'] ?? '';
+}
+ok(($listStates[$futureGrant['id']] ?? '') === 'scheduled'
+    && ($listStates[$activeGrant['id']] ?? '') === 'revoked'
+    && ($listStates['aaaaaaaaaaaaaaaa'] ?? '') === 'active',
+    'listAll() exposes scheduled, active, and revoked window_state labels');
+
+if ($origReq2p === null) {
+    unset($GLOBALS['wssh_cfg']['webssh.require_second_person']);
+} else {
+    $GLOBALS['wssh_cfg']['webssh.require_second_person'] = $origReq2p;
+}
+@unlink($grantFile);
+@unlink($grantFile.'.lock');
+
 echo "All librenms-webssh PHP unit tests passed.\n";

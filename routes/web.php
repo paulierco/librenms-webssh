@@ -213,6 +213,9 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::get('/plugin/webssh/approvals', [WebSshApprovalController::class, 'index'])
         ->name('webssh.approvals.index');
 
+    Route::post('/plugin/webssh/approvals/grant', [WebSshApprovalController::class, 'grant'])
+        ->name('webssh.approvals.grant');
+
     Route::post('/plugin/webssh/approvals/{id}/approve', [WebSshApprovalController::class, 'approve'])
         ->where('id', '[a-f0-9]{16}')
         ->name('webssh.approvals.approve');
@@ -220,6 +223,10 @@ Route::middleware(['web', 'auth'])->group(function (): void {
     Route::post('/plugin/webssh/approvals/{id}/deny', [WebSshApprovalController::class, 'deny'])
         ->where('id', '[a-f0-9]{16}')
         ->name('webssh.approvals.deny');
+
+    Route::post('/plugin/webssh/approvals/{id}/revoke', [WebSshApprovalController::class, 'revoke'])
+        ->where('id', '[a-f0-9]{16}')
+        ->name('webssh.approvals.revoke');
 
     // Locally bundled xterm.js assets (zero external CDN, zero vendor:publish needed).
     Route::get('/plugin/webssh/assets/{file}', WebSshAssetController::class)

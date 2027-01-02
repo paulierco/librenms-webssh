@@ -9,6 +9,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use InvalidArgumentException;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\AdhocPolicyStore;
@@ -131,6 +132,15 @@ final class WebSshShareController
     {
         $user = $request->user();
         abort_unless(WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($user, 'connect') && $user !== null, 403);
+        if (! AccessGuard::clientIpAllowed($request->ip())) {
+            Log::warning('[WebSSH] Connection denied by WEBSSH_ALLOWED_CLIENT_CIDRS.', [
+                'endpoint' => 'share.join_ticket',
+                'user' => (string) ($user->username ?? ''),
+                'ip' => (string) ($request->ip() ?? ''),
+            ]);
+
+            return response()->json(['error' => 'WebSSH connections are not allowed from your IP address.'], 403);
+        }
 
         $invite = $this->verifyInvite($token);
         if ($invite === null) {

@@ -9,6 +9,7 @@ use App\Models\Eventlog;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Log;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\AuditLogReader;
 use LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore;
@@ -52,6 +53,16 @@ final class WebSshDeviceController
             WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($request->user(), 'connect'),
             403
         );
+        if (! AccessGuard::clientIpAllowed($request->ip())) {
+            Log::warning('[WebSSH] Connection denied by WEBSSH_ALLOWED_CLIENT_CIDRS.', [
+                'endpoint' => 'device.ticket',
+                'device_id' => (int) $device->device_id,
+                'user' => (string) ($request->user()?->username ?? ''),
+                'ip' => (string) ($request->ip() ?? ''),
+            ]);
+
+            return response()->json(['error' => 'WebSSH connections are not allowed from your IP address.'], 403);
+        }
 
         $target = $resolver->resolve($device);
         if ($target === null) {
@@ -169,6 +180,13 @@ final class WebSshDeviceController
                     $approvalId = trim((string) $request->input('approval_id', ''));
                     try {
                         $approved = $approvalStore->isApprovedFor($approvalId, (int) $device->device_id, $approvalUid, $reason);
+                        if (! $approved && $approvalId === '') {
+                            $activeGrant = $approvalStore->findActiveGrantFor((int) $device->device_id, $approvalUid, $reason);
+                            if ($activeGrant !== null) {
+                                $approvalId = (string) ($activeGrant['id'] ?? '');
+                                $approved = true;
+                            }
+                        }
                         if (! $approved) {
                             $pending = $approvalStore->createRequest(
                                 (int) $device->device_id,

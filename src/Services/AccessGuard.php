@@ -136,6 +136,53 @@ final class AccessGuard
         return $username !== '' && $username === $recUser;
     }
 
+    /**
+     * Check whether the requesting client IP is permitted by WEBSSH_ALLOWED_CLIENT_CIDRS.
+     * Empty setting allows all IPs. Any malformed entry or invalid/empty client IP fails closed.
+     */
+    public static function clientIpAllowed(?string $ip): bool
+    {
+        $raw = trim((string) config('webssh.allowed_client_cidrs', ''));
+        if ($raw === '') {
+            return true;
+        }
+
+        $entries = array_values(array_filter(
+            preg_split('/[\s,;]+/', $raw) ?: [],
+            static fn (string $token): bool => $token !== ''
+        ));
+        if ($entries === []) {
+            return false;
+        }
+
+        foreach ($entries as $entry) {
+            if (! JumpHostStore::validCidr($entry)) {
+                return false;
+            }
+        }
+
+        $cleanIp = trim((string) ($ip ?? ''));
+        if ($cleanIp === '' || filter_var($cleanIp, FILTER_VALIDATE_IP) === false) {
+            return false;
+        }
+
+        $ipBin = @inet_pton($cleanIp);
+        foreach ($entries as $entry) {
+            if (! str_contains($entry, '/')) {
+                $entryBin = @inet_pton($entry);
+                if ($ipBin !== false && $entryBin !== false && $ipBin === $entryBin) {
+                    return true;
+                }
+                continue;
+            }
+            if (JumpHostStore::ipInCidr($cleanIp, $entry)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /** @return list<string> */
     private static function csvList(string $raw): array
     {

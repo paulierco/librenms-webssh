@@ -51,18 +51,25 @@ namespace Illuminate\Http {
         private array $queries;
         /** @var array<string, string> */
         private array $headers;
+        private ?string $ipAddr;
 
         /**
          * @param array<string, mixed> $inputs
          * @param array<string, mixed> $queries
          * @param array<string, string> $headers
          */
-        public function __construct(?object $user = null, array $inputs = [], array $queries = [], array $headers = [])
+        public function __construct(?object $user = null, array $inputs = [], array $queries = [], array $headers = [], ?string $ip = '127.0.0.1')
         {
             $this->userObj = $user;
             $this->inputs = $inputs;
             $this->queries = $queries;
             $this->headers = $headers;
+            $this->ipAddr = $ip;
+        }
+
+        public function ip(): ?string
+        {
+            return $this->ipAddr;
         }
 
         public function user(): ?object
@@ -487,9 +494,31 @@ namespace App\Models {
         public static function query(): object
         {
             return new class {
+                private ?string $whereCol = null;
+                private mixed $whereVal = null;
+
                 public function find(int $id): ?User
                 {
                     return $GLOBALS['wssh_users'][$id] ?? null;
+                }
+
+                public function where(string $col, mixed $val): self
+                {
+                    $this->whereCol = $col;
+                    $this->whereVal = $val;
+
+                    return $this;
+                }
+
+                public function first(): ?User
+                {
+                    foreach ($GLOBALS['wssh_users'] ?? [] as $u) {
+                        if ($this->whereCol === 'username' && ($u->username ?? null) === $this->whereVal) {
+                            return $u;
+                        }
+                    }
+
+                    return null;
                 }
             };
         }
@@ -2616,6 +2645,69 @@ namespace {
         && ($manifestIcons[2]['purpose'] ?? '') === 'any'
         && str_contains((string) ($manifestIcons[2]['src'] ?? ''), 'webssh-icon.svg'),
         'WorkspaceController::manifest() returns private standalone manifest with exact URLs, scope, and icons');
+
+    // ── Access windows (scheduled grants + revoke) and client source-IP CIDR gate ──
+    $oldClientCidrs = $GLOBALS['wssh_cfg']['webssh.allowed_client_cidrs'] ?? null;
+    $oldUsersAW = $GLOBALS['wssh_users'] ?? [];
+    $oldReq2pAW = $GLOBALS['wssh_cfg']['webssh.require_second_person'] ?? false;
+    $GLOBALS['wssh_users'] = [$admin->id => $admin, $operator->id => $operator, $viewer->id => $viewer];
+    $GLOBALS['wssh_cfg']['webssh.allowed_client_cidrs'] = '10.10.0.0/16';
+    $rDevIpDeny = callCtrl(fn () => $devCtrl->ticket($normalDev, new Request($admin, ['ssh_user' => 'admin'], [], [], '203.0.113.9'), $resolver));
+    $rAdhocIpDeny = callCtrl(fn () => $wsCtrl->adhocTicket(new Request($admin, ['host' => '10.10.1.50', 'port' => 22], [], [], '203.0.113.9'), $adhocStore, $jumps, $vault));
+    $rBulkIpDeny = callCtrl(fn () => $bulkCtrl->startJob(new Request($admin, ['device_ids' => [10], 'command' => 'show ver', 'username' => 'u', 'password' => 'p'], [], [], '203.0.113.9'), $resolver, $vault, $jumps));
+    $rShareIpDeny = callCtrl(fn () => $shareCtrl->joinTicket('invalid-token-value-123456', new Request($admin, [], [], [], '203.0.113.9')));
+    $rWatchIpDeny = callCtrl(fn () => $auditCtrl->watchTicket('aaaaaaaaaaaaaaaa', new Request($admin, [], [], [], '203.0.113.9')));
+    $rApIdxOutside = callCtrl(fn () => $approvalCtrl->index(new Request($admin, [], [], [], '203.0.113.9'), $approvalStore));
+    $rDevIpOk = callCtrl(fn () => $devCtrl->ticket($normalDev, new Request($admin, ['ssh_user' => 'admin'], [], [], '10.10.1.5'), $resolver));
+    itOk($rDevIpDeny['status'] === 403
+        && $rAdhocIpDeny['status'] === 403
+        && $rBulkIpDeny['status'] === 403
+        && $rShareIpDeny['status'] === 403
+        && $rWatchIpDeny['status'] === 403
+        && $rApIdxOutside['status'] === 200
+        && $rDevIpOk['status'] === 200,
+        'WEBSSH_ALLOWED_CLIENT_CIDRS blocks ticket/adhoc/bulk/share/watch outside CIDR while keeping admin Approvals page accessible');
+    if ($oldClientCidrs === null) {
+        unset($GLOBALS['wssh_cfg']['webssh.allowed_client_cidrs']);
+    } else {
+        $GLOBALS['wssh_cfg']['webssh.allowed_client_cidrs'] = $oldClientCidrs;
+    }
+
+    $grantStart = gmdate('Y-m-d\TH:i', time() - 60);
+    $grantEnd = gmdate('Y-m-d\TH:i', time() + 3600);
+    $rGrantNonAdmin = callCtrl(fn () => $approvalCtrl->grant(new Request($operator, [
+        'user' => $operator->username, 'device_id' => 20, 'reason' => 'CHG-7777', 'starts_at' => $grantStart, 'expires_at' => $grantEnd,
+    ]), $approvalStore));
+    $rGrantBadUser = callCtrl(fn () => $approvalCtrl->grant(new Request($admin, [
+        'user' => 'nonexistent_user_xyz', 'device_id' => 20, 'reason' => 'CHG-7777', 'starts_at' => $grantStart, 'expires_at' => $grantEnd,
+    ]), $approvalStore));
+    $rGrantBadDate = callCtrl(fn () => $approvalCtrl->grant(new Request($admin, [
+        'user' => $operator->username, 'device_id' => 20, 'reason' => 'CHG-7777', 'starts_at' => '2027-02-31T12:00', 'expires_at' => $grantEnd,
+    ]), $approvalStore));
+    $rGrantOk = callCtrl(fn () => $approvalCtrl->grant(new Request($admin, [
+        'user' => $operator->username, 'device_id' => 20, 'reason' => 'CHG-7777', 'starts_at' => $grantStart, 'expires_at' => $grantEnd, 'multi_use' => true,
+    ]), $approvalStore));
+    $grantId = (string) ($rGrantOk['payload']['grant']['id'] ?? '');
+    $GLOBALS['wssh_cfg']['webssh.require_second_person'] = true;
+    $rGrantTicket1 = callCtrl(fn () => $devCtrl->ticket($sensitiveDev, new Request($operator, ['ssh_user' => 'ops', 'reason' => 'CHG-7777']), $resolver));
+    $rGrantTicket2 = callCtrl(fn () => $devCtrl->ticket($sensitiveDev, new Request($operator, ['ssh_user' => 'ops', 'reason' => 'CHG-7777']), $resolver));
+    $rRevokeNonAdmin = callCtrl(fn () => $approvalCtrl->revoke($grantId, new Request($operator), $approvalStore));
+    $rRevokeOk = callCtrl(fn () => $approvalCtrl->revoke($grantId, new Request($admin), $approvalStore));
+    $rGrantAfterRevoke = callCtrl(fn () => $devCtrl->ticket($sensitiveDev, new Request($operator, ['ssh_user' => 'ops', 'reason' => 'CHG-7777']), $resolver));
+    $GLOBALS['wssh_cfg']['webssh.require_second_person'] = $oldReq2pAW;
+    $GLOBALS['wssh_users'] = $oldUsersAW;
+    itOk($rGrantNonAdmin['status'] === 403
+        && $rGrantBadUser['status'] === 422
+        && $rGrantBadDate['status'] === 422
+        && $rGrantOk['status'] === 201
+        && $grantId !== ''
+        && $rGrantTicket1['status'] === 200
+        && $rGrantTicket2['status'] === 200
+        && $rRevokeNonAdmin['status'] === 403
+        && $rRevokeOk['status'] === 200
+        && ($rRevokeOk['payload']['request']['status'] ?? '') === 'revoked'
+        && $rGrantAfterRevoke['status'] === 202,
+        'WebSshApprovalController::grant() and revoke() enforce admin auth, real LibreNMS users, strict UTC dates, multi-use ticket issuance, and immediate revocation');
 
     if ($oldRedFile === null) {
         unset($GLOBALS['wssh_cfg']['webssh.redaction_policy_file']);
