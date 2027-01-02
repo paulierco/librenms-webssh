@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.37.0
+
+- Added a standalone installable Workspace PWA route (`/plugin/webssh/app`) with its own auth-gated Web App Manifest (`/plugin/webssh/app/manifest.webmanifest`) and bundled SVG/PNG icons, with no service worker or offline caching.
+- Added an **App window** link in the Workspace header that opens `/plugin/webssh/app` in a new tab so active SSH sessions stay open.
+- Kept Workspace navigation and Quick open inside `/plugin/webssh/app` when running in the standalone layout, and preserved fullscreen and mobile sizing.
+- Documented PWA installation requirements (HTTPS or `localhost`, browser differences) and Session history coverage in `docs/USER_GUIDE.md`.
+
 ## v0.36.0
 
 - Grouped Bulk Runner results in the browser into same, different (with line-by-line diff), cut off, unknown, and failed answers.
