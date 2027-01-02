@@ -662,6 +662,7 @@ final class AuditDbStore
             'collab' => $q->whereRaw("event LIKE ? ESCAPE '!'", ['collab!_%']),
             'hostkey' => $q->whereIn('event', ['hostkey_replaced', 'hostkey_rejected', 'hostkey_scanned', 'hostkey_seeded']),
             'policy' => $q->where('event', 'command_blocked'),
+            'commands' => $q->where('event', 'command_submitted'),
             'approvals' => $q->whereRaw("event LIKE ? ESCAPE '!'", ['approval!_%']),
             'watch' => $q->whereIn('event', ['watch_start', 'watch_end']),
             'all' => null,

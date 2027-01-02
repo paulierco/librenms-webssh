@@ -51,6 +51,7 @@
                 'approvals' => 'Approvals',
                 'hostkey' => 'Host keys',
                 'policy' => 'Blocked commands',
+                'commands' => 'Submitted commands',
                 'all' => 'All events',
             ];
         @endphp
@@ -190,6 +191,7 @@
                                         $evtName === 'approval_denied' => ['Denied', 'label-danger'],
                                         $evtName === 'approval_used' => ['Approval used', 'label-info'],
                                         $evtName === 'command_blocked' => ['Blocked', 'label-danger'],
+                                        $evtName === 'command_submitted' => [! empty($row['approximate']) ? 'Submitted (approx.)' : 'Submitted', 'label-info'],
                                         $evtName === 'setting_changed' => ['Setting', 'label-warning'],
                                         str_starts_with($evtName, 'collab_') => [str_replace('collab_', 'Collab ', $evtName), 'label-default'],
                                         default => null,
@@ -239,7 +241,7 @@
                                         @if(!empty($row['approval_id']))
                                             <br><small class="text-muted">Approval: <code>{{ $row['approval_id'] }}</code></small>
                                         @endif
-                                        @if(in_array($evtName, ['bulk_start', 'bulk_exec', 'bulk_cancel', 'command_blocked'], true) && isset($row['command']))
+                                        @if(in_array($evtName, ['bulk_start', 'bulk_exec', 'bulk_cancel', 'command_blocked', 'command_submitted'], true) && isset($row['command']))
                                             <br><code>{{ \Illuminate\Support\Str::limit((string) $row['command'], 64) }}</code>
                                         @elseif(($evtName === 'sftp_upload' || $evtName === 'sftp_download') && isset($row['path']))
                                             <br><code>{{ (string) $row['path'] }}</code>@if(isset($row['size'])) <small class="text-muted">({{ number_format((int) $row['size']) }} B)</small>@endif

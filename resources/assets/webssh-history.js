@@ -137,6 +137,10 @@
         if (name === 'command_blocked') {
             return { text: 'Blocked: ' + (evt.command || '') + (evt.reason ? ' (' + evt.reason + ')' : ''), tone: 'err' };
         }
+        if (name === 'command_submitted') {
+            const label = evt.approximate ? 'Submitted (approx.): ' : 'Submitted: ';
+            return { text: label + (evt.command || ''), tone: '' };
+        }
         if (name === 'watch_start') {
             return { text: (evt.watcher_user || 'Admin') + ' started watching', tone: 'warn' };
         }

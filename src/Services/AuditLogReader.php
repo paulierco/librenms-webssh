@@ -846,6 +846,7 @@ final class AuditLogReader
             'collab' => str_starts_with($evt, 'collab_'),
             'hostkey' => in_array($evt, ['hostkey_replaced', 'hostkey_rejected', 'hostkey_scanned', 'hostkey_seeded'], true),
             'policy' => $evt === 'command_blocked',
+            'commands' => $evt === 'command_submitted',
             'approvals' => str_starts_with($evt, 'approval_'),
             'watch' => $evt === 'watch_start' || $evt === 'watch_end',
             default => $evt === '' || $evt === 'session_end',
