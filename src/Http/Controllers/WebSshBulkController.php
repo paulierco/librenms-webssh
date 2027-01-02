@@ -11,6 +11,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use InvalidArgumentException;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore;
@@ -141,6 +142,15 @@ final class WebSshBulkController
             WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($user, 'bulk'),
             403
         );
+        if (! AccessGuard::clientIpAllowed($request->ip())) {
+            Log::warning('[WebSSH] Connection denied by WEBSSH_ALLOWED_CLIENT_CIDRS.', [
+                'endpoint' => 'bulk.start',
+                'user' => (string) ($user?->username ?? ''),
+                'ip' => (string) ($request->ip() ?? ''),
+            ]);
+
+            return response()->json(['error' => 'WebSSH connections are not allowed from your IP address.'], 403);
+        }
 
         $rawIds = $request->input('device_ids', []);
         if (! is_array($rawIds) || count($rawIds) === 0) {

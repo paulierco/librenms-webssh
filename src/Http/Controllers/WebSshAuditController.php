@@ -10,6 +10,7 @@ use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\AuditDbStore;
 use LibreNMS\Plugins\WebSsh\Services\AuditLogReader;
@@ -320,6 +321,16 @@ final class WebSshAuditController
             WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($user, 'watch'),
             403
         );
+        if (! AccessGuard::clientIpAllowed($request->ip())) {
+            Log::warning('[WebSSH] Connection denied by WEBSSH_ALLOWED_CLIENT_CIDRS.', [
+                'endpoint' => 'audit.watch_ticket',
+                'session' => $session,
+                'user' => (string) ($user?->username ?? ''),
+                'ip' => (string) ($request->ip() ?? ''),
+            ]);
+
+            return response()->json(['error' => 'WebSSH connections are not allowed from your IP address.'], 403);
+        }
 
         $live = $this->findLiveSession($session);
         if ($live === false) {

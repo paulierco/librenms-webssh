@@ -39,6 +39,7 @@ Only LibreNMS admins have access by default. Users also need LibreNMS permission
 |---|---|---|---|
 | `WEBSSH_ALLOWED_ROLES` | LibreNMS | `admin` | Roles that can use WebSSH, separated by commas |
 | `WEBSSH_ALLOWED_USERS` | LibreNMS | none | Extra usernames that can use WebSSH |
+| `WEBSSH_ALLOWED_CLIENT_CIDRS` | LibreNMS | any | Comma-separated IPv4/IPv6 addresses or CIDRs allowed to start SSH connections, bulk jobs, watch, join tickets, or host-key scans. Non-string values (such as `false`) and malformed entries fail closed. Read-only UI pages remain reachable so admins can review history and revoke grants. Behind a reverse proxy, configure Laravel's trusted proxies so the client IP is accurate. |
 | `WEBSSH_ABILITY_ROLES` | LibreNMS | none | Change who can use a single feature |
 
 This example lets the `netops` role connect, but keeps file transfer and Bulk Runner for admins:
@@ -218,6 +219,15 @@ You can require a change number, or a second person's approval, for the devices 
 | `WEBSSH_BREAK_GLASS_NOTIFY_EMAIL` | none | Addresses to notify when it happens |
 
 If you rename a group in LibreNMS, update this setting too. Otherwise its devices are no longer protected. Using group IDs avoids the problem.
+
+### Scheduled access grants
+
+Admins can pre-approve time-boxed maintenance access on the **Approvals** page (`/plugin/webssh/approvals`) without waiting for a live request:
+
+- Bound to an existing LibreNMS user (who must still have permission to view the device), a specific device, a reason matching `WEBSSH_SENSITIVE_REASON_PATTERN`, and a UTC start/end window (maximum 30 days).
+- Multi-use by default for the duration of the window (can be set to single-use). Active and scheduled grants are retained across pruning and can be revoked immediately from the Approvals page.
+- Second-person rules still apply when `WEBSSH_REQUIRE_SECOND_PERSON=true` (admins cannot grant access to themselves).
+- Interactive sessions only; no anonymous shareable links are generated. All grants, uses, and revocations are recorded in Session History.
 
 ## Command rules
 

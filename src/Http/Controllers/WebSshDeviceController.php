@@ -9,6 +9,7 @@ use App\Models\Eventlog;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Log;
 use LibreNMS\Plugins\WebSsh\Services\AccessGuard;
 use LibreNMS\Plugins\WebSsh\Services\AuditLogReader;
 use LibreNMS\Plugins\WebSsh\Services\ChangeApprovalStore;
@@ -52,6 +53,16 @@ final class WebSshDeviceController
             WebSshServiceProvider::isEnabled() && WebSshPolicy::allows($request->user(), 'connect'),
             403
         );
+        if (! AccessGuard::clientIpAllowed($request->ip())) {
+            Log::warning('[WebSSH] Connection denied by WEBSSH_ALLOWED_CLIENT_CIDRS.', [
+                'endpoint' => 'device.ticket',
+                'device_id' => (int) $device->device_id,
+                'user' => (string) ($request->user()?->username ?? ''),
+                'ip' => (string) ($request->ip() ?? ''),
+            ]);
+
+            return response()->json(['error' => 'WebSSH connections are not allowed from your IP address.'], 403);
+        }
 
         $target = $resolver->resolve($device);
         if ($target === null) {
@@ -137,6 +148,7 @@ final class WebSshDeviceController
         $breakGlass = false;
         $approvalToConsume = null;
         $approvalApprover = '';
+        $approvalExpiresAt = null;
         $approvalUid = (int) ($user?->user_id ?? $user?->id ?? 0);
         if (ChangeApprovalStore::isSensitiveDevice($device)) {
             $wantBreakGlass = filter_var($request->input('break_glass', false), FILTER_VALIDATE_BOOLEAN);
@@ -170,6 +182,13 @@ final class WebSshDeviceController
                     try {
                         $approved = $approvalStore->isApprovedFor($approvalId, (int) $device->device_id, $approvalUid, $reason);
                         if (! $approved) {
+                            $activeGrant = $approvalStore->findActiveGrantFor((int) $device->device_id, $approvalUid, $reason);
+                            if ($activeGrant !== null) {
+                                $approvalId = (string) ($activeGrant['id'] ?? '');
+                                $approved = true;
+                            }
+                        }
+                        if (! $approved) {
                             $pending = $approvalStore->createRequest(
                                 (int) $device->device_id,
                                 (string) ($device->hostname ?? $target['host']),
@@ -192,6 +211,8 @@ final class WebSshDeviceController
                     $approvalToConsume = $approvalId;
                     $foundApproval = $approvalStore->find($approvalId);
                     $approvalApprover = (string) ($foundApproval['approver_user'] ?? '');
+                    $foundExp = (int) ($foundApproval['expires_at'] ?? 0);
+                    $approvalExpiresAt = $foundExp > 0 ? $foundExp : null;
                 }
             }
         }
@@ -300,32 +321,41 @@ final class WebSshDeviceController
             ChangeApprovalStore::notifyBreakGlass($device, $user, $reason);
         }
 
-        $issued = TicketSigner::issue(
-            [
-                'uid' => (int) ($user->user_id ?? $user->id ?? 0),
-                'user' => (string) ($user->username ?? 'user'),
-                'device_id' => (int) $device->device_id,
-                'hostname' => (string) ($device->hostname ?? $target['host']),
-                'host' => $target['host'],
-                'port' => $port,
-                'legacy' => $legacy,
-                'jump' => $jumpClaim,
-                'reason' => $reason,
-                'init_command' => $initCommand,
-                'allow_trust_new_hostkey' => WebSshPolicy::allows($user, 'trust_hostkey'),
-                'abilities' => WebSshPolicy::ticketAbilities($user),
-                'cmd_policy' => $cmdPolicy,
-                'cred_ref' => $credRef,
-                'brokered' => $brokered,
-                'broker_username' => $brokerUser ?? '',
-                'break_glass' => $breakGlass,
-                'approval_id' => $approvalToConsume ?? '',
-                'approver' => $approvalApprover,
-                'redact' => app(RedactionPolicy::class)->shouldRedact(),
-            ],
-            $secret,
-            (int) config('webssh.ticket_ttl_seconds', 30)
-        );
+        try {
+            $issued = TicketSigner::issue(
+                [
+                    'uid' => (int) ($user->user_id ?? $user->id ?? 0),
+                    'user' => (string) ($user->username ?? 'user'),
+                    'device_id' => (int) $device->device_id,
+                    'hostname' => (string) ($device->hostname ?? $target['host']),
+                    'host' => $target['host'],
+                    'port' => $port,
+                    'legacy' => $legacy,
+                    'jump' => $jumpClaim,
+                    'reason' => $reason,
+                    'init_command' => $initCommand,
+                    'allow_trust_new_hostkey' => WebSshPolicy::allows($user, 'trust_hostkey'),
+                    'abilities' => WebSshPolicy::ticketAbilities($user),
+                    'cmd_policy' => $cmdPolicy,
+                    'cred_ref' => $credRef,
+                    'brokered' => $brokered,
+                    'broker_username' => $brokerUser ?? '',
+                    'break_glass' => $breakGlass,
+                    'approval_id' => $approvalToConsume ?? '',
+                    'approver' => $approvalApprover,
+                    'redact' => app(RedactionPolicy::class)->shouldRedact(),
+                ],
+                $secret,
+                (int) config('webssh.ticket_ttl_seconds', 30),
+                null,
+                $approvalExpiresAt
+            );
+        } catch (\InvalidArgumentException) {
+            return response()->json([
+                'error' => 'Approval or grant window has expired. Request a new approval.',
+                'sensitive_device' => true,
+            ], 422);
+        }
 
         $sealedKey = $plainKey !== null ? KeyVault::sealForProxy($plainKey, $secret, $issued['jti']) : null;
         $sealedPassword = $brokerPass !== null ? KeyVault::sealForProxy($brokerPass, $secret, $issued['jti']) : null;
