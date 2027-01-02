@@ -292,7 +292,8 @@ export function trackSecretOutput(shared, chunk) {
   if (shared.auditAwaitPrompt) {
     if (match) {
       shared.auditAwaitPrompt = false;
-    } else if (!shared.dirty && shared.lastOutputLine && (sawNewline || /[#>$%\]]\s*$/.test(shared.lastOutputLine))) {
+    } else if (!shared.dirty && shared.lastOutputLine && /[#>$%\]]\s*$/.test(shared.lastOutputLine)) {
+      // Only resume audit capture on positive recognition of a normal prompt.
       shared.auditAwaitPrompt = false;
     }
   }
@@ -450,7 +451,8 @@ export function filterPolicyInput(data, state, compiled, shared = null) {
         }
       }
       if (reason) {
-        actions.push({ type: 'blocked', command: line.maybeSecret ? '[hidden: possible password]' : submitted, reason, role });
+        const hideBlocked = Boolean(line.maybeSecret || line.auditSecretPrompt || line.auditAwaitPrompt);
+        actions.push({ type: 'blocked', command: hideBlocked ? '[hidden: possible password]' : submitted, reason, role });
         line.buf = '';
         line.overflow = false;
         line.dirty = true; // The caller clears the remote line; Enter was not sent.

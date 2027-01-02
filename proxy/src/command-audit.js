@@ -1,22 +1,25 @@
 import { redactSecrets } from './audit.js';
 
 const MAX_COMMAND_LEN = 512;
-const QUOTED_OR_WORD = /(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s;|&]+)/;
-const QOW = QUOTED_OR_WORD.source;
+// Match quoted strings (with escapes) or a single unquoted non-whitespace/separator token.
+const QOW = /(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s;|&]+)/.source;
+const MOD = /(?:(?:\d+|ascii|hex|utf8|ENC|md5|sha256|sha512|pbkdf2|scrypt|plain-text-password)[ \t]+)/.source;
 
 // Applied BEFORE line-oriented transcript redaction so quoted values like "one two"
 // are replaced atomically instead of leaking trailing words.
+// Uses horizontal whitespace ([ \t]) strictly so patterns never match across independent lines.
 const CMD_SECRET_PATTERNS = [
   // CLI flags (--password=..., --token "a b", --api-key ...)
-  new RegExp(`(--(?:password|passwd|pass|passphrase|secret|token|api[-_]?key|auth[-_]?token|community|psk|pre[-_]?shared[-_]?key)\\s*[= ]\\s*)(?:${QOW})`, 'gi'),
+  new RegExp(`(--(?:password|passwd|pass|passphrase|secret|token|api[-_]?key|auth[-_]?token|community|psk|pre[-_]?shared[-_]?key)[ \\t]*[= \\t][ \\t]*)(?:${QOW})`, 'gi'),
   // Key=value forms (RouterOS /snmp set community=sample, token=sample, etc.)
-  new RegExp(`(\\b(?:password|passwd|passphrase|secret|token|api[-_]?key|auth[-_]?token|community|psk|pre[-_]?shared[-_]?key)\\s*=\\s*)(?:${QOW})`, 'gi'),
-  // Network CLI & standalone credential commands
-  new RegExp(`(\\benable\\s+(?:secret|password)\\s+(?:\\d+\\s+)?)(?:${QOW})`, 'gi'),
-  new RegExp(`(\\bsnmp-server\\s+community\\s+)(?:${QOW})`, 'gi'),
-  new RegExp(`(\\b(?:password|passwd|passphrase)\\s+(?:\\d+\\s+)?)(?:${QOW})`, 'gi'),
-  new RegExp(`(\\bkey\\s+\\d+\\s+)(?:${QOW})`, 'gi'),
-  new RegExp(`(\\bsecret\\s+(?:\\d+\\s+)?)(?:${QOW})`, 'gi'),
+  new RegExp(`(\\b(?:password|passwd|passphrase|secret|token|api[-_]?key|auth[-_]?token|community|psk|pre[-_]?shared[-_]?key)[ \\t]*=[ \\t]*)(?:${QOW})`, 'gi'),
+  // Junos / Cisco / OmniSwitch / RouterOS credential statements with optional modifiers
+  new RegExp(`(\\bencrypted-password[ \\t]+(?:${MOD})?)(?:${QOW})`, 'gi'),
+  new RegExp(`(\\benable[ \\t]+(?:secret|password)[ \\t]+(?:${MOD})?)(?:${QOW})`, 'gi'),
+  new RegExp(`(\\bsnmp-server[ \\t]+community[ \\t]+(?:${MOD})?)(?:${QOW})`, 'gi'),
+  new RegExp(`(\\b(?:password|passwd|passphrase)[ \\t]+(?:${MOD})?)(?:${QOW})`, 'gi'),
+  new RegExp(`(\\bkey[ \\t]+\\d+[ \\t]+)(?:${QOW})`, 'gi'),
+  new RegExp(`(\\bsecret[ \\t]+(?:${MOD})?)(?:${QOW})`, 'gi'),
 ];
 
 /**
@@ -62,7 +65,7 @@ export function redactCommandTextWithMeta(rawCommand, maxLen = MAX_COMMAND_LEN) 
  * and whether it must be flagged approximate (heuristic).
  *
  * Returns null if the line must be dropped (empty, secret prompt, maybeSecret,
- * or submitted before remote prompt confirmation after a prior Enter).
+ * or submitted before positive normal-prompt confirmation after a prior Enter).
  */
 export function prepareSubmittedCommand(snapshot, { isSharedSession = false, maxLen = MAX_COMMAND_LEN } = {}) {
   if (!snapshot) return null;

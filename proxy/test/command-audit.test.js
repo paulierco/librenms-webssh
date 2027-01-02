@@ -6,7 +6,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { createBulkJobManager } from '../src/bulk-jobs.js';
 import { prepareSubmittedCommand, redactCommandText, redactCommandTextWithMeta } from '../src/command-audit.js';
-import { createSecretState, trackSecretOutput, trackUnfilteredInput } from '../src/ssh-bridge.js';
+import { createSecretState, filterPolicyInput, compileCommandPolicy, trackSecretOutput, trackUnfilteredInput } from '../src/ssh-bridge.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.resolve(__dirname, '../..');
@@ -52,6 +52,9 @@ test('redactCommandText masks quoted, multiline, key=value, and standalone crede
     ['snmp-server community s3cr3tComm RO', ['s3cr3tComm']],
     ['deny --password sample-three', ['sample-three']],
     ['/user set bob \\\n  password="multi secret val"', ['multi', 'secret val']],
+    ['passphrase ascii "one two"', ['one', 'two']],
+    ['set system root-authentication encrypted-password ENC "one two"', ['one', 'two']],
+    ['password 1234\nshow version', ['1234']],
   ];
   for (const [input, forbidden] of cases) {
     const out = redactCommandText(input);
@@ -59,6 +62,7 @@ test('redactCommandText masks quoted, multiline, key=value, and standalone crede
       assert.ok(!out.includes(secret), `secret "${secret}" leaked for input ${JSON.stringify(input)} → ${JSON.stringify(out)}`);
     }
   }
+  assert.ok(redactCommandText('password 1234\nshow version').includes('show version'), 'independent next line must stay intact');
   assert.equal(redactCommandText('show interfaces status'), 'show interfaces status');
 });
 
@@ -103,6 +107,31 @@ test('pasted burst enable + password and standalone Password: without newline ar
     if (p) captured2.push(p);
   });
   assert.deepEqual(captured2.map((c) => c.command), ['show version']);
+
+  // Partial "\r\nPass" without prompt terminator must NOT clear auditAwaitPrompt
+  const st3 = createSecretState();
+  trackSecretOutput(st3, 'sw1> ');
+  trackUnfilteredInput(st3, 'enable\r');
+  trackSecretOutput(st3, '\r\nPass');
+  const captured3 = [];
+  trackUnfilteredInput(st3, 'my-enable-pass\r', (snap) => {
+    const p = prepareSubmittedCommand(snap);
+    if (p) captured3.push(p);
+  });
+  assert.equal(captured3.length, 0);
+
+  // Blocked password immediately after allowlisted "enable" must be hidden in command_blocked
+  const st4 = createSecretState();
+  trackSecretOutput(st4, 'sw1> ');
+  const polState = { buf: '', inEsc: false, escKind: '', prevCr: false, overflow: false, warnedLineEdit: false };
+  const compiled = compileCommandPolicy({ role: 'ops', allow: '^enable$' });
+  const rEn = filterPolicyInput('enable\r', polState, compiled, st4);
+  assert.equal(rEn.actions.some((a) => a.type === 'submit'), true);
+  trackSecretOutput(st4, '\r\nPass');
+  const rPw = filterPolicyInput('TopSecretEnablePw\r', polState, compiled, st4);
+  const blocked = rPw.actions.find((a) => a.type === 'blocked');
+  assert.ok(blocked, 'password must still be blocked by policy');
+  assert.equal(blocked.command, '[hidden: possible password]');
 });
 
 test('bulk job audit redacts inline secrets in bulk_start, bulk_exec, and bulk_cancel', async () => {
